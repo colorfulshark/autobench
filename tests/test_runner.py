@@ -427,6 +427,62 @@ def test_grub_bls_entries_match_kernel_with_extra_boot_arguments(grub_host):
     assert [entry["id"] for entry in menu["entries"] if entry["matches_boot"]] == ["linux-9.1"]
 
 
+@pytest.mark.parametrize(
+    "initrd",
+    [
+        "initrd /early.img /initramfs-9.1.img {variable}\n",
+        "initrd /early.img\ninitrd /initramfs-9.1.img {variable}\n",
+    ],
+)
+@pytest.mark.parametrize(
+    "tuned_initrd, variable",
+    [("", "$tuned_initrd"), ("/tuned.img", "${tuned_initrd}"), ("", "$unknown")],
+)
+def test_grub_bls_disk_boot_discovery_with_initrd_arguments(
+    grub_host, monkeypatch, initrd, tuned_initrd, variable
+):
+    state, files = grub_host
+    state.update(
+        config=GRUB_HEADER.replace("${saved_entry}", "0") + "blscfg\n",
+        grubby='index=0\nid="linux-9.1"\n',
+        env=f"kernelopts=root=UUID=current ro quiet\ntuned_initrd={tuned_initrd}\n",
+        cmdline="BOOT_IMAGE=(hd1,gpt2)/vmlinuz-9.1 root=UUID=current ro quiet",
+    )
+    files["/boot/loader/entries/linux-9.1.conf"] = (
+        "title Linux 9.1\nlinux /vmlinuz-9.1\noptions $kernelopts\n"
+        + initrd.format(variable=variable)
+    )
+    loaders = {"0004": ()}
+    monkeypatch.setattr(rr, "grub_loaders", lambda: loaders)
+
+    def config(number, loader_paths):
+        assert loader_paths is loaders
+        if number not in loaders:
+            raise RuntimeError("missing GRUB loader")
+        return Path("/boot/grub2/grub.cfg"), state["config"]
+
+    monkeypatch.setattr(rr, "grub_config", config)
+    firmware = {
+        "current": "0002",
+        "entries": {number: {"active": True} for number in ("0002", "0004")},
+    }
+    if variable == "$unknown":
+        with pytest.raises(RuntimeError, match="missing GRUB loader"):
+            rr.current_grub_menu(firmware)
+        return
+    menu = rr.current_grub_menu(firmware)
+    assert menu["boot_entry"] == "0004"
+    assert menu["one_shot"] and menu["default_entry"] == "linux-9.1"
+    (entry,) = menu["entries"]
+    assert entry["selectable"] and entry["same_os"] and entry["matches_boot"]
+    expected_initrd = ["/early.img", "/initramfs-9.1.img"]
+    if tuned_initrd:
+        expected_initrd.append(tuned_initrd)
+    assert entry["signature"] == rr.grub_digest(
+        ["/vmlinuz-9.1", ["root=UUID=current", "ro", "quiet"], expected_initrd, []]
+    )
+
+
 def test_grub_config_follows_only_matching_esp_stub(monkeypatch):
     efi = "Boot0001* ubuntu HD(1,GPT,6ca3fd03-abd1-4197-97b5-088612d62512,0x800,0x80000)"
     efi += r"/File(\EFI\ubuntu\shimx64.efi)"

@@ -11,6 +11,33 @@ import {
 
 const records = new WeakMap();
 const targets = new WeakMap();
+function bootEntrySelect() {
+  const select = node("select");
+  if (
+    CSS.supports("appearance: base-select") &&
+    CSS.supports("selector(select::picker(select))")
+  ) {
+    const trigger = node("button");
+    trigger.type = "button";
+    trigger.append(node("selectedcontent"));
+    select.append(trigger);
+  }
+  return select;
+}
+function entryModeButton(record, key, label, id) {
+  const manual = !!record[key];
+  const name = manual ? `选择已识别的 ${label}` : `手动编辑 ${label}`;
+  const edit = button("", () => {
+    record[key] = !manual;
+    if (key === "manual") record.automatic = undefined;
+    emit(true);
+    document.getElementById(id)?.focus({ preventScroll: true });
+  }, "icon-button boot-entry-edit");
+  edit.setAttribute("aria-label", name);
+  edit.title = name;
+  edit.append(icon(manual ? "arrowDown" : "edit"));
+  return edit;
+}
 function detectedGrub(machine, system) {
   return fresh(machine, system) ? records.get(system).grub ?? null : null;
 }
@@ -59,6 +86,8 @@ async function identify(machine, system) {
     entries: fresh(machine, system) ? previous?.entries : null,
     grub: fresh(machine, system) ? previous?.grub : null,
     automatic: previous?.automatic,
+    manual: previous?.manual,
+    manualUEFI: previous?.manualUEFI,
     error: null,
   };
   records.set(system, record);
@@ -78,6 +107,7 @@ async function identify(machine, system) {
       record.entries = result.entries;
       record.grub = result.grub ?? null;
       record.manual = false;
+      record.manualUEFI = false;
       applyDetectedGrub(machine, system);
     }
   } catch (error) {
@@ -88,31 +118,24 @@ async function identify(machine, system) {
     if (records.get(system) === record) emit(true);
   }
 }
-export function bootEntryField(machine, system, path) {
+export function bootEntryField(machine, system, path, actions, feedback) {
   const field = inputField("UEFI 启动项", path, {
     placeholder: "例如 0001",
     required: true,
     leadingIcon: "play",
   });
   field.classList.add("boot-entry-field");
-  targets.set(field, { machine, system, path });
+  targets.set(field, { machine, system, path, actions, feedback });
   const controls = field.querySelector(".input-controls");
-  controls.classList.add("boot-entry-controls");
+  controls.classList.add("boot-entry-controls", "boot-target-controls");
   const record = records.get(system);
-  if (fresh(machine, system) && record.entries?.length) {
+  const detected = fresh(machine, system) && record.entries?.length;
+  if (detected && !record.manualUEFI) {
     const input = controls.querySelector("input");
-    const select = node("select");
-    if (
-      CSS.supports("appearance: base-select") &&
-      CSS.supports("selector(select::picker(select))")
-    ) {
-      const trigger = node("button");
-      trigger.append(node("selectedcontent"));
-      select.append(trigger);
-    }
+    const select = bootEntrySelect();
     select.id = input.id;
-    if (input.hasAttribute("aria-invalid"))
-      select.setAttribute("aria-invalid", "true");
+    for (const attr of ["aria-invalid", "aria-describedby", "aria-required"])
+      if (input.hasAttribute(attr)) select.setAttribute(attr, input.getAttribute(attr));
     const value = String(system.boot_entry ?? "");
     const selected = record.entries.find(
       (entry) => entry.id === value.toUpperCase(),
@@ -136,45 +159,48 @@ export function bootEntryField(machine, system, path) {
     select.addEventListener("change", () => change(path, select.value, true));
     input.replaceWith(select);
   }
+  if (detected) {
+    const id = controls.querySelector("input, select").id;
+    controls.append(entryModeButton(record, "manualUEFI", "UEFI 启动项", id));
+  }
   const identifyButton = button(
     "自动识别",
     () => identify(machine, system),
     "button secondary boot-entry-identify system-action",
   );
-  identifyButton.prepend(icon("scan"));
-  controls.append(identifyButton, statusIndicator("boot-entry-status"));
+  identifyButton.setAttribute("aria-label", "自动识别");
+  identifyButton.prepend(statusIndicator("boot-entry-status"));
+  actions.classList.add("boot-entry-actions");
+  actions.querySelectorAll(".boot-entry-identify, .boot-entry-status").forEach(
+    (item) => item.remove(),
+  );
+  actions.append(identifyButton);
   updateField(field);
   return field;
 }
-export function grubEntryField(machine, system, path) {
+export function grubEntryField(machine, system, path, feedback) {
   const record = records.get(system);
   const menu = detectedGrub(machine, system);
   const value = system.grub_entry ?? "";
   const options = menu?.entries ?? [];
-  let help = "可选。留空时使用 UEFI 入口原有的启动行为。";
-  if (menu?.error) help = menu.error;
-  else if (menu && !menu.default_entry) help = "未能确认当前系统的默认项，请选择或手动填写。";
-  else if (menu?.boot_entry && menu.boot_entry !== String(system.boot_entry ?? "").toUpperCase())
-    help = `此菜单识别自 Boot${menu.boot_entry}，运行时会校验所选 UEFI 入口。`;
   const field = inputField("GRUB 启动项", path, {
     placeholder: "不指定",
-    nullable: true,
     emptyValue: null,
-    help,
   });
   field.classList.add("grub-entry-field");
-  targets.set(field, { machine, system, path, menu });
+  targets.set(field, { machine, system, path, menu, feedback });
   const controls = field.querySelector(".input-controls");
+  controls.classList.add("boot-target-controls");
   const input = controls.querySelector("input");
-  controls.querySelector(".link-button").addEventListener("click", () => {
-    if (record) record.automatic = undefined;
-  });
+  input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), feedback.id]
+    .filter(Boolean).join(" "));
   input.addEventListener("input", () => {
     if (record) record.automatic = undefined;
+    input.setAttribute("aria-describedby", feedback.id);
   });
   if (!options.length) return field;
   if (!record.manual) {
-    const select = node("select");
+    const select = bootEntrySelect();
     select.id = input.id;
     for (const attr of ["aria-invalid", "aria-describedby"])
       if (input.hasAttribute(attr)) select.setAttribute(attr, input.getAttribute(attr));
@@ -192,22 +218,16 @@ export function grubEntryField(machine, system, path) {
       change(path, select.value || null, true);
     });
     input.replaceWith(select);
-    controls.querySelector(".link-button").remove();
   }
-  controls.append(
-    button(record.manual ? "选择已识别项" : "手动填写", () => {
-      record.manual = !record.manual;
-      emit(true);
-    }, "link-button"),
-  );
+  controls.append(entryModeButton(record, "manual", "GRUB 启动项", input.id));
   return field;
 }
 function updateField(field) {
-  const { machine, system } = targets.get(field);
+  const { machine, system, actions, feedback } = targets.get(field);
   const record = records.get(system),
     valid = fresh(machine, system);
   const ssh = mergedSSH(machine, system);
-  field.querySelector(".boot-entry-identify").disabled =
+  actions.querySelector(".boot-entry-identify").disabled =
     (!!record?.running && valid) || !ssh.host || !ssh.username;
   let phase = "idle",
     message = "";
@@ -225,21 +245,32 @@ function updateField(field) {
     message = "启动项识别成功";
   }
   updateStatusIndicator(
-    field.querySelector(".boot-entry-status"),
+    actions.querySelector(".boot-entry-status"),
     phase,
     message,
+    phase === "idle" || phase === "stale" ? "scan" : undefined,
   );
+  actions.querySelector(".status-message")?.classList.replace("status-message", "visually-hidden");
+  const menu = valid ? record?.grub : null;
+  const detail = phase === "error" || phase === "stale" ? message : menu?.error || (
+    menu?.boot_entry && menu.boot_entry !== String(system.boot_entry ?? "").toUpperCase()
+      ? `此菜单识别自 Boot${menu.boot_entry}，运行时会校验所选 UEFI 入口。` : ""
+  );
+  feedback.textContent = detail || (menu && !menu.default_entry
+    ? "未能确认当前系统的默认项，请选择或手动填写。"
+    : "可选。请选择或手动填写；留空时使用 UEFI 入口原有的启动行为。");
+  feedback.classList.toggle("boot-entry-feedback-error", phase === "error" || !!menu?.error);
 }
 export function updateBootEntryFields() {
   document.querySelectorAll(".boot-entry-field").forEach((field) => {
-    const { machine, system, path } = targets.get(field);
+    const { machine, system, path, actions, feedback } = targets.get(field);
     if (!fresh(machine, system) && field.querySelector("select"))
-      field.replaceWith(bootEntryField(machine, system, path));
+      field.replaceWith(bootEntryField(machine, system, path, actions, feedback));
     else updateField(field);
   });
   document.querySelectorAll(".grub-entry-field").forEach((field) => {
-    const { machine, system, path, menu } = targets.get(field);
+    const { machine, system, path, menu, feedback } = targets.get(field);
     if (menu !== detectedGrub(machine, system))
-      field.replaceWith(grubEntryField(machine, system, path));
+      field.replaceWith(grubEntryField(machine, system, path, feedback));
   });
 }

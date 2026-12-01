@@ -486,6 +486,15 @@ def open_system(page, name):
     page.locator(".systems-board").get_by_role("button", name=name, exact=True).click()
 
 
+def boot_control_bounds(page):
+    return page.locator(
+        ".system-editor input, .system-editor select, .system-editor textarea, .boot-entry-identify"
+    ).evaluate_all("""items => items.filter(el => el.getClientRects().length).map(el => {
+        const box = el.getBoundingClientRect();
+        return {x: box.x + scrollX, y: box.y + scrollY, width: box.width, height: box.height};
+    })""")
+
+
 def fill_connection(page, server):
     page.locator("#input-machines-0-ssh-host").fill("localhost")
     page.locator("#input-machines-0-ssh-username").fill("bench")
@@ -2810,9 +2819,14 @@ def test_boot_entry_identification_spinner_choices_and_selection(
     pending = []
     page.route("**/api/systems/boot-entries", lambda route: pending.append(route))
     identify = page.get_by_role("button", name="自动识别", exact=True)
+    page.evaluate("""() => Promise.all(document.getAnimations()
+        .filter(animation => animation.effect.getTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => {})))""")
+    before = boot_control_bounds(page)
     identify.click()
     status = page.locator('.boot-entry-status[data-phase="running"]')
     status.wait_for()
+    assert boot_control_bounds(page) == before
     assert identify.is_disabled()
     identify.evaluate("e => e.click()")
     assert len(pending) == 1
@@ -2820,18 +2834,36 @@ def test_boot_entry_identification_spinner_choices_and_selection(
         status.locator(".status-icon").evaluate("e => getComputedStyle(e).animationName")
         == "status-spin"
     )
+    page.evaluate("""() => Promise.all(document.getAnimations()
+        .filter(animation => animation.effect.getTiming().iterations !== Infinity)
+        .map(animation => animation.finished.catch(() => {})))""")
     input_box, button_box, icon_box = (
-        entry.bounding_box(),
+        page.locator("#input-machines-0-systems-0-id").bounding_box(),
         identify.bounding_box(),
         status.locator(".status-icon").bounding_box(),
     )
-    assert input_box["x"] < button_box["x"] < icon_box["x"]
+    assert input_box["x"] < button_box["x"] <= icon_box["x"] < button_box["x"] + button_box["width"]
+    assert button_box["y"] == pytest.approx(input_box["y"], abs=1)
     assert button_box["y"] <= icon_box["y"] < button_box["y"] + button_box["height"]
+    uefi_box = entry.bounding_box()
+    grub_box = page.get_by_label("GRUB 启动项", exact=True).bounding_box()
+    assert uefi_box["y"] >= input_box["y"] + input_box["height"]
+    assert grub_box["y"] >= uefi_box["y"] + uefi_box["height"]
+    assert uefi_box["width"] == pytest.approx(
+        page.locator(".boot-entry-field").bounding_box()["width"], abs=1
+    )
+    assert button_box["x"] + button_box["width"] == pytest.approx(
+        uefi_box["x"] + uefi_box["width"], abs=1
+    )
+    assert grub_box["x"] + grub_box["width"] == pytest.approx(
+        uefi_box["x"] + uefi_box["width"], abs=1
+    )
     entry.fill(value)
     response = pending[0].fetch()
     pending[0].fulfill(response=response)
     status = page.locator('.boot-entry-status[data-phase="success"]')
     status.wait_for()
+    assert boot_control_bounds(page) == before
     assert status.locator(".status-icon svg[aria-hidden=true]").count() == 1
     assert status.evaluate("e => getComputedStyle(e).color") == "rgb(22, 101, 52)"
     assert entry.evaluate("e => e.tagName") == "SELECT"
@@ -2942,7 +2974,7 @@ def test_boot_entry_identification_failure_preserves_input_and_allows_retry(
     status.wait_for()
     assert status.locator(".status-icon svg[aria-hidden=true]").count() == 1
     assert status.evaluate("e => getComputedStyle(e).color") == "rgb(180, 35, 24)"
-    assert status.locator(".status-message").text_content()
+    assert page.locator(".boot-entry-feedback").text_content()
     assert entry.evaluate("e => e.tagName") == "INPUT" and entry.input_value() == "00AB"
     assert not identify.is_disabled()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -3008,7 +3040,7 @@ def test_grub_auto_default_manual_selection_and_clear(browser_page, ui_server, w
     detect.click()
     page.locator('.boot-entry-status[data-phase="success"]').wait_for()
     assert grub.input_value() == "advanced>linux-old"
-    page.get_by_role("button", name="手动填写", exact=True).click()
+    page.get_by_role("button", name="手动编辑 GRUB 启动项", exact=True).click()
     grub.fill("advanced>linux-custom")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     set_editor_mode(page, "yaml")
@@ -3028,6 +3060,138 @@ def test_grub_auto_default_manual_selection_and_clear(browser_page, ui_server, w
     page.locator("#yaml-panel").wait_for()
     config = yaml.safe_load(page.locator("#yaml-editor").input_value())
     assert config["machines"][0]["systems"][0]["grub_entry"] is None
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+@pytest.mark.parametrize("width,text_size", [(1440, 100), (390, 100), (320, 100), (1440, 200)])
+def test_grub_menu_fits_long_entries_after_identification(
+    browser_page, ui_server, fallback, width, text_size
+):
+    from playwright.sync_api import expect
+
+    page, server = browser_page, ui_server
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": width, "height": 1000})
+    if fallback:
+        page.add_init_script("""const supports = CSS.supports.bind(CSS);
+            CSS.supports = (...args) => args[0] !== 'appearance: base-select' && supports(...args);
+        """)
+
+        def disable_native_picker(route):
+            response = route.fetch()
+            route.fulfill(
+                response=response,
+                body=response.text().replace(
+                    "@supports (appearance: base-select)", "@supports (appearance: unsupported)"
+                ),
+            )
+
+        page.route("**/static/style.css", disable_native_picker)
+    document = yaml.safe_load(server.existing.read_text())
+    document["machines"][0]["systems"][0]["grub_entry"] = None
+    server.existing.write_text(yaml.safe_dump(document))
+    ready(page, server)
+    load_existing(page, server)
+    open_system(page, "os1")
+    page.evaluate("size => document.documentElement.style.fontSize = size + '%'", text_size)
+    entries = [
+        {
+            "id": f"linux-{index}",
+            "label": f"ScaleOS (6.6.145-scaleos-kernel-with-a-long-benchmark-variant-{index})",
+            "selectable": index != 21,
+        }
+        for index in range(22)
+    ]
+    page.route(
+        "**/api/systems/boot-entries",
+        lambda route: route.fulfill(
+            json={
+                "status": "completed",
+                "result": {
+                    "entries": [{"id": "0001", "label": "Linux", "active": True}],
+                    "grub": {
+                        "boot_entry": "0001",
+                        "default_entry": None,
+                        "entries": entries,
+                        "error": None,
+                    },
+                },
+            }
+        ),
+    )
+
+    before = boot_control_bounds(page)
+    assert page.locator(".grub-entry-field .link-button").count() == 0
+    page.get_by_role("button", name="自动识别", exact=True).click()
+    page.locator('.boot-entry-status[data-phase="success"]').wait_for()
+    grub = page.get_by_role("combobox", name="GRUB 启动项", exact=True)
+    expect(grub).to_have_value("")
+    assert boot_control_bounds(page) == before
+    manual = page.get_by_role("button", name="手动编辑 GRUB 启动项", exact=True)
+    controls = page.locator(".grub-entry-field .input-controls")
+    bounds, action = controls.bounding_box(), manual.bounding_box()
+    assert (
+        bounds["x"] <= action["x"] < action["x"] + action["width"] <= bounds["x"] + bounds["width"]
+    )
+    original_width = grub.bounding_box()["width"]
+    options = (
+        page.get_by_role("listbox", name="GRUB 启动项", exact=True).get_by_role("option")
+        if fallback
+        else grub.locator("option")
+    )
+    grub.click()
+    expect(options.first).to_be_visible()
+    assert options.count() == 23
+    assert options.first.evaluate("""el => {
+        const style = getComputedStyle(el);
+        return el.getBoundingClientRect().height <= Math.max(parseFloat(style.minHeight),
+            parseFloat(style.lineHeight) + parseFloat(style.paddingTop) +
+            parseFloat(style.paddingBottom));
+    }""")
+    assert options.evaluate_all("""options => options.every(option => {
+        const bounds = option.getBoundingClientRect();
+        const text = new Range();
+        text.selectNodeContents(option);
+        return option.scrollWidth <= option.clientWidth && bounds.left >= 0 &&
+            bounds.right <= document.documentElement.clientWidth &&
+            [...text.getClientRects()].every(rect =>
+                rect.left >= bounds.left && rect.right <= bounds.right);
+    })""")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.evaluate("""() => Promise.all(document.getAnimations()
+            .filter(animation => animation.effect.getTiming().iterations !== Infinity)
+            .map(animation => animation.finished.catch(() => {})))""")
+        page.screenshot(
+            path=Path(output) / f"grub-menu-{width}-{text_size}-{fallback}.png",
+            animations="disabled",
+        )
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    expect(grub).to_have_value("linux-0")
+    assert grub.bounding_box()["width"] == pytest.approx(original_width, abs=1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    grub.press("Space")
+    expect(options.first).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(options.first).to_be_hidden()
+    expect(grub).to_be_focused()
+    expect(grub).to_have_value("linux-0")
+    manual.click()
+    grub_input = page.locator("#input-machines-0-systems-0-grub_entry")
+    expect(grub_input).to_be_focused()
+    grub_input.fill("custom>kernel")
+    assert boot_control_bounds(page) == before
+    page.get_by_role("button", name="选择已识别的 GRUB 启动项", exact=True).click()
+    expect(grub).to_have_value("custom>kernel")
+    page.get_by_role("button", name="手动编辑 UEFI 启动项", exact=True).click()
+    uefi = page.locator("#input-machines-0-systems-0-boot_entry")
+    expect(uefi).to_be_focused()
+    uefi.fill("00AB")
+    assert boot_control_bounds(page) == before
+    page.get_by_role("button", name="选择已识别的 UEFI 启动项", exact=True).click()
+    expect(uefi).to_have_value("00AB")
+    assert boot_control_bounds(page) == before
+    assert page.locator(".grub-entry-field .link-button").count() == 0
 
 
 @pytest.mark.parametrize("old_failure", [False, True])

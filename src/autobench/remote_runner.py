@@ -308,7 +308,7 @@ def bls_entries(path, environment):
                     [kernel, *shlex.split(" ".join(fields.get("options", [])))]
                     for kernel in fields["linux"]
                 ],
-                "initrd": [fields["initrd"]] if fields.get("initrd") else [],
+                "initrd": [shlex.split(" ".join(fields["initrd"]))] if fields.get("initrd") else [],
                 "children": [],
             }
         )

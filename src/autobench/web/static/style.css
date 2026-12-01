@@ -733,9 +733,18 @@ pre {
   gap: 7px;
   align-items: center;
 }
-.input-controls > input {
+.input-controls > :is(input, select) {
   width: 100%;
   flex: 1;
+}
+.input-controls > select {
+  text-overflow: ellipsis;
+}
+.input-controls selectedcontent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .field > select {
   width: 100%;
@@ -3801,7 +3810,7 @@ main {
 }
 .system-basic-fields {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
   gap: clamp(12px, 2.5cqw, 32px);
 }
@@ -3841,34 +3850,72 @@ main {
   color: var(--text-secondary);
   pointer-events: none;
 }
-.boot-entry-controls {
+.boot-entry-controls,
+.boot-entry-actions {
   flex-wrap: wrap;
   gap: 8px;
 }
-.boot-entry-controls > :is(input, select) {
+.boot-entry-controls > :is(input, select),
+.boot-entry-actions > input {
   flex: 1 1 0;
   width: 0;
-}
-.boot-entry-controls select {
-  text-overflow: ellipsis;
-}
-.boot-entry-controls selectedcontent {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .boot-entry-identify {
   flex: none;
 }
-.boot-entry-controls > .inline-status {
+.boot-entry-identify > .inline-status {
   padding-top: 0;
+  align-items: center;
+  flex: none;
+  inline-size: var(--ui-icon-sm);
+  block-size: var(--ui-icon-sm);
 }
-.boot-entry-controls > [data-phase="idle"] {
+.boot-entry-identify .status-icon {
+  inline-size: var(--ui-icon-sm);
+  block-size: var(--ui-icon-sm);
+}
+.boot-entry-identify .status-icon .icon {
+  inline-size: 100%;
+  block-size: 100%;
+}
+.boot-target-controls {
+  position: relative;
+}
+.boot-target-controls > :is(input, select) {
+  padding-inline-end: calc(var(--ui-height-sm) + var(--ui-space-4) + var(--ui-icon-sm));
+}
+.boot-target-controls > select {
+  background-position: right calc(var(--ui-height-sm) + var(--ui-space-4)) center;
+}
+@supports (appearance: base-select) and selector(select::picker(select)) {
+  .boot-target-controls > select {
+    padding-inline-end: calc(var(--ui-height-sm) + var(--ui-space-4));
+  }
+}
+.boot-target-controls > .boot-entry-edit {
   position: absolute;
+  inset-inline-end: var(--ui-space-2);
+  top: 50%;
+  transform: translateY(-50%);
+  min-inline-size: var(--ui-height-sm);
+  min-block-size: var(--ui-height-sm);
+  inline-size: var(--ui-height-sm);
+  block-size: var(--ui-height-sm);
+  padding: var(--ui-space-1);
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
 }
-.boot-entry-controls > :is([data-phase="error"], [data-phase="stale"]) {
-  flex: 1 1 100%;
+.boot-entry-feedback {
+  margin: 0;
+  /* Keep feedback from moving controls when detection or validation changes. */
+  block-size: calc(3 * var(--leading-sm));
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.system-editor .boot-entry-feedback-error {
+  color: var(--ui-error);
 }
 .grub-entry-field {
   grid-column: 1 / -1;
@@ -3970,9 +4017,6 @@ main {
   .system-row-actions {
     grid-column: 1 / -1;
     justify-self: end;
-  }
-  .system-basic-fields {
-    grid-template-columns: minmax(0, 1fr);
   }
   .system-options > .advanced > summary {
     min-height: 44px;

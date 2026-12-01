@@ -629,14 +629,22 @@ function systemEditor(machine, mi, system, si) {
     customAuth = overrides(raw, authKeys);
   const basic = node("div", "system-basics");
   const fields = node("div", "system-basic-fields");
+  const feedback = node("p", "hint boot-entry-feedback");
+  feedback.id = `boot-entry-feedback-${mi}-${si}`;
+  feedback.tabIndex = 0;
+  feedback.setAttribute("role", "status");
+  const identifier = field("系统标识", [...path, "id"], {
+    required: true,
+    help: "使用字母、数字、下划线或连字符，例如 ubuntu。",
+    leadingIcon: "database",
+  });
   fields.append(
-    field("系统标识", [...path, "id"], {
-      required: true,
-      help: "使用字母、数字、下划线或连字符，例如 ubuntu。",
-      leadingIcon: "database",
-    }),
-    bootEntryField(machine, system, [...path, "boot_entry"]),
-    grubEntryField(machine, system, [...path, "grub_entry"]),
+    identifier,
+    bootEntryField(
+      machine, system, [...path, "boot_entry"], identifier.querySelector(".input-controls"), feedback,
+    ),
+    grubEntryField(machine, system, [...path, "grub_entry"], feedback),
+    feedback,
   );
   const summary = node("div", "inherit-summary");
   const inherited = mergedSSH(machine);
