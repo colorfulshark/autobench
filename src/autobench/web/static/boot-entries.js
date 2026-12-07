@@ -39,7 +39,8 @@ function entryModeButton(record, key, label, id) {
   return edit;
 }
 function detectedGrub(machine, system) {
-  return fresh(machine, system) ? records.get(system).grub ?? null : null;
+  const menu = fresh(machine, system) ? records.get(system).grub : null;
+  return menu?.boot_entry === String(system.boot_entry ?? "").toUpperCase() ? menu : null;
 }
 function applyDetectedGrub(machine, system) {
   const value = detectedGrub(machine, system)?.default_entry;
@@ -252,14 +253,17 @@ function updateField(field) {
   );
   actions.querySelector(".status-message")?.classList.replace("status-message", "visually-hidden");
   const menu = valid ? record?.grub : null;
-  const detail = phase === "error" || phase === "stale" ? message : menu?.error || (
-    menu?.boot_entry && menu.boot_entry !== String(system.boot_entry ?? "").toUpperCase()
-      ? `此菜单识别自 Boot${menu.boot_entry}，运行时会校验所选 UEFI 入口。` : ""
-  );
+  const differentUEFI = menu?.boot_entry &&
+    menu.boot_entry !== String(system.boot_entry ?? "").toUpperCase();
+  const detail = phase === "error" || phase === "stale" ? message : differentUEFI
+    ? `当前为 Boot${menu.boot_entry}；所选 UEFI 的内核将在进入目标系统后使用 grubby 校验。`
+    : menu?.error || "";
   feedback.textContent = detail || (menu && !menu.default_entry
     ? "未能确认当前系统的默认项，请选择或手动填写。"
     : "可选。请选择或手动填写；留空时使用 UEFI 入口原有的启动行为。");
-  feedback.classList.toggle("boot-entry-feedback-error", phase === "error" || !!menu?.error);
+  feedback.classList.toggle(
+    "boot-entry-feedback-error", phase === "error" || (!differentUEFI && !!menu?.error),
+  );
 }
 export function updateBootEntryFields() {
   document.querySelectorAll(".boot-entry-field").forEach((field) => {

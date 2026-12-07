@@ -112,9 +112,10 @@ class Scheduler:
 
     @staticmethod
     async def probe_system(client, system: System, requirements=None):
-        if system.grub_entry:
+        probe = await client.probe() if requirements is None else await client.probe(requirements)
+        if system.grub_entry and probe.get("efi", {}).get("current") == system.boot_entry:
             return await client.probe(requirements, grub=True, grub_boot_entry=system.boot_entry)
-        return await client.probe() if requirements is None else await client.probe(requirements)
+        return probe
 
     @staticmethod
     def is_target(probe: dict, system: System, grub=None) -> bool:
@@ -168,10 +169,12 @@ class Scheduler:
             firmware = probe.get("efi", {})
             return firmware.get("current") == system.boot_entry and not firmware.get("next")
         menu = probe.get("grub", {})
-        return cls.is_target(probe, system, switch.get("grub")) and (
-            not system.grub_entry
-            or not (
-                menu.get("next_entry") or menu.get("prev_saved_entry") or probe["efi"].get("next")
+        return (
+            cls.is_target(probe, system, switch.get("grub"))
+            and not probe["efi"].get("next")
+            and (
+                not system.grub_entry
+                or not (menu.get("next_entry") or menu.get("prev_saved_entry"))
             )
         )
 
@@ -201,7 +204,7 @@ class Scheduler:
             key = "efi_bootstrap"
             token += "-efi"
             destination = (
-                f"Boot{system.boot_entry} 的 EFI 系统分区尚未挂载，先切换到该入口读取 GRUB"
+                f"先切换到 UEFI 启动项 Boot{system.boot_entry}，确认后使用 grubby 检索内核"
             )
         elif grub is not None:
             destination += f" / GRUB {grub['id']}"
@@ -227,11 +230,7 @@ class Scheduler:
         grub = None
         if not switch and system.grub_entry:
             bootstrap = details.get("efi_bootstrap")
-            if (
-                not bootstrap
-                and probe["efi"].get("current") != system.boot_entry
-                and probe.get("grub_error_code") == "esp_unmounted"
-            ):
+            if not bootstrap and probe["efi"].get("current") != system.boot_entry:
                 bootstrap = await self.request_switch(current, probe, system, job, efi_only=True)
             if bootstrap:
                 if probe["boot_id"] == bootstrap["previous_boot_id"]:
@@ -527,13 +526,7 @@ async def inspect_machine(config: Config, machine: Machine) -> dict:
     """Read-only discovery/doctor: never boot other systems to inspect them."""
     requirements = requirements_for(config)
     client = RemoteClient(machine, None, config.policy)
-    grub_systems = {system.boot_entry: system for system in machine.systems if system.grub_entry}
-    if len(grub_systems) == 1:
-        probe = await Scheduler.probe_system(
-            client, next(iter(grub_systems.values())), requirements
-        )
-    else:
-        probe = await client.probe(requirements, grub=True)
+    probe = await client.probe(requirements, grub=True)
     errors = []
     try:
         check_probe(probe, requirements=requirements)
@@ -545,10 +538,8 @@ async def inspect_machine(config: Config, machine: Machine) -> dict:
         current = Scheduler.is_target(probe, system)
         if not entry or not entry["active"]:
             errors.append(f"missing/inactive EFI entry for {system.id}")
-        checked = current
-        if system.grub_entry and (
-            len(grub_systems) == 1 or probe.get("efi", {}).get("current") == system.boot_entry
-        ):
+        checked = bool(entry and entry["active"]) and not system.grub_entry
+        if system.grub_entry and probe.get("efi", {}).get("current") == system.boot_entry:
             try:
                 Scheduler.grub_target(machine, system, probe)
                 checked = True
@@ -571,5 +562,10 @@ async def inspect_machine(config: Config, machine: Machine) -> dict:
         "probe": probe,
         "systems": systems,
         "errors": errors,
-        "warnings": ["UnixBench may overwrite LANG internally; launch env is archived verbatim."],
+        "warnings": ["UnixBench may overwrite LANG internally; launch env is archived verbatim."]
+        + [
+            f"{system.id}: GRUB 内核将在进入 Boot{system.boot_entry} 后使用 grubby 校验"
+            for system in machine.systems
+            if system.grub_entry and probe.get("efi", {}).get("current") != system.boot_entry
+        ],
     }

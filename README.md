@@ -236,8 +236,11 @@ benchmarks:
 当同一物理机的多个操作系统共用同一个 UEFI 启动项（`boot_entry`）时，可为每个系统设置不同的 `systems[].grub_entry`：
 
 - 建议使用 GRUB 条目 ID（子菜单以 `>` 分隔，如 `advanced-id>kernel-id`）；若条目无 ID，可使用从 `0` 开始的菜单索引或唯一菜单标题。
-- 兼容传统 `grub.cfg` 与 BLS 布局（依赖 `grub-probe` / `grub-editenv` 或 `grub2-*` 前缀命令，BLS 场景还需 `grubby`）。
-- 从另一 UEFI 入口切换到目标系统时，若目标 EFI 分区尚未挂载，调度器会先通过 `BootNext` 进入目标 UEFI 入口读取其 GRUB 菜单，必要时再执行第二次重启切换具体 GRUB 条目。
+- 传统 `grub.cfg` 与 BLS 布局均使用 `grubby --info=ALL` 检索内核，以 `--default-kernel` / `--default-index` 查询默认内核；目标系统需安装 `grubby`，并提供 `grub-probe` / `grub-editenv` 或 `grub2-*` 前缀命令。菜单和 BLS 文件用于核对真实启动标识、参数及一次性启动能力；不把 grubby 的扁平列表索引当作子菜单选择器。
+- 从另一 UEFI 入口切换时，先仅设置 `BootNext` 并重启；确认启动 ID 变化、`BootCurrent` 等于目标入口且 `BootNext` 已消费后，才读取该系统的 GRUB。仅检查配置或自动识别不会重启机器，未启动系统的内核校验延后至进入该系统。
+- 支持从 `\EFI\BOOT\BOOTX64.EFI` 等 fallback 入口启动后，在该入口对应的已挂载 ESP 中定位 GRUB；菜单归属不唯一时停止，不读取其他 UEFI 入口的菜单作为替代。
+- 需要切换内核时，严格先写入并回读确认目标 UEFI `BootNext`，再写入并回读确认目标 GRUB `next_entry`，最后重启。即使当前已在目标 UEFI，也重新设置 `BootNext`，避免按永久 `BootOrder` 进入其他系统；不修改永久默认内核或启动顺序。
+- 设置失败或重启被明确拒绝时，回滚本次的一次性选择；重启响应丢失或超时则先对账，恢复时不重复提交。控制端中断后的两阶段切换意图分别保留；回滚失败、进入错误 UEFI 或内核均停止测试。失败运行保留原记录，修复后创建新的 Run 验证。
 
 ### SSH 认证、主机密钥校验与 SOCKS5 代理
 

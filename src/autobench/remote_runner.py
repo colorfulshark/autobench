@@ -131,7 +131,9 @@ def grub_loaders():
             continue
         number, partition, file = loader.groups()
         file = PurePosixPath(file.replace("\\", "/").lstrip("/"))
-        if ".." not in file.parts and re.fullmatch(r"(?:shim|grub)[\w-]*\.efi", file.name, re.I):
+        if ".." not in file.parts and re.fullmatch(
+            r"(?:(?:shim|grub)[\w-]*|boot(?:x64|aa64|ia32|arm|riscv64))\.efi", file.name, re.I
+        ):
             loaders[number] = partition, file
     return loaders
 
@@ -173,12 +175,40 @@ def grub_esp_mount(partition, boot_entry):
 
 def grub_config(boot_entry, loaders=None):
     """Find the menu for an explicit loader, including its ESP forwarding stub."""
+    if efi().get("current") != boot_entry:
+        raise RuntimeError("enter Boot" + boot_entry + " before reading its GRUB menu")
     loaders = grub_loaders() if loaders is None else loaders
     if boot_entry not in loaders:
         raise RuntimeError("cannot locate the GRUB loader for Boot" + boot_entry)
     partition, file = loaders[boot_entry]
     mount = grub_esp_mount(partition, boot_entry)
     stub_path = mount.joinpath(*file.parent.parts, "grub.cfg")
+    if re.fullmatch(r"BOOT(?:X64|AA64|IA32|ARM|RISCV64)\.EFI", file.name, re.I):
+        # A fallback loader can share the vendor's GRUB configuration. Only
+        # inspect this boot's ESP, and refuse ambiguous installations.
+        candidates = command(
+            ["find", str(mount / "EFI"), "-maxdepth", "2", "-type", "f", "-name", "grub.cfg"],
+            privileged=True,
+        ).splitlines()
+        matches = {}
+        for candidate in candidates:
+            candidate = Path(candidate)
+            if not candidate.is_absolute() or ".." in candidate.parts:
+                continue
+            try:
+                candidate.relative_to(mount / "EFI")
+                path, config = grub_config_from_stub(candidate)
+                resolved = command(["realpath", "-e", "--", str(path)], privileged=True).strip()
+                matches[resolved] = (Path(resolved), config)
+            except (OSError, RuntimeError, ValueError):
+                continue
+        if len(matches) != 1:
+            raise RuntimeError("cannot identify a unique GRUB menu for Boot" + boot_entry)
+        return next(iter(matches.values()))
+    return grub_config_from_stub(stub_path)
+
+
+def grub_config_from_stub(stub_path):
     stub = boot_file(stub_path)
     if re.search(r"(?m)^\s*(?:menuentry|blscfg|load_env)\b", stub):
         return stub_path, stub
@@ -238,7 +268,7 @@ def menu_id(args):
     return None
 
 
-def grub_entries(config, path, environment):
+def grub_entries(config, path, environment, inventory=None):
     root = {"children": []}
     blocks = [root]
     bls_loaded = False
@@ -277,22 +307,80 @@ def grub_entries(config, path, environment):
         elif line == "blscfg":
             if bls_loaded or blocks[-1] is not root:
                 raise RuntimeError("unsupported placement of GRUB BLS loader")
-            root["children"].extend(bls_entries(path, environment))
+            root["children"].extend(bls_entries(path, environment, inventory))
             bls_loaded = True
     return root["children"]
 
 
-def bls_entries(path, environment):
-    # grubby uses the same version ordering as Fedora's blscfg. The fragments
-    # supply the original options, which grubby formats into separate fields.
+def bls_directory(path, environment):
     boot = path.parent.parent if path.parent.name in ("grub", "grub2") else Path("/boot")
     directory = boot / environment.get("blsdir", "loader/entries").lstrip("/")
     if ".." in directory.parts:
         raise RuntimeError("invalid GRUB BLS directory")
-    output = command(["grubby", "--info=ALL", "--bls-directory", str(directory)], privileged=True)
+    return directory
+
+
+def parse_grubby_info(output):
+    """Read both legacy grubby and BLS grubby output without executing values."""
+    records = []
+    record = None
+    for line in output.splitlines():
+        key, separator, value = line.partition("=")
+        if key == "index" and separator:
+            if not re.fullmatch(r"[0-9]+", value):
+                raise RuntimeError("invalid grubby index")
+            record = {"index": value}
+            records.append(record)
+        elif (
+            record is not None
+            and separator
+            and key in {"kernel", "args", "root", "initrd", "title", "id"}
+        ):
+            if key in record:
+                raise RuntimeError("duplicate grubby field: " + key)
+            if value.startswith(('"', "'")):
+                words = shlex.split(value)
+                if len(words) != 1:
+                    raise RuntimeError("invalid grubby field: " + key)
+                value = words[0]
+            record[key] = value
+    entries = [record for record in records if "kernel" in record]
+    if not entries:
+        raise RuntimeError("grubby did not return kernel entries")
+    if len({record["index"] for record in records}) != len(records):
+        raise RuntimeError("duplicate grubby index")
+    for record in entries:
+        if not record["kernel"].startswith("/") or not record.get("title"):
+            raise RuntimeError("incomplete grubby kernel entry")
+    return entries
+
+
+def grubby_inventory(path, config, environment, env_file):
+    argv = ["grubby", "--config-file", str(path), "--env", str(env_file)]
+    if re.search(r"(?m)^\s*blscfg\s*$", config):
+        argv += ["--bls-directory", str(bls_directory(path, environment))]
+    inventory = parse_grubby_info(command([*argv, "--info=ALL"], privileged=True))
+    kernel = command([*argv, "--default-kernel"], privileged=True).strip()
+    index = command([*argv, "--default-index"], privileged=True).strip()
+    default = [item for item in inventory if item["index"] == index and item["kernel"] == kernel]
+    if len(default) != 1:
+        raise RuntimeError("grubby default kernel and index do not identify a unique entry")
+    return inventory, default[0]
+
+
+def bls_entries(path, environment, inventory=None):
+    # grubby uses the same version ordering as Fedora's blscfg. The fragments
+    # supply the original options, which grubby formats into separate fields.
+    directory = bls_directory(path, environment)
+    if inventory is None:
+        inventory = parse_grubby_info(
+            command(["grubby", "--info=ALL", "--bls-directory", str(directory)], privileged=True)
+        )
     entries = []
-    for match in re.finditer(r'(?m)^id="?([\w.+-]+)"?\s*$', output):
-        id_ = match.group(1)
+    for record in inventory:
+        id_ = record.get("id", "")
+        if not re.fullmatch(r"[\w.+-]+", id_) or id_ in (".", ".."):
+            raise RuntimeError("grubby returned an invalid BLS entry ID")
         fields = {}
         for line in boot_file(directory / (id_ + ".conf")).splitlines():
             parts = line.split(maxsplit=1)
@@ -398,6 +486,7 @@ def grub_boot_menu(boot_entry, loaders=None):
     )
     tool = grub_tool("editenv")
     environment = grub_env(tool, env_file)
+    inventory, grubby_default = grubby_inventory(path, config, environment, env_file)
     variables = {"vt_handoff": "", "tuned_params": "", "tuned_initrd": ""}
     for match in re.finditer(r"(?m)^\s*set\s+(kernelopts|tuned_params|tuned_initrd)=(.+)$", config):
         values = shlex.split(match.group(2), comments=True)
@@ -415,7 +504,7 @@ def grub_boot_menu(boot_entry, loaders=None):
             values = shlex.split(match.group(2), comments=True)
             if values:
                 variables[match.group(1)] = values[0]
-    entries = list(grub_leaves(grub_entries(config, path, environment), variables))
+    entries = list(grub_leaves(grub_entries(config, path, environment, inventory), variables))
     if not entries:
         raise RuntimeError("no GRUB menu entries found")
     release = platform.release()
@@ -431,10 +520,23 @@ def grub_boot_menu(boot_entry, loaders=None):
     for entry in entries:
         if "signature" not in entry:
             continue
+        # Legacy grubby flattens submenus and often omits IDs. Keep the verified
+        # GRUB selector instead of treating grubby's flat index as a boot selector.
+        candidates = [
+            item
+            for item in inventory
+            if item["kernel"] in (entry["kernel"], "/boot" + entry["kernel"])
+            and (
+                item.get("id") == entry["id"]
+                if item.get("id")
+                else item["title"] == entry["selectors"][-1][1]
+            )
+        ]
+        entry["grubby_index"] = candidates[0]["index"] if len(candidates) == 1 else None
         entry["same_os"] = entry["roots"] == roots
         # Root arguments help identify the current system's default for discovery.
         # Boot verification uses the kernel image, since Linux can add its own arguments.
-        entry["matches_boot"] = (
+        entry["matches_boot"] = entry["same_os"] and (
             entry["kernel"] == image
             if image
             else PurePosixPath(entry["kernel"]).name in {release, "vmlinuz-" + release}
@@ -454,17 +556,16 @@ def grub_boot_menu(boot_entry, loaders=None):
             tuple(entry.get("args", [])),
         )
         entry["selectable"] = (
-            len(observable.get(key, ())) == 1 and resolve_grub_entry(entries, entry["id"]) is entry
+            entry.get("grubby_index") is not None
+            and len(observable.get(key, ())) == 1
+            and resolve_grub_entry(entries, entry["id"]) is entry
         )
     # A pending one-time selection is independent of the persistent default.
     header = re.split(r"(?m)^\s*(?:menuentry|submenu|blscfg)\b", config, maxsplit=1)[0]
-    defaults = {
-        value.strip("'\"") for value in re.findall(r"(?m)^\s*set\s+default=(.+)$", header)
-    } - {"$next_entry", "${next_entry}"}
-    selector = next(iter(defaults)) if len(defaults) == 1 else ("0" if not defaults else None)
-    if selector in ("$saved_entry", "${saved_entry}"):
-        selector = environment.get("saved_entry") or "0"
-    default = resolve_grub_entry(entries, selector)
+    default_matches = [
+        entry for entry in entries if entry.get("grubby_index") == grubby_default["index"]
+    ]
+    default = default_matches[0] if len(default_matches) == 1 else None
     if not (default and default.get("same_os") and default["selectable"]):
         normal = [
             entry
@@ -533,32 +634,7 @@ def grub_boot_menu(boot_entry, loaders=None):
 
 
 def current_grub_menu(firmware):
-    current = firmware.get("current")
-    loaders = grub_loaders()
-    try:
-        return grub_boot_menu(current, loaders)[0]
-    except (OSError, RuntimeError, ValueError) as current_error:
-        # Firmware disk entries can boot a GRUB installation without naming its
-        # EFI file. Find the installed menu whose entry describes this boot.
-        matches = {}
-        for number in loaders:
-            if number == current or not firmware["entries"].get(number, {}).get("active"):
-                continue
-            try:
-                menu, _, _ = grub_boot_menu(number, loaders)
-            except (OSError, RuntimeError, ValueError):
-                continue
-            if any(entry.get("same_os") and entry.get("matches_boot") for entry in menu["entries"]):
-                key = (
-                    tuple(menu["identity"]),
-                    tuple((entry["id"], entry.get("signature")) for entry in menu["entries"]),
-                )
-                matches.setdefault(key, menu)
-        if len(matches) == 1:
-            return next(iter(matches.values()))
-        if matches:
-            raise RuntimeError("multiple GRUB menus match the running system") from current_error
-        raise
+    return grub_boot_menu(firmware.get("current"))[0]
 
 
 def probe(payload):
@@ -588,6 +664,11 @@ def probe(payload):
                     raise ValueError("invalid UEFI entry for GRUB discovery")
                 if grub_boot_entry not in firmware.get("entries", {}):
                     raise RuntimeError("Boot" + grub_boot_entry + " is missing")
+                if grub_boot_entry != firmware["current"]:
+                    result["grub_error_code"] = "uefi_not_current"
+                    raise RuntimeError(
+                        "enter Boot" + grub_boot_entry + " before reading its GRUB menu"
+                    )
                 result["grub"], _, _ = grub_boot_menu(grub_boot_entry)
         except GrubEspNotMounted as exc:
             result["grub_error"] = str(exc)
@@ -906,8 +987,8 @@ def switch(payload):
             raise RuntimeError("existing BootNext prevents reboot")
         grub_target = payload.get("grub")
         if grub_target:
-            # The firmware may have reached the same installation through a disk
-            # entry. Resolve the requested loader independently before writing.
+            if current.get("current") != target:
+                raise RuntimeError("enter target UEFI entry before selecting its GRUB kernel")
             menu, tool, env_file = grub_boot_menu(target)
             selected = resolve_grub_entry(menu["entries"], grub_target["id"])
             if (
@@ -923,31 +1004,45 @@ def switch(payload):
         marker = root / "switches" / (payload["token"] + ".json")
         if marker.exists():
             raise RuntimeError("reboot was already submitted; reconcile instead of resubmitting")
-        intent = {"target": target, "boot_id": boot_id(), "time": now()}
+        intent = {"target": target, "boot_id": boot_id(), "time": now(), "phase": "prepared"}
         if grub_target:
             intent["grub"] = grub_target
         atomic_json(marker, intent)
         efi_attempted = False
+        grub_attempted = False
         try:
-            if grub_target:
-                selector = selected["id"]
-                command([tool, str(env_file), "set", "next_entry=" + selector], privileged=True)
-                if grub_env(tool, env_file).get("next_entry") != selector:
-                    raise RuntimeError("GRUB next_entry readback mismatch")
+            intent["phase"] = "setting_efi"
+            atomic_json(marker, intent)
             efi_attempted = True
             command(["efibootmgr", "-n", target], privileged=True)
             if efi().get("next") != target:
                 raise RuntimeError("BootNext readback mismatch")
             if grub_target:
-                try:
-                    command(["systemctl", "reboot", "--no-block"], privileged=True)
-                except subprocess.TimeoutExpired:
-                    # The request may already have reached systemd. Reconcile by boot ID.
-                    return {"reboot_requested": True}
+                intent["phase"] = "setting_grub"
+                atomic_json(marker, intent)
+                selector = selected["id"]
+                grub_attempted = True
+                command([tool, str(env_file), "set", "next_entry=" + selector], privileged=True)
+                if grub_env(tool, env_file).get("next_entry") != selector:
+                    raise RuntimeError("GRUB next_entry readback mismatch")
+            intent["phase"] = "reboot_requested"
+            atomic_json(marker, intent)
+            try:
+                command(["systemctl", "reboot", "--no-block"], privileged=True)
+            except subprocess.TimeoutExpired:
+                # The request may already have reached systemd. Do not roll back
+                # a selection that the reboot may already be consuming.
+                return {"reboot_requested": True}
         except Exception as exc:
-            if not grub_target:
-                raise
             rollback_errors = []
+            if grub_attempted:
+                try:
+                    if grub_env(tool, env_file).get("next_entry") == selector:
+                        command([tool, str(env_file), "unset", "next_entry"], privileged=True)
+                        if grub_env(tool, env_file).get("next_entry") == selector:
+                            raise RuntimeError("GRUB next_entry is still set")
+                except Exception as rollback:
+                    rollback_errors.append(str(rollback))
             if efi_attempted:
                 try:
                     if efi().get("next") == target:
@@ -956,18 +1051,13 @@ def switch(payload):
                             raise RuntimeError("BootNext is still set")
                 except Exception as rollback:
                     rollback_errors.append(str(rollback))
-            try:
-                if grub_env(tool, env_file).get("next_entry") == selector:
-                    command([tool, str(env_file), "unset", "next_entry"], privileged=True)
-                    if grub_env(tool, env_file).get("next_entry") == selector:
-                        raise RuntimeError("GRUB next_entry is still set")
-            except Exception as rollback:
-                rollback_errors.append(str(rollback))
+            intent["phase"] = "rollback_failed" if rollback_errors else "rolled_back"
+            intent["error"] = str(exc)
+            intent["rollback_errors"] = rollback_errors
+            atomic_json(marker, intent)
             if rollback_errors:
                 raise RuntimeError(f"{exc}. Boot rollback failed: " + ", ".join(rollback_errors))
             raise
-        if not grub_target:
-            command(["systemctl", "reboot", "--no-block"], privileged=True)
     return {"reboot_requested": True}
 
 

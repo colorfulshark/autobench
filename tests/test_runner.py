@@ -350,7 +350,14 @@ def grub_host(monkeypatch):
         "config": GRUB_HEADER + GRUB_MENU,
         "env": "saved_entry=new\n",
         "cmdline": "BOOT_IMAGE=/vmlinuz-old root=UUID=current ro quiet",
-        "grubby": "",
+        "grubby": (
+            "index=0\nkernel=/boot/vmlinuz-new\ntitle=New Linux\n"
+            "index=1\nkernel=/boot/vmlinuz-old\ntitle=Old Linux\n"
+            "index=2\nkernel=/boot/vmlinuz-other\ntitle=Other Linux\n"
+            "index=3\nnon linux entry\n"
+        ),
+        "default_kernel": "/boot/vmlinuz-new",
+        "default_index": "0",
     }
 
     def command(argv, privileged=False, **kwargs):
@@ -361,6 +368,11 @@ def grub_host(monkeypatch):
             assert argv[-1] == "list"
             return state["env"]
         if argv[0] == "grubby":
+            if argv[-1] == "--default-kernel":
+                return state["default_kernel"]
+            if argv[-1] == "--default-index":
+                return state["default_index"]
+            assert argv[-1] == "--info=ALL"
             return state["grubby"]
         if argv[0] == "findmnt":
             return "/boot /"
@@ -398,6 +410,9 @@ def grub_host(monkeypatch):
 def test_grub_traditional_discovery_selects_default_for_current_linux(grub_host, default, expected):
     state, _ = grub_host
     state["config"] = state["config"].replace("${saved_entry}", default)
+    if default != "${saved_entry}":
+        state["default_kernel"] = "/boot/vmlinuz-old" if default == "1>0" else "/boot/vmlinuz-other"
+        state["default_index"] = "1" if default == "1>0" else "2"
     state["env"] += "next_entry=other\n"
     menu, _, _ = rr.grub_boot_menu("0001")
     assert menu["one_shot"] and menu["default_entry"] == expected
@@ -413,7 +428,12 @@ def test_grub_bls_entries_match_kernel_with_extra_boot_arguments(grub_host):
     state, files = grub_host
     state.update(
         config=GRUB_HEADER.replace("${saved_entry}", "0") + "blscfg\n",
-        grubby='index=0\nid="linux-10.1"\n\nindex=1\nid="linux-9.1"\n',
+        grubby=(
+            'index=0\nid="linux-10.1"\nkernel="/boot/vmlinuz-10.1"\ntitle="Linux 10.1"\n'
+            'index=1\nid="linux-9.1"\nkernel="/boot/vmlinuz-9.1"\ntitle="Linux 9.1"\n'
+        ),
+        default_kernel="/boot/vmlinuz-10.1",
+        default_index="0",
         env="kernelopts=root=UUID=current ro quiet\n",
         cmdline="driver_sync_probe=sd,nvme BOOT_IMAGE=(hd0,gpt2)/vmlinuz-9.1 root=UUID=current ro quiet",
     )
@@ -444,7 +464,9 @@ def test_grub_bls_disk_boot_discovery_with_initrd_arguments(
     state, files = grub_host
     state.update(
         config=GRUB_HEADER.replace("${saved_entry}", "0") + "blscfg\n",
-        grubby='index=0\nid="linux-9.1"\n',
+        grubby='index=0\nid="linux-9.1"\nkernel="/boot/vmlinuz-9.1"\ntitle="Linux 9.1"\n',
+        default_kernel="/boot/vmlinuz-9.1",
+        default_index="0",
         env=f"kernelopts=root=UUID=current ro quiet\ntuned_initrd={tuned_initrd}\n",
         cmdline="BOOT_IMAGE=(hd1,gpt2)/vmlinuz-9.1 root=UUID=current ro quiet",
     )
@@ -452,25 +474,15 @@ def test_grub_bls_disk_boot_discovery_with_initrd_arguments(
         "title Linux 9.1\nlinux /vmlinuz-9.1\noptions $kernelopts\n"
         + initrd.format(variable=variable)
     )
-    loaders = {"0004": ()}
-    monkeypatch.setattr(rr, "grub_loaders", lambda: loaders)
-
-    def config(number, loader_paths):
-        assert loader_paths is loaders
-        if number not in loaders:
-            raise RuntimeError("missing GRUB loader")
-        return Path("/boot/grub2/grub.cfg"), state["config"]
-
-    monkeypatch.setattr(rr, "grub_config", config)
     firmware = {
-        "current": "0002",
+        "current": "0004",
         "entries": {number: {"active": True} for number in ("0002", "0004")},
     }
-    if variable == "$unknown":
-        with pytest.raises(RuntimeError, match="missing GRUB loader"):
-            rr.current_grub_menu(firmware)
-        return
     menu = rr.current_grub_menu(firmware)
+    if variable == "$unknown":
+        assert not menu["entries"][0]["selectable"]
+        assert menu["default_entry"] is None
+        return
     assert menu["boot_entry"] == "0004"
     assert menu["one_shot"] and menu["default_entry"] == "linux-9.1"
     (entry,) = menu["entries"]
@@ -484,6 +496,7 @@ def test_grub_bls_disk_boot_discovery_with_initrd_arguments(
 
 
 def test_grub_config_follows_only_matching_esp_stub(monkeypatch):
+    monkeypatch.setattr(rr, "efi", lambda: {"current": "0001"})
     efi = "Boot0001* ubuntu HD(1,GPT,6ca3fd03-abd1-4197-97b5-088612d62512,0x800,0x80000)"
     efi += r"/File(\EFI\ubuntu\shimx64.efi)"
     stub = (
@@ -516,7 +529,7 @@ def test_grub_config_follows_only_matching_esp_stub(monkeypatch):
     files = {Path("/mnt/esp/EFI/ubuntu/grub.cfg"): stub, Path("/boot/grub/grub.cfg"): GRUB_MENU}
     monkeypatch.setattr(rr, "boot_file", files.__getitem__)
     assert rr.grub_config("0001") == (Path("/boot/grub/grub.cfg"), GRUB_MENU)
-    with pytest.raises(RuntimeError, match="cannot locate"):
+    with pytest.raises(RuntimeError, match="enter Boot0002"):
         rr.grub_config("0002")
     results["findmnt", "--json", "--list", "--output", "TARGET,FSROOT,MAJ:MIN"] = json.dumps(
         {
@@ -527,47 +540,124 @@ def test_grub_config_follows_only_matching_esp_stub(monkeypatch):
         rr.grub_config("0001")
 
 
-@pytest.mark.parametrize("ambiguous", [False, True])
-def test_grub_discovery_uses_running_linux_when_firmware_entry_has_no_loader(
-    monkeypatch, ambiguous
-):
+def test_grub_discovery_does_not_inspect_other_uefi_entries(monkeypatch):
     firmware = {
         "current": "0002",
         "entries": {entry: {"active": True} for entry in ("0002", "0004", "0005")},
     }
-    loaders = {"0004": (), "0005": ()}
     calls = []
 
-    def menu(number, loader_paths):
-        assert loader_paths is loaders
+    def menu(number):
         calls.append(number)
-        if number not in loader_paths:
-            raise RuntimeError("missing GRUB loader")
-        return (
-            {
-                "boot_entry": number,
-                "identity": [number, "/grub2/grubenv"],
-                "entries": [
-                    {"id": "linux", "matches_boot": True, "same_os": number == "0004" or ambiguous}
-                ],
-            },
-            None,
-            None,
-        )
+        raise RuntimeError("missing GRUB loader")
 
-    monkeypatch.setattr(rr, "grub_loaders", lambda: loaders)
     monkeypatch.setattr(rr, "grub_boot_menu", menu)
+    with pytest.raises(RuntimeError, match="missing GRUB loader"):
+        rr.current_grub_menu(firmware)
+    assert calls == ["0002"]
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+def test_fallback_loader_resolves_only_its_own_esp(monkeypatch, ambiguous):
+    monkeypatch.setattr(rr, "efi", lambda: {"current": "000E"})
+    loader = "Boot000E* Linux HD(13,GPT,abcd-1234,0x800,0x1000)"
+    loader += r"/File(\EFI\BOOT\BOOTX64.EFI)"
+    candidates = ["/esp/EFI/scaleos/grub.cfg", "/esp/EFI/BOOT/grub.cfg"]
+
+    def command(argv, **kwargs):
+        if argv == ["efibootmgr", "-v"]:
+            return loader
+        if argv[0] == "find":
+            assert argv[1] == "/esp/EFI"
+            return "\n".join(candidates)
+        assert argv[:3] == ["realpath", "-e", "--"]
+        return argv[-1]
+
+    def config(path):
+        assert str(path) in candidates
+        target = "/boot/grub2/grub.cfg"
+        if ambiguous and path.parent.name == "BOOT":
+            target = "/esp/EFI/BOOT/grub.cfg"
+        return Path(target), GRUB_HEADER + GRUB_MENU
+
+    monkeypatch.setattr(rr, "command", command)
+    monkeypatch.setattr(rr, "grub_esp_mount", lambda partition, number: Path("/esp"))
+    monkeypatch.setattr(rr, "grub_config_from_stub", config)
     if ambiguous:
-        with pytest.raises(RuntimeError, match="multiple GRUB menus"):
-            rr.current_grub_menu(firmware)
+        with pytest.raises(RuntimeError, match="unique GRUB menu"):
+            rr.grub_config("000E")
     else:
-        assert rr.current_grub_menu(firmware)["boot_entry"] == "0004"
-    assert calls == ["0002", "0004", "0005"]
+        assert rr.grub_config("000E")[0] == Path("/boot/grub2/grub.cfg")
+    with pytest.raises(RuntimeError, match="enter Boot000A"):
+        rr.grub_config("000A")
 
 
-@pytest.mark.parametrize("failure", [None, "pending", "efi", "reboot"])
+def test_explicit_grub_probe_never_reads_noncurrent_menu(monkeypatch):
+    monkeypatch.setattr(
+        rr, "efi", lambda: {"current": "0004", "entries": {"000E": {"active": True}}}
+    )
+    monkeypatch.setattr(rr, "command", lambda *args, **kwargs: "systemd 255")
+
+    def menu(*args, **kwargs):
+        pytest.fail("GRUB must not be inspected before entering the requested UEFI")
+
+    monkeypatch.setattr(rr, "grub_boot_menu", menu)
+    result = rr.probe({"grub": True, "grub_boot_entry": "000E"})
+    assert result["grub_error_code"] == "uefi_not_current"
+    assert "grub" not in result
+
+
+@pytest.mark.parametrize(
+    "output, message",
+    [
+        ("", "did not return"),
+        ("index=0\nnon linux entry\n", "did not return"),
+        ("index=0\nkernel=/boot/vmlinuz\n", "incomplete"),
+        ("index=no\n", "invalid grubby index"),
+        ("index=0\nkernel=/boot/vmlinuz\ntitle=Linux\nindex=0\n", "duplicate grubby index"),
+        ("index=0\nkernel=/a\nkernel=/b\n", "duplicate grubby field"),
+    ],
+)
+def test_grubby_rejects_incomplete_or_ambiguous_inventory(output, message):
+    with pytest.raises(RuntimeError, match=message):
+        rr.parse_grubby_info(output)
+
+
+def test_grubby_accepts_legacy_and_bls_output_without_executing_values():
+    records = rr.parse_grubby_info(
+        'index=0\nkernel=/boot/vmlinuz-old\nargs="ro quiet"\n'
+        "root=/dev/mapper/test-root\ntitle=Linux with spaces\n"
+        "index=1\nnon linux entry\n"
+        'index=2\nid="linux-new"\nkernel="/boot/vmlinuz-new"\n'
+        'title="Linux $(do-not-execute)"\nargs=""\n'
+    )
+    assert len(records) == 2
+    assert records[0]["root"] == "/dev/mapper/test-root"
+    assert records[0]["title"] == "Linux with spaces"
+    assert records[1]["title"] == "Linux $(do-not-execute)"
+    assert records[1]["args"] == ""
+
+
+def test_grubby_default_readback_must_agree(grub_host):
+    state, _ = grub_host
+    state["default_index"] = "1"
+    with pytest.raises(RuntimeError, match="default kernel and index"):
+        rr.grub_boot_menu("0001")
+
+
+def test_grubby_kernel_inventory_is_required_for_selection(grub_host):
+    state, _ = grub_host
+    state["grubby"] = state["grubby"].replace("/boot/vmlinuz-old", "/boot/vmlinuz-unexpected")
+    menu, _, _ = rr.grub_boot_menu("0001")
+    assert not rr.resolve_grub_entry(menu["entries"], "advanced>old")["selectable"]
+    assert rr.resolve_grub_entry(menu["entries"], "new")["selectable"]
+
+
+@pytest.mark.parametrize(
+    "failure", [None, "pending", "efi", "grub", "grub_readback", "reboot", "reboot_timeout"]
+)
 def test_grub_one_time_switch_and_rollback(tmp_path, monkeypatch, failure):
-    current = {"current": "0009", "next": None, "entries": {"0001": {"active": True}}}
+    current = {"current": "0001", "next": None, "entries": {"0001": {"active": True}}}
     env = {"saved_entry": "permanent"}
     target = {"id": "advanced>old", "signature": "expected", "identity": ["fs", "grubenv"]}
     menu = {
@@ -595,11 +685,17 @@ def test_grub_one_time_switch_and_rollback(tmp_path, monkeypatch, failure):
         elif argv == ["efibootmgr", "-N"]:
             current["next"] = None
         elif argv[2:3] == ["set"]:
-            env["next_entry"] = argv[3].split("=", 1)[1]
+            assert current["next"] == "0001"
+            if failure != "grub_readback":
+                env["next_entry"] = argv[3].split("=", 1)[1]
+            if failure == "grub":
+                raise RuntimeError("GRUB write failed after updating the environment")
         elif argv[2:3] == ["unset"]:
             del env["next_entry"]
         elif argv[0] == "systemctl" and failure == "reboot":
             raise RuntimeError("systemd refused the request")
+        elif argv[0] == "systemctl" and failure == "reboot_timeout":
+            raise subprocess.TimeoutExpired(argv, 15)
         return ""
 
     monkeypatch.setattr(rr, "efi", lambda: current.copy())
@@ -613,20 +709,131 @@ def test_grub_one_time_switch_and_rollback(tmp_path, monkeypatch, failure):
         "token": "a" * 32,
         "grub": target,
     }
-    if failure:
+    if failure and failure != "reboot_timeout":
         with pytest.raises(RuntimeError):
             rr.switch(payload)
         assert env == {"saved_entry": "permanent"} and current["next"] is None
         if failure == "pending":
             assert not calls
+        if failure in ("efi", "grub", "grub_readback"):
+            assert not any(argv[0] == "systemctl" for argv in calls)
     else:
         assert rr.switch(payload)["reboot_requested"]
         assert env == {"saved_entry": "permanent", "next_entry": "advanced>old"}
         assert calls == [
-            ["grub-editenv", "/boot/grubenv", "set", "next_entry=advanced>old"],
             ["efibootmgr", "-n", "0001"],
+            ["grub-editenv", "/boot/grubenv", "set", "next_entry=advanced>old"],
             ["systemctl", "reboot", "--no-block"],
         ]
+
+
+@pytest.mark.parametrize("failure", ["efi", "readback", "reboot", "timeout"])
+def test_efi_only_switch_rolls_back_or_reconciles(tmp_path, monkeypatch, failure):
+    firmware = {"current": "0004", "next": None, "entries": {"000E": {"active": True}}}
+    calls = []
+
+    def command(argv, **kwargs):
+        calls.append(argv)
+        if argv[:2] == ["efibootmgr", "-n"]:
+            firmware["next"] = None if failure == "readback" else "000E"
+            if failure == "efi":
+                raise RuntimeError("UEFI write failed after setting BootNext")
+        elif argv == ["efibootmgr", "-N"]:
+            firmware["next"] = None
+        elif argv[0] == "systemctl":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(argv, 15)
+            raise RuntimeError("reboot refused")
+        return ""
+
+    monkeypatch.setattr(rr, "efi", lambda: firmware.copy())
+    monkeypatch.setattr(rr, "command", command)
+    payload = {
+        "root": str(tmp_path),
+        "previous_boot_id": rr.boot_id(),
+        "boot_entry": "000E",
+        "token": "a" * 32 + "-efi",
+    }
+    if failure == "timeout":
+        assert rr.switch(payload)["reboot_requested"]
+        assert firmware["next"] == "000E"
+    else:
+        with pytest.raises(RuntimeError):
+            rr.switch(payload)
+        assert firmware["next"] is None
+        if failure != "reboot":
+            assert not any(argv[0] == "systemctl" for argv in calls)
+    marker = rr.read_json(tmp_path / "switches" / (payload["token"] + ".json"))
+    assert marker["phase"] == ("reboot_requested" if failure == "timeout" else "rolled_back")
+
+
+def test_grub_switch_refuses_noncurrent_uefi_before_any_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        rr, "efi", lambda: {"current": "0004", "entries": {"000E": {"active": True}}}
+    )
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("must not inspect or modify a noncurrent GRUB")
+
+    monkeypatch.setattr(rr, "command", forbidden)
+    monkeypatch.setattr(rr, "grub_boot_menu", forbidden)
+    with pytest.raises(RuntimeError, match="enter target UEFI"):
+        rr.switch(
+            {
+                "root": str(tmp_path),
+                "previous_boot_id": rr.boot_id(),
+                "boot_entry": "000E",
+                "token": "a" * 32,
+                "grub": {"id": "kernel"},
+            }
+        )
+
+
+def test_grub_rollback_failure_preserves_diagnostic_marker(tmp_path, monkeypatch):
+    firmware = {"current": "000E", "next": None, "entries": {"000E": {"active": True}}}
+    env = {"saved_entry": "permanent"}
+    target = {"id": "kernel", "signature": "signature", "identity": ["fs", "grubenv"]}
+    menu = {
+        "one_shot": True,
+        "identity": target["identity"],
+        "entries": [{**target, "selectable": True, "selectors": [["kernel"]]}],
+        "next_entry": None,
+        "prev_saved_entry": None,
+    }
+
+    def command(argv, **kwargs):
+        if argv[:2] == ["efibootmgr", "-n"]:
+            firmware["next"] = "000E"
+        elif argv == ["efibootmgr", "-N"]:
+            firmware["next"] = None
+        elif argv[2:3] == ["set"]:
+            env["next_entry"] = "kernel"
+        elif argv[2:3] == ["unset"]:
+            raise RuntimeError("cannot clear GRUB selection")
+        elif argv[0] == "systemctl":
+            raise RuntimeError("reboot refused")
+        return ""
+
+    monkeypatch.setattr(rr, "efi", lambda: firmware.copy())
+    monkeypatch.setattr(rr, "grub_boot_menu", lambda *args: (menu, "grub-editenv", "/boot/grubenv"))
+    monkeypatch.setattr(rr, "grub_env", lambda *args: env.copy())
+    monkeypatch.setattr(rr, "command", command)
+    token = "a" * 32
+    with pytest.raises(RuntimeError, match="Boot rollback failed.*cannot clear GRUB"):
+        rr.switch(
+            {
+                "root": str(tmp_path),
+                "previous_boot_id": rr.boot_id(),
+                "boot_entry": "000E",
+                "token": token,
+                "grub": target,
+            }
+        )
+    assert firmware["next"] is None
+    assert env == {"saved_entry": "permanent", "next_entry": "kernel"}
+    marker = rr.read_json(tmp_path / "switches" / (token + ".json"))
+    assert marker["phase"] == "rollback_failed"
+    assert marker["rollback_errors"] == ["cannot clear GRUB selection"]
 
 
 def completed_worker(directory, expected=0, **kwargs):

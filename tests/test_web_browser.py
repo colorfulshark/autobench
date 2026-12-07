@@ -3031,11 +3031,18 @@ def test_grub_auto_default_manual_selection_and_clear(browser_page, ui_server, w
     page.locator('.boot-entry-status[data-phase="success"]').wait_for()
     uefi = page.locator("#input-machines-0-systems-0-boot_entry")
     assert uefi.input_value() == boot_entry
+    assert grub.input_value() == ""
+    assert grub.evaluate("e => e.tagName") == "INPUT"
+    assert "进入目标系统后使用 grubby 校验" in page.locator(".boot-entry-feedback").text_content()
+    uefi.select_option("0001")
+    detect.click()
+    page.locator('.boot-entry-status[data-phase="success"]').wait_for()
     assert grub.input_value() == "linux-default"
     assert grub.locator("option[value=firmware]").is_disabled()
-    uefi.select_option("0001")
     uefi.select_option("0002")
     assert grub.input_value() == "linux-default"
+    assert grub.evaluate("e => e.tagName") == "INPUT"
+    uefi.select_option("0001")
     grub.select_option("advanced>linux-old")
     detect.click()
     page.locator('.boot-entry-status[data-phase="success"]').wait_for()

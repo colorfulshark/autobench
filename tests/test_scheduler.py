@@ -24,6 +24,14 @@ def test_target_matches_current_boot_entry(config, probe, expected):
     assert Scheduler.is_target(probe, config.machines[0].systems[0]) is expected
 
 
+def test_reboot_verification_requires_consumed_bootnext(config):
+    system = config.machines[0].systems[0]
+    probe = {"efi": {"current": system.boot_entry, "next": system.boot_entry}}
+    assert not Scheduler.switched_target(probe, system, {})
+    probe["efi"].pop("next")
+    assert Scheduler.switched_target(probe, system, {})
+
+
 class World:
     def __init__(self, config):
         self.config = config
@@ -559,7 +567,7 @@ async def test_grub_switch_from_firmware_disk_entry(shared_grub):
 
 
 @pytest.mark.parametrize("reconnect", [False, True])
-async def test_grub_switch_bootstraps_unmounted_target_esp(shared_grub, monkeypatch, reconnect):
+async def test_grub_switch_enters_uefi_before_kernel_discovery(shared_grub, monkeypatch, reconnect):
     store, run_id, world = setup(shared_grub)
     first, default = shared_grub.machines[0].systems
     world.current["host1"] = first.model_copy(update={"boot_entry": "0009"})
@@ -567,12 +575,12 @@ async def test_grub_switch_bootstraps_unmounted_target_esp(shared_grub, monkeypa
     tokens = []
 
     async def probe(self, requirements=None, *, grub=False, grub_boot_entry=None):
+        if grub:
+            assert self.world.current[self.machine.id].boot_entry == first.boot_entry
+            assert grub_boot_entry == first.boot_entry
         result = await original_probe(
             self, requirements, grub=grub, grub_boot_entry=grub_boot_entry
         )
-        if grub and result["efi"]["current"] == "0009":
-            result.pop("grub", None)
-            result["grub_error_code"] = "esp_unmounted"
         return result
 
     async def switch(self, root, previous_boot_id, boot_entry, token, *, grub=None):
@@ -600,6 +608,54 @@ async def test_grub_switch_bootstraps_unmounted_target_esp(shared_grub, monkeypa
         assert world.jobs[world.starts[0]]["manifest"]["grub_entry"] == first.grub_entry
     finally:
         store.close()
+
+
+async def test_cross_uefi_bootstrap_rejects_wrong_entry(shared_grub, monkeypatch):
+    store, run_id, world = setup(shared_grub)
+    first = shared_grub.machines[0].systems[0]
+    wrong = first.model_copy(update={"boot_entry": "0004"})
+    world.current["host1"] = wrong
+    original = FakeRemote.switch
+
+    async def switch(self, *args, **kwargs):
+        try:
+            await original(self, *args, **kwargs)
+        finally:
+            world.current["host1"] = wrong
+
+    monkeypatch.setattr(FakeRemote, "switch", switch)
+    try:
+        assert await execute(store, run_id, world) == "failed"
+        assert not world.starts
+        assert world.events.count(("host1", "switch")) == 1
+        assert "UEFI 启动项" in store.jobs(run_id)[0]["details"]["reason"]
+    finally:
+        store.close()
+
+
+async def test_inspection_defers_noncurrent_grub_without_reboot(shared_grub, monkeypatch):
+    from autobench.scheduler import inspect_machine
+
+    world = World(shared_grub)
+    world.current["host1"] = (
+        shared_grub.machines[0].systems[0].model_copy(update={"boot_entry": "0004"})
+    )
+    original = FakeRemote.probe
+
+    async def probe(self, requirements=None, *, grub=False, grub_boot_entry=None):
+        assert grub_boot_entry is None
+        return await original(self, requirements, grub=grub)
+
+    monkeypatch.setattr(FakeRemote, "probe", probe)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    result = await inspect_machine(shared_grub, shared_grub.machines[0])
+    assert not result["errors"]
+    assert all(not system["boot_entry_checked"] for system in result["systems"])
+    assert all(
+        any(system.id in warning for warning in result["warnings"])
+        for system in shared_grub.machines[0].systems
+    )
+    assert not world.starts and not world.events
 
 
 async def test_remote_reboot_recovered_as_interruption_not_rerun(config):
