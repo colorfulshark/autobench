@@ -11,6 +11,7 @@
     <meta name="page-type" content="software" />
     <meta name="site-kind" content="software" />
     <title>AutoBench · 测试工作台</title>
+    <script src="/static/theme.js"></script>
     <link rel="stylesheet" href="/static/style.css" />
     <script type="module" src="/static/app.js"></script>
   </head>
@@ -196,6 +197,9 @@
             ><span id="version">AutoBench</span><span id="server-address"></span
           ></span>
         </div>
+        <label class="theme-toggle">
+          <input type="checkbox" role="switch" data-theme-toggle />深色模式
+        </label>
       </header>
       <main id="main-content" tabindex="-1">
         <div id="notice" role="status" aria-live="polite" hidden></div>
@@ -450,7 +454,12 @@
       aria-labelledby="startup-title"
       aria-describedby="startup-help"
     >
-      <h2 id="startup-title">选择配置文件</h2>
+      <div class="startup-heading">
+        <h2 id="startup-title">选择配置文件</h2>
+        <label class="theme-toggle">
+          <input type="checkbox" role="switch" data-theme-toggle />深色模式
+        </label>
+      </div>
       <p id="startup-help" class="hint">
         选择已有 YAML，或指定文件名创建默认配置。文件保存在 Web
         服务所在的服务器。

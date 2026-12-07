@@ -27,10 +27,13 @@
   --text-secondary: #475569;
   --text-muted: #64748b;
   --text-accent: #2563eb;
+  --text-interactive: var(--ui-primary-hover);
+  --ui-on-primary: #fff;
   --ui-primary: var(--text-accent);
   --ui-primary-hover: #1d4ed8;
   --ui-primary-active: #1e40af;
   --ui-focus: #4d83dc;
+  --ui-keyboard-focus: var(--ui-primary-active);
   --ui-selected: #e8f1ff;
   --ui-hover: #f1f6ff;
   --ui-border-subtle: #c4d3e8;
@@ -38,6 +41,8 @@
   --ui-surface: #fff;
   --ui-surface-alt: #f5f8fc;
   --ui-page: #eaf1fc;
+  --ui-input-bg: var(--ui-surface);
+  --ui-summary-bg: var(--ui-primary);
   --ui-disabled-bg: #edf1f6;
   --ui-disabled-fg: var(--text-muted);
   --ui-overlay: rgb(21 37 63 / 32%);
@@ -113,11 +118,49 @@
   --select-menu-padding: var(--ui-space-1);
   --select-option-height: 2.25rem;
   --select-option-indent: calc(1.125rem + var(--ui-icon-sm));
-  --select-chevron-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23475569' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
-  --select-chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23475569' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 9.5 3.5-3.5 3.5 3.5'/%3E%3C/svg%3E");
-  --select-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232563eb' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l4 4L19 6'/%3E%3C/svg%3E");
+  --select-chevron-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236e819a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
+  --select-chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%236e819a' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 9.5 3.5-3.5 3.5 3.5'/%3E%3C/svg%3E");
+  --select-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23588bd1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l4 4L19 6'/%3E%3C/svg%3E");
   --workspace-width: 120rem;
   color-scheme: light;
+}
+/* VS Code Dark Modern surfaces and accents, with stronger control boundaries. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --text-primary: #ccc;
+  --text-secondary: #b5b5b5;
+  --text-muted: #a1a1a1;
+  --text-accent: #4daafc;
+  --text-interactive: var(--text-accent);
+  --ui-primary: #0078d4;
+  --ui-primary-hover: #026ec1;
+  --ui-primary-active: #005fa8;
+  --ui-focus: #2488db;
+  --ui-keyboard-focus: var(--ui-focus);
+  --ui-selected: #20374a;
+  --ui-hover: #2b2b2b;
+  --ui-border-subtle: #3c3c3c;
+  --ui-control-border: #808080;
+  --ui-surface: #1f1f1f;
+  --ui-surface-alt: #272727;
+  --ui-page: #181818;
+  --ui-input-bg: #313131;
+  --ui-summary-bg: var(--ui-hover);
+  --ui-disabled-bg: var(--ui-hover);
+  --ui-overlay: rgb(0 0 0 / 65%);
+  --ui-success: #73c991;
+  --ui-success-bg: #193226;
+  --ui-warning: #e2c08d;
+  --ui-warning-bg: #362d1f;
+  --ui-error: #ff817a;
+  --ui-error-bg: #392425;
+  --ui-info: var(--text-accent);
+  --code-bg: var(--ui-surface);
+  --code-ink: var(--text-primary);
+  --ui-gradient-page: none;
+  --ui-gradient-header: none;
+  --ui-gradient-summary: none;
+  --ui-gradient-primary-overlay: none;
 }
 * {
   box-sizing: border-box;
@@ -195,7 +238,7 @@ select {
   padding: 0.4375rem var(--ui-space-3);
   border: 1px solid var(--ui-control-border);
   border-radius: var(--ui-radius-md);
-  background: var(--ui-surface);
+  background: var(--ui-input-bg);
   color: var(--text-primary);
   font-size: var(--text-base);
   line-height: var(--leading-base);
@@ -206,7 +249,7 @@ select {
   padding-inline-end: calc(24px + var(--ui-icon-sm));
   border-color: var(--ui-control-border);
   border-radius: var(--ui-radius-md);
-  background: var(--ui-surface) var(--select-chevron-down) right 12px center /
+  background: var(--ui-input-bg) var(--select-chevron-down) right 12px center /
     var(--ui-icon-sm) no-repeat;
 }
 select:where(:enabled):hover {
@@ -263,7 +306,7 @@ select:disabled {
 .select-menu-option[aria-selected="true"] {
   background: var(--ui-selected) var(--select-check) left 10px center /
     var(--ui-icon-sm) no-repeat;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-weight: var(--weight-medium);
 }
 .select-menu-option.active {
@@ -370,7 +413,7 @@ select:disabled {
   select option:checked {
     background: var(--ui-selected) var(--select-check) left 10px center /
       var(--ui-icon-sm) no-repeat;
-    color: var(--ui-primary-hover);
+    color: var(--text-interactive);
     font-weight: var(--weight-medium);
   }
   select option:enabled:not(:checked):is(:hover, :focus) {
@@ -448,9 +491,9 @@ select:disabled {
   }
 
   &:focus-visible {
-    outline: 1px solid var(--ui-primary-active);
+    outline: 1px solid var(--ui-keyboard-focus);
     outline-offset: -1px;
-    border-color: var(--ui-primary-active);
+    border-color: var(--ui-keyboard-focus);
   }
 }
 :is(input, textarea, select)[aria-invalid="true"] {
@@ -505,7 +548,7 @@ button.busy {
 .primary {
   background-color: var(--ui-primary);
   border-color: transparent;
-  color: white;
+  color: var(--ui-on-primary);
 }
 .primary.emphasized:where(:enabled):not([aria-disabled="true"], :hover, :active) {
   background-image: var(--ui-gradient-primary-overlay);
@@ -524,7 +567,7 @@ button:is(:disabled, [aria-disabled="true"]):is(.button, .icon-button, .browse-b
 }
 .button.secondary,
 .browse-button {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .button.secondary:not(:disabled):hover,
 .icon-button:enabled:hover,
@@ -811,7 +854,7 @@ pre {
   min-height: var(--ui-height-md);
   cursor: pointer;
 }
-.warmup-setting input {
+:is(.warmup-setting, .theme-toggle) input {
   appearance: none;
   position: relative;
   flex: none;
@@ -827,11 +870,11 @@ pre {
   transition: background-color var(--ui-motion-fast) var(--ui-ease),
     box-shadow var(--ui-motion-focus) var(--ui-ease);
 }
-.warmup-setting input::before,
+:is(.warmup-setting, .theme-toggle) input::before,
 .menu-switch::before {
   transition: translate var(--ui-motion-focus) var(--ui-ease);
 }
-.warmup-setting input::before {
+:is(.warmup-setting, .theme-toggle) input::before {
   content: "";
   display: block;
   width: 1.125rem;
@@ -839,16 +882,16 @@ pre {
   border-radius: 50%;
   background: var(--ui-surface);
 }
-.warmup-setting:where(:hover) input:where(:enabled) {
+:is(.warmup-setting, .theme-toggle):where(:hover) input:where(:enabled) {
   background-color: var(--text-primary);
 }
-.warmup-setting input:checked {
+:is(.warmup-setting, .theme-toggle) input:checked {
   background: var(--ui-primary);
 }
-.warmup-setting:where(:hover) input:checked:where(:enabled) {
+:is(.warmup-setting, .theme-toggle):where(:hover) input:checked:where(:enabled) {
   background-color: var(--ui-primary-hover);
 }
-.warmup-setting input:checked::before {
+:is(.warmup-setting, .theme-toggle) input:checked::before {
   translate: var(--ui-motion-switch-travel) 0;
 }
 .benchmark-rounds > .rounds-note {
@@ -1023,7 +1066,7 @@ pre {
 }
 .advanced > summary > .disclosure-chevron {
   flex: none;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   transition: rotate var(--ui-motion-focus) var(--ui-ease);
 }
 .advanced[open] > summary > .disclosure-chevron {
@@ -1602,7 +1645,7 @@ td .secondary {
 .artifact-row > .text-button {
   display: inline-flex;
   align-items: center;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .artifact-name {
   flex: 1;
@@ -1688,7 +1731,7 @@ dialog::backdrop {
   block-size: var(--ui-height-md);
   border-radius: var(--ui-radius-md);
   background: var(--ui-selected);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .preview-file-icon > .icon {
   inline-size: var(--ui-icon-md);
@@ -1714,7 +1757,7 @@ dialog::backdrop {
 }
 .preview-path-segment > .icon {
   flex: none;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   margin-block-start: calc((var(--leading-sm) - var(--ui-icon-sm)) / 2);
 }
 .preview-path-segment > .preview-path-separator {
@@ -1854,7 +1897,7 @@ dialog input {
   aspect-ratio: 1;
   background: var(--ui-info-bg);
   border-radius: var(--ui-radius-md);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 #file-dialog-symbol > .icon {
   width: 21px;
@@ -1885,7 +1928,7 @@ dialog input {
   flex: none;
   width: var(--ui-height-md);
   background: var(--ui-surface);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .file-path-bar input {
   width: 0;
@@ -1929,7 +1972,7 @@ dialog input {
 }
 .file-entry[aria-pressed="true"] {
   background: var(--ui-selected);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-weight: var(--weight-semibold);
 }
 .file-entry-name {
@@ -1938,7 +1981,7 @@ dialog input {
   overflow-wrap: anywhere;
 }
 .file-entry > .icon {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .file-entry:disabled > .icon {
   color: var(--text-secondary);
@@ -2151,7 +2194,7 @@ textarea {
   z-index: var(--ui-z-skip);
   padding: 12px 16px;
   background: var(--ui-primary);
-  color: var(--ui-surface);
+  color: var(--ui-on-primary);
   border-radius: 6px;
 }
 .status-icon .icon {
@@ -2420,6 +2463,7 @@ textarea {
   top: 0;
   min-height: var(--ui-header-height);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--ui-space-5);
   padding-inline: max(clamp(20px, 2.85vw, 46px), calc((100% - var(--workspace-width)) / 2));
@@ -2450,7 +2494,7 @@ textarea {
   border-radius: 8px;
   background-color: var(--ui-primary);
   background-image: var(--ui-gradient-summary);
-  color: white;
+  color: var(--ui-on-primary);
   box-shadow: inset 0 1px #ffffff5c;
 }
 .brand-symbol {
@@ -2485,7 +2529,7 @@ textarea {
 }
 .page-tab.active {
   background: var(--ui-selected);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-weight: var(--weight-medium);
   box-shadow: inset 0 -2px var(--ui-primary);
 }
@@ -2497,6 +2541,24 @@ textarea {
 }
 .page-tab.active .icon {
   color: inherit;
+}
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-height: var(--ui-height-touch);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.startup-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-2);
+}
+.startup-heading h2 {
+  margin: 0;
 }
 .service-info {
   margin-left: auto;
@@ -2776,13 +2838,13 @@ main {
     color var(--ui-motion-focus) var(--ui-ease);
 }
 .wizard-step[aria-current="step"] {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   background: var(--ui-selected);
   font-weight: var(--weight-semibold);
 }
 .wizard-step[aria-current="step"] .step-number {
   background: var(--ui-primary);
-  color: white;
+  color: var(--ui-on-primary);
   border-color: transparent;
 }
 .wizard-step:disabled,
@@ -2838,9 +2900,9 @@ main {
   margin: -1px calc(-1 * var(--plan-padding) - 1px) 0;
   padding: 15px var(--plan-padding) 16px;
   border-radius: calc(var(--ui-radius-card) - 2px);
-  background-color: var(--ui-primary);
+  background-color: var(--ui-summary-bg);
   background-image: var(--ui-gradient-summary);
-  color: white;
+  color: var(--ui-on-primary);
 }
 .plan-heading h2 {
   margin: 0;
@@ -2865,7 +2927,7 @@ main {
 }
 .plan-figure > span,
 .plan-scope {
-  color: var(--ui-surface);
+  color: var(--ui-on-primary);
   font-size: var(--text-sm);
 }
 .plan-scope {
@@ -2879,7 +2941,7 @@ main {
 #runs-list .text-button,
 #back-to-runs,
 #use-config-location {
-  color: var(--ui-primary);
+  color: var(--text-accent);
   font-weight: var(--weight-medium);
 }
 #validation-result {
@@ -2956,7 +3018,7 @@ main {
 }
 .run-rename {
   flex: none;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   border-color: transparent;
   background: transparent;
 }
@@ -3278,7 +3340,7 @@ main {
 }
 .object-tab:has(> .chip-button:is(.active, :hover)) {
   background: var(--ui-selected);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .object-tab > .chip-button {
   flex: 1;
@@ -3332,7 +3394,7 @@ main {
 }
 .object-tab-action:hover {
   background: var(--ui-hover);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .object-tab-action .icon {
   width: 16px;
@@ -3348,7 +3410,7 @@ main {
   align-items: center;
   gap: var(--ui-space-1);
   min-height: 44px;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-size: var(--text-base);
   font-weight: var(--weight-medium);
 }
@@ -3401,7 +3463,7 @@ main {
 .machine-connection-title .icon {
   width: 1.22em;
   height: 1.22em;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .machine-connection .field {
   margin-bottom: 0;
@@ -3415,7 +3477,7 @@ main {
   min-height: var(--connection-control-height);
 }
 .machine-connection :is(input:not([type="checkbox"]), .browse-button) {
-  background-color: var(--ui-surface);
+  background-color: var(--ui-input-bg);
   color: var(--text-primary);
 }
 .machine-connection .browse-button:enabled:hover {
@@ -3459,7 +3521,7 @@ main {
   color: var(--text-secondary);
 }
 .machine-connection .with-input-icon .reveal:hover {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .machine-connection-fields {
   --connection-status-space: calc(var(--ui-space-2) + var(--ui-icon-md));
@@ -3492,7 +3554,7 @@ main {
   padding-inline: clamp(10px, 1.4cqw, 23px);
   border-radius: 10px;
   background: var(--ui-surface);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .machine-connection .connection-test-button:enabled:hover {
   background: var(--ui-hover);
@@ -3673,7 +3735,7 @@ main {
 .system-section-title .icon {
   width: 1.18em;
   height: 1.18em;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .system-card :is(.system-action, .env-actions > .text-button) {
   display: inline-flex;
@@ -3683,7 +3745,7 @@ main {
   border: 1px solid var(--ui-control-border);
   border-radius: 10px;
   background: var(--ui-surface);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-weight: var(--weight-semibold);
   text-decoration: none;
 }
@@ -3735,7 +3797,7 @@ main {
   white-space: normal;
 }
 .system-item .object-title:hover {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   text-decoration: underline;
   text-underline-offset: 4px;
 }
@@ -3749,7 +3811,7 @@ main {
   color: var(--text-primary);
 }
 .system-row-actions :is(.system-edit, .system-remove) {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .system-row-action:enabled:hover {
   background: var(--ui-selected);
@@ -3826,7 +3888,7 @@ main {
   min-height: var(--system-control-height);
 }
 .system-editor :is(input:not([type="checkbox"]), textarea) {
-  background-color: var(--ui-surface);
+  background-color: var(--ui-input-bg);
   color: var(--text-primary);
 }
 .system-editor input::placeholder {
@@ -3941,7 +4003,7 @@ main {
 }
 .inherit-summary .icon {
   margin-top: 2px;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .inherit-summary > span {
   min-width: 0;
@@ -4031,7 +4093,7 @@ main {
 .icon-heading > .icon {
   width: 1.22em;
   height: 1.22em;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .browse-button,
 .review-paths > .icon,
@@ -4040,7 +4102,7 @@ main {
 .run-summary :is(.callout, .actions, .technical, .run-copy-id) .icon,
 .report-panel .actions .icon,
 .artifact-panel .icon {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .systems-board-heading .system-section-title {
   gap: 12px;
@@ -4067,7 +4129,7 @@ main {
 .unixbench-tests .input-controls .button,
 .benchmark-panel :is(.list-editor, .env-actions) > .text-button {
   background: var(--ui-surface);
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   border: 1px solid var(--ui-control-border);
   border-radius: var(--ui-radius-md);
   padding-inline: 12px;
@@ -4156,7 +4218,7 @@ main {
 }
 .review-plan-table th > .icon {
   margin-inline-end: 9px;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .review-plan-table tbody tr:last-child td {
   border-bottom: 0;
@@ -4238,7 +4300,7 @@ main {
   display: inline-flex;
   gap: var(--ui-space-1);
   align-items: center;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   font-weight: var(--weight-medium);
 }
 .run-progress-group {
@@ -4338,7 +4400,7 @@ main {
   background: var(--ui-hover);
 }
 .run-monitor-heading > .icon {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
   inline-size: var(--ui-icon-md);
   block-size: var(--ui-icon-md);
 }
@@ -4398,7 +4460,7 @@ main {
   overflow-wrap: anywhere;
 }
 .run-task-tables .group-label > .icon {
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .run-task-table {
   table-layout: fixed;
@@ -4453,7 +4515,7 @@ main {
   inset-inline-end: calc(var(--ui-space-4) + var(--ui-icon-sm) + var(--ui-space-3));
   border-color: transparent;
   background: transparent;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .run-events:not([open]) > .run-event-follow {
   visibility: hidden;
@@ -4524,7 +4586,7 @@ main {
 }
 .artifact-row > .text-button {
   gap: 6px;
-  color: var(--ui-primary-hover);
+  color: var(--text-interactive);
 }
 .artifact-row > .text-button + .text-button {
   border-inline-start: 1px solid var(--ui-border-subtle);
@@ -4691,19 +4753,19 @@ main {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  .warmup-setting input {
+  :is(.warmup-setting, .theme-toggle) input {
     forced-color-adjust: none;
     background: Canvas;
     border: 1px solid ButtonText;
     padding: 1px;
   }
-  .warmup-setting input::before {
+  :is(.warmup-setting, .theme-toggle) input::before {
     background: ButtonText;
   }
-  .warmup-setting input:checked {
+  :is(.warmup-setting, .theme-toggle) input:checked {
     background: Highlight;
   }
-  .warmup-setting input:checked::before {
+  :is(.warmup-setting, .theme-toggle) input:checked::before {
     background: HighlightText;
   }
 }

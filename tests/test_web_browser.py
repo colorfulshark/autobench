@@ -164,6 +164,50 @@ def open_artifact_folder(page, path):
             folder.locator(":scope > summary").click()
 
 
+@pytest.mark.parametrize(("width", "text_zoom"), [(1440, 100), (390, 100), (320, 200)])
+def test_theme_switch_follows_system_and_remembers_choice(browser_page, ui_server, width, text_zoom):
+    from playwright.sync_api import expect
+
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 900})
+    page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    if text_zoom == 200:
+        def zoom(route):
+            response = route.fetch()
+            route.fulfill(response=response, body=response.text() + "\nhtml { font-size: 200%; }")
+
+        page.route("**/static/style.css", zoom)
+    page.goto(ui_server.url)
+    toggle = page.get_by_role("dialog", name="选择配置文件").get_by_role("switch", name="深色模式")
+    root = page.locator("html")
+    expect(toggle).to_be_checked()
+    expect(root).to_have_css("color-scheme", "dark")
+    page.emulate_media(color_scheme="light")
+    expect(toggle).not_to_be_checked()
+    toggle.press("Space")
+    expect(root).to_have_css("color-scheme", "dark")
+    expect(toggle).to_be_focused()
+
+    complete_startup(page)
+    toggle = page.get_by_role("banner").get_by_role("switch", name="深色模式")
+    expect(toggle).to_be_checked()
+    host = page.locator("#input-machines-0-ssh-host")
+    expect(page.get_by_role("banner")).to_have_css("background-color", "rgb(24, 24, 24)")
+    expect(host).to_have_css("background-color", "rgb(49, 49, 49)")
+    expect(page.locator("#primary-action")).to_have_css("background-color", "rgb(0, 120, 212)")
+    host.fill("draft.example")
+    toggle.uncheck()
+    expect(host).to_have_value("draft.example")
+    expect(root).to_have_css("color-scheme", "light")
+    page.get_by_role("tab", name="运行记录").click()
+    toggle.check()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.reload()
+    expect(page.get_by_role("tab", name="运行记录")).to_have_attribute("aria-selected", "true")
+    expect(toggle).to_be_checked()
+    expect(root).to_have_css("color-scheme", "dark")
+
+
 @pytest.mark.parametrize("width", [1440, 390])
 def test_startup_blocks_workbench_until_new_config_is_saved(browser_page, ui_server, width):
     page, server = browser_page, ui_server
@@ -181,6 +225,7 @@ def test_startup_blocks_workbench_until_new_config_is_saved(browser_page, ui_ser
         arg=str(server.root),
     )
     assert filename.input_value() == "autobench.yaml"
+    dialog.evaluate("el => Promise.all(el.getAnimations().map(animation => animation.finished))")
     box = dialog.bounding_box()
     assert box["x"] + box["width"] / 2 == pytest.approx(width / 2, abs=1)
     assert box["y"] + box["height"] / 2 == pytest.approx(750 / 2, abs=1)
