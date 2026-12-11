@@ -1504,6 +1504,9 @@ td .secondary {
   min-width: 0;
   max-width: 100%;
 }
+.report-field:has(> :is(#report-aggregation, #report-metric)) {
+  min-inline-size: min(8rem, 100%);
+}
 .report-field select {
   width: 100%;
   max-width: 440px;

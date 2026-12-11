@@ -21,15 +21,15 @@ from autobench.storage import Store
 from autobench.web import create_app
 
 
-def unixbench_text(value=100, total=10, copies=1, *, partial=False, extra=""):
+def unixbench_text(value=100, total=10, copies=1, *, partial=False, extra="", result=999999.0):
     header = "Partial Index" if partial else "Index Values"
     suffix = " (Partial Only)" if partial else ""
     return (
         f"64 CPUs in system; running {copies} parallel {'copy' if copies == 1 else 'copies'} of tests\n"
-        # Raw RESULT values must never be mistaken for INDEX values.
-        f"{TEST_ORDER[0]}     999999.0 lps (10.0 s, 7 samples)\n"
+        # The preliminary throughput row deliberately differs from the final table.
+        f"{TEST_ORDER[0]}     1234567.0 lps (10.0 s, 7 samples)\n"
         f"System Benchmarks {header}     BASELINE     RESULT     INDEX\n"
-        f"{TEST_ORDER[0]}     116700.0     999999.0     {value}\n"
+        f"{TEST_ORDER[0]}     116700.0     {result}     {value}\n"
         f"{TEST_ORDER[1]}     55.0     550.0     {value * 2}\n"
         f"{extra}"
         "                                                                  ========\n"
@@ -53,7 +53,7 @@ def report_run(config):
     run_id = store.create(config)
     root = config.policy.output_dir / run_id
     for index, value in enumerate((100, 200, 900), 1):
-        text = unixbench_text(value, value / 10)
+        text = unixbench_text(value, value / 10, result=value * 10)
         if index != 2:
             text += unixbench_text(value * 10, value, 64)
         directory = write_round(root, "os1", index, text)
@@ -61,7 +61,12 @@ def report_run(config):
         # Identical reports are duplicate sources of one observation.
         (directory / "results" / "duplicate.txt").write_text(text)
     for index in (1, 2):
-        write_round(root, "os2", index, unixbench_text(480, 48) + unixbench_text(4800, 480, 64))
+        write_round(
+            root,
+            "os2",
+            index,
+            unixbench_text(480, 48, result=6000) + unixbench_text(4800, 480, 64),
+        )
     for job in store.jobs(run_id):
         store.update(job["id"], "succeeded" if job["system"] == "os1" else "failed")
     try:
@@ -76,6 +81,22 @@ def test_parser_uses_index_and_separates_parallel_counts():
     assert value[1]["tests"][TEST_ORDER[0]] == 123.4
     assert value[8]["total"] == 84
     assert not value[1]["partial"]
+
+
+def test_parser_uses_final_result_column_even_when_index_is_unavailable():
+    text = unixbench_text(
+        partial=True,
+        extra="Not Indexed    ---    50.0    ---\n",
+    )
+    result = parse_unixbench(text, metric="result")[1]
+    assert result["tests"] == {
+        TEST_ORDER[0]: 999999,
+        TEST_ORDER[1]: 550,
+        "Not Indexed": 50,
+    }
+    assert result["total"] is None
+    with pytest.raises(ConflictingResults):
+        parse_unixbench(text + text.replace("999999.0", "888888.0"), metric="result")
 
 
 def test_parser_partial_whitespace_unknown_and_invalid_values():
@@ -450,6 +471,7 @@ def test_report_api_and_excel_with_frozen_history(
     report = response.json()
     assert report["baseline"] == "host1/os2/ub"
     assert report["aggregation"] == (aggregation or "mean")
+    assert report["metric"] == "index"
     assert response.headers["cache-control"] == "no-store"
     response = report_client.get(url + ".xlsx", params=params)
     assert response.status_code == 200
@@ -475,7 +497,39 @@ def test_report_api_and_excel_with_frozen_history(
             == 422
         )
         assert report_client.get(url + suffix, params={"aggregation": "mode"}).status_code == 422
+        assert report_client.get(url + suffix, params={"metric": "invalid"}).status_code == 422
         assert report_client.get("/api/runs/invalid/report" + suffix).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("aggregation", "display"),
+    [("mean", "4000.00 (-33.33%)"), ("median", "2000.00 (-66.67%)")],
+)
+def test_result_report_and_excel_use_raw_values(report_run, report_client, aggregation, display):
+    _, run_id, root = report_run
+    warmup = root / "host1/os1/ub/warmup/results"
+    warmup.mkdir(parents=True)
+    (warmup / "report").write_text(unixbench_text(result=9000000))
+    url = f"/api/runs/{run_id}/report"
+    params = {"metric": "result", "aggregation": aggregation, "baseline": "host1/os2/ub"}
+    response = report_client.get(url, params=params)
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["metric"] == "result"
+    profile = report["profiles"][0]
+    assert profile["overall"] == {}
+    cell = profile["tests"][0]["values"]["host1/os1/ub"]
+    assert cell["display"] == display
+    assert cell["valid_runs"] == 3
+    assert cell["mean"] == 4000
+
+    response = report_client.get(url + ".xlsx", params=params)
+    assert response.status_code == 200, response.text
+    book = load_workbook(io.BytesIO(response.content))
+    summary = [row[0] for row in book["Summary"].values]
+    assert "Overall Score" not in summary
+    assert "Per-test values come from the final RESULT column." in summary
+    assert book["1 parallel copy"]["B4"].value == display
 
 
 def test_empty_report_is_available_without_remote_actions(config, report_client):

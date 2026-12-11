@@ -3,6 +3,7 @@ import { node, button, hint, heading, icon, table, date } from "./ui.js";
 
 const REPORT_TITLE = "UnixBench 结果报告";
 const AGGREGATION_LABELS = { mean: "平均数", median: "中位数" };
+const METRIC_LABELS = { index: "INDEX", result: "RESULT" };
 
 export function createReportPanel(reportUrl) {
   const root = node("section", "panel report-panel");
@@ -12,15 +13,17 @@ export function createReportPanel(reportUrl) {
   let error = "";
   let baseline = "";
   let aggregation = "mean";
+  let metric = "index";
   let copies = null;
   let request = 0;
 
   function url(excel = false) {
     const target = new URL(reportUrl, window.location.origin);
     if (excel) target.pathname += ".xlsx";
-    const selection = excel ? data : { baseline, aggregation };
+    const selection = excel ? data : { baseline, aggregation, metric };
     if (selection.baseline) target.searchParams.set("baseline", selection.baseline);
     target.searchParams.set("aggregation", selection.aggregation);
+    if (selection.metric === "result") target.searchParams.set("metric", selection.metric);
     return target.pathname + target.search;
   }
 
@@ -37,6 +40,7 @@ export function createReportPanel(reportUrl) {
       data = result;
       baseline = result.baseline;
       aggregation = result.aggregation;
+      metric = result.metric;
       if (!data.profiles.some((p) => p.copies === copies))
         copies = data.profiles[0]?.copies ?? null;
       updateReport();
@@ -129,7 +133,7 @@ export function createReportPanel(reportUrl) {
   actions.append(refresh, download);
   const header = heading(
     REPORT_TITLE,
-    "仅统计正式轮次的有效 INDEX 分数，预热不计入。",
+    "仅统计已回收的正式轮次，预热不计入。",
     actions,
     "chart",
   );
@@ -149,13 +153,18 @@ export function createReportPanel(reportUrl) {
     aggregation = value;
     load();
   });
+  const metricSelect = select("数据类型", "report-metric", (value) => {
+    metric = value;
+    load();
+  });
   const metadata = hint();
-  controls.append(baselineSelect.field, aggregationSelect.field, metadata);
+  controls.append(baselineSelect.field, aggregationSelect.field, metricSelect.field, metadata);
 
   const overall = node("section", "report-overall");
+  const overallTitle = node("h3", "report-subheading");
   const overallTable = reportTable("比较组");
-  overall.append(node("h3", "report-subheading", "总分对比"), overallTable.scroll);
-  const empty = hint("暂无可解析的 INDEX 结果。结果回收后可刷新报告。");
+  overall.append(overallTitle, overallTable.scroll);
+  const empty = hint();
 
   const detail = node("div", "report-detail-heading");
   const copiesSelect = select("并发数", "report-copies", (value) => {
@@ -164,9 +173,7 @@ export function createReportPanel(reportUrl) {
   });
   detail.append(node("h3", "report-subheading", "单项明细"), copiesSelect.field);
   const detailTable = reportTable("测试项");
-  const detailHint = hint(
-    "分数（相对基线变化率）；Partial 表示部分测试总分，测试范围可能不同。",
-  );
+  const detailHint = hint();
 
   const warnings = node("details", "technical report-warnings");
   const warningSummary = node("summary");
@@ -197,12 +204,21 @@ export function createReportPanel(reportUrl) {
     warnings.hidden = false;
     baselineSelect.update(data.groups.map((group) => [group.id, group.label]), baseline);
     aggregationSelect.update(Object.entries(AGGREGATION_LABELS), aggregation);
+    metricSelect.update(Object.entries(METRIC_LABELS), metric);
     const baselineGroup = data.groups.find((group) => group.id === data.baseline);
-    metadata.textContent = `生成时间：${date(data.generated_at)} · 基线：${baselineGroup.label} · 统计口径：${AGGREGATION_LABELS[data.aggregation]}`;
-    const index128 = data.profiles.findIndex((profile) => profile.copies === 128);
-    const roundColumnOffset = index128 === -1 ? data.profiles.length : index128 + 1;
-    const leadingProfiles = data.profiles.slice(0, roundColumnOffset);
-    const trailingProfiles = data.profiles.slice(roundColumnOffset);
+    const metricLabel = METRIC_LABELS[data.metric];
+    metadata.textContent = `生成时间：${date(data.generated_at)} · 基线：${baselineGroup.label} · 统计口径：${AGGREGATION_LABELS[data.aggregation]} · 数据类型：${metricLabel}`;
+    const isIndex = data.metric === "index";
+    overallTitle.textContent = isIndex ? "总分对比" : "轮次统计";
+    empty.textContent = `暂无可解析的 ${metricLabel} 结果。结果回收后可刷新报告。`;
+    detailHint.textContent = isIndex
+      ? "分数（相对基线变化率）；Partial 表示部分测试总分，测试范围可能不同。"
+      : "RESULT 原始值（相对基线变化率），按测试项展示。";
+    const overallProfiles = isIndex ? data.profiles : [];
+    const index128 = overallProfiles.findIndex((profile) => profile.copies === 128);
+    const roundColumnOffset = index128 === -1 ? overallProfiles.length : index128 + 1;
+    const leadingProfiles = overallProfiles.slice(0, roundColumnOffset);
+    const trailingProfiles = overallProfiles.slice(roundColumnOffset);
     overallTable.update(
       [
         "比较组",

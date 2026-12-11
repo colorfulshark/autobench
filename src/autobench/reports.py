@@ -1,4 +1,4 @@
-"""UnixBench final INDEX parsing, score aggregation, and comparison workbooks."""
+"""UnixBench final-table parsing, aggregation, and comparison workbooks."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from autobench.config import Config
 
 REPORT_TEMPLATE = Path(__file__).with_name("templates") / "unixbench.xlsx"
 ScoreAggregation = Literal["mean", "median"]
+ReportMetric = Literal["index", "result"]
 
 TEST_ORDER = (
     "Dhrystone 2 using register variables",
@@ -47,7 +48,7 @@ class ConflictingResults(ValueError):
     pass
 
 
-def merge_profiles(target: dict[int, dict], source: dict[int, dict]):
+def merge_profiles(target: dict[int, dict], source: dict[int, dict], metric: ReportMetric):
     """Combine complementary sources without counting any profile twice."""
     for copies, profile in source.items():
         if copies not in target:
@@ -57,7 +58,9 @@ def merge_profiles(target: dict[int, dict], source: dict[int, dict]):
         for name, value in profile["tests"].items():
             previous = current["tests"].get(name)
             if previous is not None and value is not None and previous != value:
-                raise ConflictingResults("同一轮的报告包含冲突的 INDEX 结果，该轮已排除")
+                raise ConflictingResults(
+                    f"同一轮的报告包含冲突的 {metric.upper()} 结果，该轮已排除"
+                )
             current["tests"][name] = previous if previous is not None else value
         if (
             current["total"] is not None
@@ -78,8 +81,8 @@ def number(value: str) -> float | None:
     return result if math.isfinite(result) and result >= 0 else None
 
 
-def parse_unixbench(text: str) -> dict[int, dict]:
-    """Read only final System Benchmarks tables, never the raw throughput rows."""
+def parse_unixbench(text: str, *, metric: ReportMetric = "index") -> dict[int, dict]:
+    """Read the selected column of the final System Benchmarks tables."""
     profiles = {}
     copies = None
     current = None
@@ -91,7 +94,7 @@ def parse_unixbench(text: str) -> dict[int, dict]:
             or current["total"] is not None
         ):
             return
-        merge_profiles(profiles, {copies: current})
+        merge_profiles(profiles, {copies: current}, metric)
 
     for raw in text.splitlines():
         line = raw.strip()
@@ -111,16 +114,20 @@ def parse_unixbench(text: str) -> dict[int, dict]:
             continue
         total = TOTAL.fullmatch(line)
         if total:
-            current["total"] = number(total[2])
+            if metric == "index":
+                current["total"] = number(total[2])
             current["partial"] |= bool(total[1])
             in_table = False
             continue
         if not in_table or not line or line.startswith("="):
             continue
         row = ROW.fullmatch(line)
-        if row and (number(row[2]) is not None or row[2] == "---") and number(row[3]) is not None:
+        if row and (number(row[2]) is not None or row[2] == "---"):
+            result = number(row[3])
+            if result is None:
+                continue
             name = " ".join(row[1].split())
-            value = number(row[4])
+            value = result if metric == "result" else number(row[4])
             if name in current["tests"] and current["tests"][name] != value:
                 raise ConflictingResults("同一轮包含冲突的测试项结果")
             current["tests"][name] = value
@@ -128,7 +135,7 @@ def parse_unixbench(text: str) -> dict[int, dict]:
     return profiles
 
 
-def read_round(root: Path, relative: str) -> dict[int, dict]:
+def read_round(root: Path, relative: str, *, metric: ReportMetric = "index") -> dict[int, dict]:
     """Prefer text reports; stdout is a fallback, not another observation."""
     results = result_path(root, relative + "/results")
     parsed = {}
@@ -144,14 +151,16 @@ def read_round(root: Path, relative: str) -> dict[int, dict]:
                 continue
             path = result_path(root, entry.relative_to(root).as_posix())
             if path.is_file():
-                value = parse_unixbench(path.read_text(encoding="utf-8", errors="replace"))
+                value = parse_unixbench(
+                    path.read_text(encoding="utf-8", errors="replace"), metric=metric
+                )
                 if value:
-                    merge_profiles(parsed, value)
+                    merge_profiles(parsed, value, metric)
     if parsed:
         return parsed
     stdout = result_path(root, relative + "/run.stdout")
     if stdout.is_file():
-        return parse_unixbench(stdout.read_text(encoding="utf-8", errors="replace"))
+        return parse_unixbench(stdout.read_text(encoding="utf-8", errors="replace"), metric=metric)
     return {}
 
 
@@ -214,6 +223,7 @@ def build_report(
     baseline: str | None = None,
     *,
     aggregation: ScoreAggregation = "mean",
+    metric: ReportMetric = "index",
 ) -> dict:
     groups = []
     samples = {}
@@ -235,7 +245,7 @@ def build_report(
                 continue
             group["discovered_runs"] += 1
             try:
-                parsed = read_round(root, relative)
+                parsed = read_round(root, relative, metric=metric)
             except ConflictingResults as exc:
                 warnings.append(f"{relative}：{exc}")
                 continue
@@ -243,12 +253,14 @@ def build_report(
                 warnings.append(f"{relative}：结果文件读取失败，未计入统计。")
                 continue
             if not parsed:
-                warnings.append(f"{relative}：没有可解析的 INDEX 结果。")
+                warnings.append(f"{relative}：没有可解析的 {metric.upper()} 结果。")
                 continue
             group["parsed_runs"] += 1
             samples[key].append(parsed)
             if job["status"] != "succeeded":
-                warnings.append(f"{relative}：轮次状态为 {job['status']}，仅计入有效 INDEX 值。")
+                warnings.append(
+                    f"{relative}：轮次状态为 {job['status']}，仅计入有效 {metric.upper()} 值。"
+                )
 
     keys = {group["id"] for group in groups}
     if baseline is not None and baseline not in keys:
@@ -285,7 +297,7 @@ def build_report(
                     value = profile["total"] if name is None else profile["tests"].get(name)
                     if value is not None:
                         values.append(value)
-                        partial |= profile["partial"]
+                        partial |= metric == "index" and profile["partial"]
                 mean = _mean_score(values) if values else None
                 score = _median_score(values) if aggregation == "median" and values else mean
                 cells[key] = {
@@ -298,7 +310,8 @@ def build_report(
                 if len(values) < group["planned_runs"]:
                     warnings.append(
                         f"{group['label']} · {profile_name(copies)} · {name or 'Overall Score'}："
-                        f"有效轮次 {len(values)}/{group['planned_runs']}，仅纳入有效分数。"
+                        f"有效轮次 {len(values)}/{group['planned_runs']}，"
+                        f"仅纳入有效 {metric.upper()} 值。"
                     )
             base = cells[baseline]["score"]
             if base is None or base == 0:
@@ -314,7 +327,7 @@ def build_report(
                 cell["display"] = format_cell(cell)
             return cells
 
-        overall = aggregate(None)
+        overall = aggregate(None) if metric == "index" else {}
         if any(cell["partial"] for cell in overall.values()):
             warnings.append(
                 f"{profile_name(copies)}：标记 Partial 的总分为部分总分，测试范围可能不同。"
@@ -333,6 +346,7 @@ def build_report(
         "generated_at": time.time(),
         "baseline": baseline,
         "aggregation": aggregation,
+        "metric": metric,
         "groups": groups,
         "profiles": profiles,
         "warnings": warnings,
@@ -355,6 +369,7 @@ def report_workbook(report: dict) -> bytes:
     summary = book["Summary"]
     groups = report["groups"]
     profiles = report["profiles"]
+    is_index = report["metric"] == "index"
     method = "median" if report["aggregation"] == "median" else "arithmetic mean"
     sources = list(book)[1:]
     details = []
@@ -408,20 +423,21 @@ def report_workbook(report: dict) -> bytes:
             (group["label"], group["discovered_runs"], group["parsed_runs"]), 1
         ):
             write(summary, row, col, value)
-    header_style = copy(summary.cell(overall_header, 1)._style)
-    for col, profile in enumerate(profiles, 2):
-        write(summary, overall_header, col, profile["label"], header_style)
-    for col in range(len(profiles) + 2, 4):
-        summary.cell(overall_header, col).value = None
-        summary.cell(overall_header, col)._style = copy(summary.cell(3, 1)._style)
-    for row, group in enumerate(groups, overall_first):
-        write(summary, row, 1, group["label"])
+    if is_index:
+        header_style = copy(summary.cell(overall_header, 1)._style)
         for col, profile in enumerate(profiles, 2):
-            score(summary, row, col, profile["overall"][group["id"]])
-    for col in range(4, max(3, len(profiles) + 1) + 1):
-        summary.column_dimensions[get_column_letter(col)].width = summary.column_dimensions[
-            "C"
-        ].width
+            write(summary, overall_header, col, profile["label"], header_style)
+        for col in range(len(profiles) + 2, 4):
+            summary.cell(overall_header, col).value = None
+            summary.cell(overall_header, col)._style = copy(summary.cell(3, 1)._style)
+        for row, group in enumerate(groups, overall_first):
+            write(summary, row, 1, group["label"])
+            for col, profile in enumerate(profiles, 2):
+                score(summary, row, col, profile["overall"][group["id"]])
+        for col in range(4, len(profiles) + 2):
+            summary.column_dimensions[get_column_letter(col)].width = summary.column_dimensions[
+                "C"
+            ].width
     write(
         summary,
         notes_first,
@@ -437,6 +453,16 @@ def report_workbook(report: dict) -> bytes:
     )
     for row, warning in enumerate(report["warnings"] or ["No warnings."], warnings_first):
         write(summary, row, 1, warning)
+    if not is_index:
+        write(summary, notes_first + 1, 1, "Per-test values come from the final RESULT column.")
+        write(
+            summary,
+            notes_first + 2,
+            1,
+            f"RESULT aggregation: {method}. Format: value (vs baseline).",
+        )
+        write(summary, notes_first + 3, 1, "Missing RESULT values are shown as N/A.")
+        summary.delete_rows(overall_header - 1, count + 3)
 
     for profile, sheet in zip(profiles, details):
         sheet.title = profile["label"]
@@ -445,7 +471,9 @@ def report_workbook(report: dict) -> bytes:
             sheet,
             2,
             1,
-            f"Each score is the {method} of the valid runs for that test case and profile.",
+            f"Each score is the {method} of the valid runs for that test case and profile."
+            if is_index
+            else f"Each RESULT value is the {method} of the valid runs for that test case and profile.",
         )
         header_style = copy(sheet["B3"]._style)
         # Discard unused example columns and their widths, retaining each used

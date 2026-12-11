@@ -4135,7 +4135,13 @@ def report_history(server, *, empty=False, parallel_copies=64, extra_copies=()):
                     extra = "".join(
                         f"{name}   1.0   10000.0   {value * copies}\n" for name in TEST_ORDER[2:]
                     )
-                    text += unixbench_text(value * copies, value * copies / 10, copies, extra=extra)
+                    text += unixbench_text(
+                        value * copies,
+                        value * copies / 10,
+                        copies,
+                        extra=extra,
+                        result=value * copies * 2,
+                    )
                 write_round(root, system, repetition, text, machine="server01")
         for job in with_store.jobs(run_id):
             with_store.update(job["id"], "succeeded", archived=True)
@@ -4430,12 +4436,53 @@ def test_report_aggregation_switch_and_export(browser_page, ui_server, width, te
     open_report_history(page, server, run_id)
     panel = page.get_by_role("region", name="UnixBench 结果报告", exact=True)
     method = panel.get_by_role("combobox", name="统计口径", exact=True)
+    metric = panel.get_by_role("combobox", name="数据类型", exact=True)
     baseline = panel.get_by_role("combobox", name="比较基线", exact=True)
     copies = panel.get_by_role("combobox", name="并发数", exact=True)
     summary = panel.get_by_role("region", name="比较组对比表，可横向滚动")
     detail = panel.get_by_role("region", name="测试项对比表，可横向滚动")
     expect(method).to_have_value("mean")
     expect(method).to_have_css("font-size", f"{14 * text_size / 100:g}px")
+    expect(metric).to_have_value("index")
+    expect(metric).to_have_css("font-size", f"{14 * text_size / 100:g}px")
+    if width == 1440:
+        method_bounds = method.bounding_box()
+        metric_bounds = metric.bounding_box()
+        assert metric_bounds["x"] >= method_bounds["x"] + method_bounds["width"]
+        assert metric_bounds["y"] == pytest.approx(method_bounds["y"], abs=1)
+
+    page.emulate_media(color_scheme="dark")
+    expect(page.locator("html")).to_have_css("color-scheme", "dark")
+    native_picker = page.evaluate("""CSS.supports("appearance: base-select") &&
+        CSS.supports("selector(select::picker(select))")""")
+    for control, label, names in (
+        (method, "统计口径", ["平均数", "中位数"]),
+        (metric, "数据类型", ["INDEX", "RESULT"]),
+    ):
+        options = (
+            control.locator("option")
+            if native_picker
+            else page.get_by_role("listbox", name=label, exact=True).get_by_role("option")
+        )
+        control.press("Space")
+        expect(options.last).to_be_visible()
+        assert options.all_text_contents() == names
+        assert options.evaluate_all("""options => options.every(option => {
+            const label = new Range();
+            label.selectNodeContents(option);
+            const lines = [...label.getClientRects()];
+            const bounds = option.getBoundingClientRect();
+            return lines.length === 1 && lines[0].left >= bounds.left &&
+                lines[0].right <= bounds.right &&
+                lines[0].right <= document.documentElement.clientWidth;
+        })""")
+        if width == 1440 and (output := os.getenv("AUTOBENCH_UI_SCREENSHOTS")):
+            page.screenshot(path=Path(output) / f"{control.get_attribute('id')}-picker.png")
+        page.keyboard.press("Escape")
+        expect(options.first).to_be_hidden()
+    page.emulate_media(color_scheme="light")
+    expect(page.locator("html")).to_have_css("color-scheme", "light")
+
     baseline.select_option("server01/os2/ub")
     copies.select_option("64")
     expect(detail).to_contain_text("25600.00 (-16.67%)")
@@ -4470,6 +4517,51 @@ def test_report_aggregation_switch_and_export(browser_page, ui_server, width, te
     expect(method).to_have_value("median")
     expect(copies).to_have_value("64")
     expect(baseline).to_have_value("server01/os2/ub")
+
+    metric.scroll_into_view_if_needed()
+    metric.focus()
+    page.keyboard.press("Space")
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Enter")
+    expect(metric).to_have_value("result")
+    down = detail.get_by_role("cell", name="25600.00 (-58.33%) 较基线下降", exact=True)
+    expect(down.locator("svg")).to_have_css("color", "rgb(180, 35, 24)")
+    neutral = detail.get_by_role("cell", name="61440.00 (0.00%)", exact=True)
+    expect(neutral).to_be_visible()
+    expect(neutral.locator("svg")).to_have_count(0)
+    expect(metric).to_be_focused()
+    expect(copies).to_have_value("64")
+    expect(baseline).to_have_value("server01/os2/ub")
+    expect(method).to_have_value("median")
+    expect(panel).to_contain_text("数据类型：RESULT")
+    assert summary.get_by_role("columnheader").all_text_contents() == [
+        "比较组",
+        "计划轮次",
+        "已回收",
+        "已解析",
+    ]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        panel.screenshot(path=Path(output) / f"unixbench-result-{width}-{text_size}.png")
+
+    with page.expect_download() as received:
+        panel.get_by_role("link", name="下载 Excel", exact=True).click()
+    with received.value.path().open("rb") as stream:
+        book = load_workbook(stream)
+    assert book["64 parallel copies"]["B4"].value == "25600.00 (-58.33%)"
+
+    with page.expect_response("**/report?*aggregation=median&metric=result"):
+        panel.get_by_role("button", name="刷新报告", exact=True).click()
+    expect(panel).to_have_attribute("aria-busy", "false")
+    expect(metric).to_have_value("result")
+    baseline.select_option("server01/os1/ub")
+    up = detail.get_by_role("cell", name="61440.00 (+140.00%) 较基线提升", exact=True)
+    expect(up.locator("svg")).to_have_css("color", "rgb(22, 101, 52)")
+    baseline.select_option("server01/os2/ub")
+    expect(down.locator("svg")).to_be_visible()
+    metric.select_option("index")
+    expect(detail).to_contain_text("12800.00 (-58.33%)")
+    expect(summary).to_contain_text("20.00 (-58.33%)")
     method.select_option("mean")
     expect(summary).to_contain_text("40.00 (-16.67%)")
     expect(detail).to_contain_text("25600.00 (-16.67%)")
