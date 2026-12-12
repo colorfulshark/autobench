@@ -121,6 +121,10 @@ function selectRun(id, focus = false) {
   }
   if (id) return refreshDetail();
 }
+export function openRun(directory, id) {
+  changeDirectory(directory);
+  return selectRun(id, true);
+}
 export async function startRun() {
   if (
     !state.validation ||

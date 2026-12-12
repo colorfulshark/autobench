@@ -211,7 +211,7 @@ class Source:
     events: list[dict]
 
 
-def _group_fingerprints(config: Config, source_key: str) -> dict[tuple[str, str, str], str]:
+def group_fingerprints(config: Config, source_key: str) -> dict[tuple[str, str, str], str]:
     fingerprints = {}
     for machine in config.machines:
         for system in machine.systems:
@@ -250,7 +250,7 @@ def _original_source(
         raise HistoryConflict(f"来源记录没有任务：{run_id}")
     key = jobs[0]["id"]
     config = store.config(run_id)
-    fingerprints = _group_fingerprints(config, key)
+    fingerprints = group_fingerprints(config, key)
     for job in jobs:
         identity = (job["machine"], job["system"], job["benchmark"])
         reason = job["details"].get("reason")

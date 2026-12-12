@@ -876,7 +876,12 @@ def assert_current_page(page, key):
         "key => sessionStorage.getItem('autobench-page') === key",
         arg=key,
     )
-    titles = {"config": "测试配置", "runs": "运行记录", "build-deploy": "构建部署"}
+    titles = {
+        "config": "测试配置",
+        "runs": "运行记录",
+        "build-deploy": "构建部署",
+        "performance": "性能工程",
+    }
     page.locator(f"#page-{key}").wait_for()
     assert page.locator("[data-page].active").count() == 1
     assert page.locator("[data-page].active").get_attribute("data-page") == key
@@ -898,7 +903,7 @@ def assert_current_page(page, key):
     )
     for other in titles.keys() - {key}:
         assert page.locator(f"#page-{other}").is_hidden()
-        if other != "build-deploy":
+        if other not in {"build-deploy", "performance"}:
             assert page.locator(f"#header-{other}").is_hidden()
 
 
@@ -1431,7 +1436,7 @@ def test_removed_or_unknown_page_returns_to_config(browser_page, ui_server, reme
     page.reload()
     assert_current_page(page, "config")
     assert page.locator("#page-inspect, [data-page=inspect], .sidebar, #breadcrumb").count() == 0
-    assert page.get_by_role("tab").count() == 3
+    assert page.get_by_role("tab").count() == 4
 
 
 def test_tabs_support_keyboard_navigation(browser_page, ui_server):
@@ -1440,14 +1445,17 @@ def test_tabs_support_keyboard_navigation(browser_page, ui_server):
     config = page.get_by_role("tab", name="测试配置", exact=True)
     runs = page.get_by_role("tab", name="运行记录", exact=True)
     build = page.get_by_role("tab", name="构建部署", exact=True)
+    performance = page.get_by_role("tab", name="性能工程", exact=True)
     config.focus()
     for key, selected, target in [
         ("ArrowRight", "runs", runs),
         ("ArrowRight", "build-deploy", build),
+        ("ArrowRight", "performance", performance),
         ("ArrowRight", "config", config),
-        ("ArrowLeft", "build-deploy", build),
+        ("ArrowLeft", "performance", performance),
         ("Home", "config", config),
-        ("End", "build-deploy", build),
+        ("End", "performance", performance),
+        ("ArrowLeft", "build-deploy", build),
         ("ArrowLeft", "runs", runs),
     ]:
         page.keyboard.press(key)
@@ -5973,3 +5981,108 @@ def test_build_deploy_blocks_local_script_on_old_backend(browser_page, ui_server
     page.get_by_role("button", name="仅构建").click()
     page.get_by_role("dialog", name="仅构建").wait_for()
     assert not server.world.events
+
+
+@pytest.mark.parametrize(
+    ("width", "text_zoom"), [(1440, 100), (1280, 100), (1920, 100), (320, 100), (768, 200)]
+)
+def test_performance_engineering(browser_page, ui_server, monkeypatch, width, text_zoom):
+    from contextlib import asynccontextmanager
+
+    from autobench import services
+    from autobench.performance import harness
+
+    async def pending_run(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(services, "execute_run", pending_run)
+
+    async def ask(settings, prompt):
+        if "JSON" in prompt:
+            return '[{"copies":1,"reference":"server01/os1","threshold":5}]'
+        return "OK"
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume):
+        async def run(prompt):
+            if width == 1440:
+                await dispatch("start_benchmark", {})
+                return "等待采集"
+            if "仅分析调度" in prompt:
+                return "BLOCKED: 等待补充"
+            await asyncio.Event().wait()
+
+        yield run
+
+    monkeypatch.setattr(harness, "ask", ask)
+    monkeypatch.setattr(harness, "available", lambda: True)
+    monkeypatch.setattr(harness, "session", session)
+    page, server = browser_page, ui_server
+    page.set_viewport_size({"width": width, "height": 950})
+    if width == 1280:
+        page.emulate_media(color_scheme="dark", reduced_motion="reduce")
+    if width == 1920:
+        page.emulate_media(forced_colors="active")
+    ready(page, server, server.existing)
+    page.set_default_timeout(5000)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_zoom}%'")
+    page.get_by_role("tab", name="性能工程").click()
+    assert_current_page(page, "performance")
+    page.get_by_text("暂无优化任务", exact=True).wait_for()
+    page.get_by_role("button", name="模型设置").click()
+    dialog = page.get_by_role("dialog", name="模型设置")
+    dialog.get_by_label("API Key", exact=True).fill("fixture")
+    dialog.get_by_role("button", name="测试连接").click()
+    dialog.get_by_text("模型连接成功。").wait_for()
+    dialog.get_by_role("button", name="保存设置").click()
+    dialog.wait_for(state="hidden")
+    page.get_by_role("button", name="新建优化任务").click()
+    scope = page.get_by_role("tabpanel", name="性能工程")
+    scope.get_by_label("任务名称").fill("对比优化")
+    scope.get_by_label("server01/os1").check()
+    scope.get_by_label("server01/os2").check()
+    scope.get_by_label("优化目标系统").select_option("server01/os2")
+    scope.get_by_label("优化目标", exact=True).fill("单并发综合得分比 os1 提升至少 5%")
+    scope.get_by_label("补充资料（可选）").fill("请结合 perf 数据分析。")
+    scope.get_by_role("button", name="解析优化目标").click()
+    start = scope.get_by_role("button", name="开始优化")
+    start.wait_for()
+    assert start.is_disabled()
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("tab", name="性能工程").click()
+    start.wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    output = os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS")
+    if output:
+        page.locator("#notice").wait_for(state="hidden", timeout=7000)
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(
+            path=Path(output) / f"task-{width}.png", animations="disabled", full_page=True
+        )
+    scope.get_by_label("我已核对").check()
+    start.click()
+    scope.get_by_role("button", name="暂停").wait_for()
+    if width == 1440:
+        scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
+    scope.get_by_label("向 Agent 补充信息").fill("仅分析调度")
+    scope.get_by_role("button", name="发送消息").click()
+    scope.get_by_role("button", name="暂停").click()
+    scope.get_by_role("button", name="继续优化").wait_for(timeout=8000)
+    if width == 1440:
+        scope.get_by_text("测试调度已暂停，已提交的远端作业可能仍在运行。", exact=False).wait_for()
+    scope.get_by_label("我已核对").check()
+    scope.get_by_role("button", name="继续优化").click()
+    if width == 1440:
+        scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
+    else:
+        scope.get_by_text("受阻", exact=True).first.wait_for(timeout=9000)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if output:
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(
+            path=Path(output) / f"detail-{width}.png", animations="disabled", full_page=True
+        )
+    scope.get_by_role("button", name="停止").click()
+    scope.get_by_text("已停止", exact=True).first.wait_for()
+    scope.get_by_role("button", name="返回任务列表").click()
+    scope.get_by_role("button", name="对比优化").wait_for()

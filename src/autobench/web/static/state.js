@@ -87,7 +87,7 @@ export function show(message, tone = "success") {
     ["warning", "error"].includes(tone) ? 5000 : 3000,
   );
 }
-export async function api(url, body) {
+export async function api(url, body, method = "POST") {
   let response;
   try {
     response = await fetch(
@@ -95,7 +95,7 @@ export async function api(url, body) {
       body === undefined
         ? {}
         : {
-            method: "POST",
+            method,
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(body),
           },

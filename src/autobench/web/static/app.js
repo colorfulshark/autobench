@@ -39,14 +39,16 @@ import {
   runNavigationContent,
   refreshRuns,
   startRun,
+  openRun,
 } from "./runs.js";
 import { renderPlan } from "./config-plan.js";
 import { initBuildDeploy, setBuildDeployVisible } from "./build-deploy.js";
 import { clearNavigationMotion, playNavigationMotion } from "./navigation-motion.js";
+import { initPerformance, setPerformanceVisible } from "./performance.js";
 let ready = false,
   pathAction = "save",
   configView;
-const titles = { config: "测试配置", runs: "运行记录", "build-deploy": "构建部署" };
+const titles = { config: "测试配置", runs: "运行记录", "build-deploy": "构建部署", performance: "性能工程" };
 function configNavigationContent() {
   return $(state.mode === "yaml" ? "yaml-panel" : "config-step-content");
 }
@@ -96,11 +98,13 @@ function setPage(page, { initial = false } = {}) {
     refreshRuns().catch((error) => show(error.message, "error"));
   }
   if (changed || initial) setBuildDeployVisible(page === "build-deploy");
+  if (changed || initial) setPerformanceVisible(page === "performance");
   if (changed && !initial) {
     const content = {
       config: configNavigationContent,
       runs: runNavigationContent,
       "build-deploy": () => $("build-deploy-content"),
+      performance: () => $("performance-content"),
     };
     playNavigationMotion(content[page]());
   }
@@ -573,6 +577,10 @@ async function boot() {
   }
   initWorkspace();
   initBuildDeploy();
+  initPerformance((directory, id) => {
+    setPage("runs");
+    return openRun(directory, id);
+  });
   await initRuns();
   subscribe(render);
   ready = true;

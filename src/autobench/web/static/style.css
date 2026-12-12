@@ -4979,3 +4979,196 @@ main {
     overflow-wrap: anywhere;
   }
 }
+
+/* Performance engineering */
+#performance-content {
+  max-inline-size: 84rem;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}
+#performance-content h1 {
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: var(--weight-semibold);
+  margin: 0;
+}
+#performance-content h2 {
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+  margin: 0;
+}
+#performance-content .section-heading {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-3);
+  margin-block-end: var(--ui-space-4);
+}
+#performance-content :is(.field, fieldset, .actions, .section-heading > *, .perf-name) {
+  min-inline-size: 0;
+}
+#performance-content .field {
+  display: block;
+}
+#performance-content .field > :is(input,textarea,select), #model-editor input {
+  inline-size: 100%;
+  font: inherit;
+}
+#performance-content .hint {
+  margin: 0;
+}
+#model-editor .actions {
+  justify-content: end;
+}
+#model-test {
+  margin-inline-end: auto;
+}
+.perf-columns, .perf-work {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: var(--ui-shell-gap);
+  align-items: start;
+}
+.perf-work {
+  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+}
+.perf-name, .perf-notes, .perf-empty {
+  display: grid;
+  gap: var(--ui-space-2);
+  justify-items: start;
+}
+.perf-empty {
+  padding-block: var(--ui-space-6);
+  justify-items: center;
+  text-align: center;
+}
+.perf-empty .icon {
+  width: var(--ui-space-6);
+  height: var(--ui-space-6);
+  color: var(--text-interactive);
+}
+.perf-link {
+  background: transparent;
+  border: 0;
+  color: var(--text-interactive);
+  padding: 0;
+  font-weight: var(--weight-medium);
+  min-height: var(--ui-height-sm);
+  text-align: start;
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.perf-options {
+  border: 0;
+  margin: 0 0 var(--ui-space-4);
+  padding: 0;
+}
+.perf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-height: var(--ui-height-md);
+  margin-inline-end: var(--ui-space-4);
+  max-inline-size: 100%;
+  cursor: pointer;
+}
+.perf-review:not(:empty), .perf-composer, .perf-history .perf-notes:not(:empty) {
+  margin-block-start: var(--ui-space-4);
+}
+.perf-review .panel {
+  margin-block-end: 0;
+}
+.perf-rule {
+  display: grid;
+  grid-template-columns: 5fr 7fr 13fr 7fr 12fr 6fr 8fr;
+  gap: var(--ui-space-3);
+}
+.perf-phases {
+  display: flex;
+  gap: var(--ui-space-2);
+  flex-wrap: wrap;
+}
+.perf-phases span {
+  padding: var(--ui-space-2) var(--ui-space-3);
+  background: var(--ui-surface-alt);
+  border-radius: var(--ui-radius-sm);
+  color: var(--text-secondary);
+}
+.perf-phases [aria-current] {
+  background: var(--ui-selected);
+  color: var(--text-interactive);
+  font-weight: var(--weight-semibold);
+  box-shadow: inset 0 -2px var(--ui-primary);
+}
+.perf-side, .perf-notes, .perf-log {
+  min-width: 0;
+  max-inline-size: 100%;
+}
+.perf-scroll, .perf-stream, .perf-notes {
+  overflow: auto;
+  max-block-size: 24rem;
+}
+.perf-stream {
+  max-block-size: 32rem;
+}
+.perf-table {
+  font-variant-numeric: tabular-nums;
+  inline-size: 100%;
+}
+.perf-table :is(th,td) {
+  padding: var(--ui-space-3);
+  white-space: nowrap;
+}
+.perf-table .perf-name {
+  min-inline-size: 10rem;
+  max-inline-size: 20rem;
+  white-space: normal;
+}
+.perf-entry {
+  padding-block: var(--ui-space-3);
+  border-block-start: 1px solid var(--ui-border-subtle);
+}
+.perf-entry[data-kind="message"] {
+  background: var(--ui-selected);
+  padding-inline: var(--ui-space-3);
+}
+.perf-text {
+  white-space: pre-wrap;
+  margin: var(--ui-space-2) 0;
+}
+.perf-log summary {
+  padding-block: var(--ui-space-2);
+  cursor: pointer;
+}
+.perf-log pre {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  max-block-size: 20rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.perf-composer .actions {
+  justify-content: space-between;
+}
+@media (max-width: 1279px) {
+  .perf-rule { grid-template-columns: repeat(3,minmax(0,1fr)); }
+}
+@media (max-width: 1023px) {
+  .perf-columns, .perf-work { grid-template-columns: minmax(0,1fr); gap: 0; }
+  .page-tabs { flex-wrap: wrap; }
+}
+@media (max-width: 767px) {
+  .perf-rule { grid-template-columns: minmax(0,1fr); }
+}
+.perf-review:not(:empty) {
+  margin-block-end: var(--ui-space-6);
+}
+#performance-view :is(input, select, textarea, button, summary) {
+  scroll-margin-block-start: calc(var(--header-offset, var(--ui-header-height)) + var(--ui-space-4));
+}
+#performance-content .perf-stream:empty::before {
+  content: "等待任务记录";
+  color: var(--text-secondary);
+}

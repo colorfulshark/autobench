@@ -349,6 +349,7 @@ def create_app(
     async def lifespan(app):
         yield
         # Cancelling the controller does not request cancellation of remote jobs.
+        await stop_performance()
         await operations.stop()
 
     app = FastAPI(title="AutoBench Web", lifespan=lifespan, docs_url=None, redoc_url=None)
@@ -1118,6 +1119,10 @@ def create_app(
             filename=f"autobench-{run_id}.zip",
             background=BackgroundTask(target.unlink, missing_ok=True),
         )
+
+    from autobench.performance.api import mount
+
+    stop_performance = mount(app, files, default_state, saved, load_software, runs, clean)
 
     @app.get("/")
     def index():

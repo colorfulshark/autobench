@@ -140,6 +140,8 @@ async def prepare_target(
     system: System,
     auto_switch: bool,
     progress: Callable,
+    *,
+    force_reboot: bool = False,
 ):
     switcher = SystemSwitcher(config)
 
@@ -158,12 +160,12 @@ async def prepare_target(
     if not firmware.get("current"):
         raise RemoteError("无法识别当前 UEFI 启动项，已停止部署")
     grub = None
-    if not switcher.is_target(probe, system):
+    if force_reboot or not switcher.is_target(probe, system):
         if not auto_switch:
             raise RemoteError("当前系统与目标系统不匹配，请切换系统或启用自动重启")
         if system.grub_entry and firmware["current"] != system.boot_entry:
             current, probe = await reboot(current, probe, efi_only=True)
-        if not switcher.is_target(probe, system):
+        if force_reboot or not switcher.is_target(probe, system):
             if system.grub_entry:
                 grub = switcher.grub_target(machine, system, probe)
             _, probe = await reboot(current, probe, grub=grub)

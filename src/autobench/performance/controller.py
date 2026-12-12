@@ -1,0 +1,492 @@
+"""The web process owns all effects. The model requests steps but cannot award success."""
+
+import asyncio
+import json
+import time
+from contextlib import closing
+from uuid import uuid4
+
+from autobench import services
+from autobench.errors import AutoBenchError
+from autobench.performance import goals, harness, tool_policy, workspace
+from autobench.performance.actions import method_info
+from autobench.performance.store import ACTIVE, scrub
+from autobench.storage import FileLock, Store, private_dir
+
+
+def resumable(op):
+    """Only detach operations with a durable ID and a recovery path."""
+    if op["tool"] == "start_benchmark":
+        return bool(op.get("run_id"))
+    return (
+        op["tool"] == "build_deploy"
+        and op.get("submitted")
+        and op.get("work_dir")
+        and op.get("phase") in {"building", "reconnecting", "syncing"}
+    )
+
+
+class Controller:
+    def __init__(self, db, task, actions, settings, secrets):
+        self.db = db
+        self.t = task
+        self.spec = goals.TaskSpec.model_validate(task["spec"])
+        self.actions = actions
+        self.settings = settings
+        self.secrets = secrets
+        self.work = None
+        self.wake = asyncio.Event()
+        self.gate = asyncio.Lock()
+        self.lock = FileLock(actions.root / "controller.lock")
+        self.progress_count = 0
+        self.inbox = task["handled"]
+        self.output = bytearray()
+        if task.get("grub"):
+            actions.systems[self.spec.target][1].grub_entry = task["grub"]
+
+    def clean(self, data):
+        return scrub(data, self.secrets)
+
+    def record(self, kind, data):
+        self.db.record(self.t, kind, self.clean(data))
+
+    def memory(self, category, text):
+        self.record("memory", dict(category=category, text=text))
+
+    def context(self):
+        t = self.t
+        spec = self.spec
+
+        def recent(kind, n):
+            return [r["body"] for r in self.db.records(t["id"], kind, limit=n, latest=True)]
+
+        return self.clean(
+            dict(
+                goal=spec.goal,
+                conditions=t["spec"]["conditions"],
+                systems=spec.systems,
+                target=spec.target,
+                software=spec.software,
+                method=method_info(self.actions.method),
+                context=spec.context,
+                **tool_policy.phase_context(t["phase"]),
+                iteration=t["iteration"],
+                missing=self.missing(),
+                baseline={k: v["run_id"] for k, v in t["baseline"].items()},
+                latest=t["latest"],
+                proposal=t["proposal"],
+                changes=t["changes"],
+                pending_builds=t["pending_builds"],
+                kernel_candidates=t.get("kernel_candidates"),
+                operation=t["operation"],
+                memory=recent("memory", 10),
+                guidance=recent("message", 10),
+                rules=harness.RULES,
+            )
+        )
+
+    def missing(self):
+        return [s for s in self.spec.systems if s not in self.t["baseline"]]
+
+    def progress(self, chunk=None, **fields):
+        if chunk:
+            self.output.extend(chunk)
+            del self.output[:-65536]
+        op = self.t["operation"]
+        fields = {
+            k: v for k, v in fields.items() if k in ("phase", "submitted", "work_dir", "exit_code")
+        }
+        if any(op.get(k) != v for k, v in fields.items()):
+            op.update(fields)
+            self.db.save(self.t, "progress", self.clean(fields))
+
+    def finish(self, status, error=""):
+        t = self.t
+        if t["started"]:
+            t["elapsed"] += time.time() - t["started"]
+        t.update(status=status, started=None, error=self.clean(error))
+        self.db.save(t, "state", dict(status=status, error=t["error"]))
+
+    def begin(self):
+        self.lock.__enter__()
+        try:
+            self.t.update(status="running", started=time.time(), error="")
+            self.db.save(self.t, "state", "开始执行")
+            self.job = asyncio.create_task(self.run())
+        except BaseException:
+            self.lock.__exit__()
+            raise
+
+    def request(self, action):
+        self.t["status"] = "pausing" if action == "pause" else "stopping"
+        self.db.save(self.t, "state", dict(status=self.t["status"]))
+        self.wake.set()
+        op = self.t["operation"]
+        if self.work and op["status"] == "running" and resumable(op):
+            # Stop the local scheduler/watcher, never request remote cancellation.
+            self.work.cancel()
+
+    async def initialize(self):
+        t = self.t
+        op = t["operation"]
+        if t["status"] != "running":
+            return
+        if op and op["status"] in {"running", "tracking_paused"}:
+            if resumable(op):
+                self.work = asyncio.create_task(self.operate(op, recover=True))
+                await self.work
+                self.work = None
+                if t["status"] != "running":
+                    return
+            else:
+                op.update(status="unknown")
+                raise ValueError("上次操作结果未知，请人工核对后继续。不会自动重放。")
+        if (
+            t["phase"] == "validation"
+            and t.get("current")
+            and t["latest"]
+            and all(r["passed"] for r in t["latest"])
+            and op
+            and op.get("result", {}).get("passed")
+        ):
+            self.finish("succeeded")
+            return
+        if t.get("kernel_candidates") == []:
+            t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
+            self.db.save(t)
+            if not t["kernel_candidates"]:
+                raise ValueError("请检查已部署内核的 GRUB 启动项")
+        if t["phase"] != "collection":
+            return
+        if self.spec.initial and not t.get("imported"):
+            t["baseline"] = await asyncio.to_thread(
+                goals.collect, self.actions.config, self.spec.initial, self.spec.conditions
+            )
+            t["imported"] = True
+            self.memory("性能基线", dict(history=self.spec.initial, missing=self.missing()))
+            self.db.save(t)
+        if not self.missing():
+            self.initial_scores()
+            self.db.save(t)
+
+    def initial_scores(self):
+        t = self.t
+        rows = goals.evaluate(self.spec, t["baseline"], t["baseline"][self.spec.target])
+        t.update(phase="analysis", latest=rows)
+        self.memory("性能基线", rows)
+
+    async def run(self):
+        t = self.t
+        failure = ""
+        try:
+            await self.initialize()
+            if t["status"] == "running":
+                async with harness.session(
+                    self.settings,
+                    self.actions.root,
+                    t["id"],
+                    self.dispatch,
+                    t.get("session", False),
+                ) as run:
+                    await self.loop(run)
+        except asyncio.CancelledError:
+            if self.work:
+                self.work.cancel()
+                await asyncio.gather(self.work, return_exceptions=True)
+            failure = "服务已关闭，继续前将核对未完成的操作。"
+        except Exception as exc:
+            failure = self.error(exc)
+            if self.work:
+                await asyncio.gather(self.work, return_exceptions=True)
+        finally:
+            try:
+                if t["status"] in ACTIVE:
+                    state = {"pausing": "paused", "stopping": "stopped"}.get(t["status"], "blocked")
+                    self.finish(state, failure)
+            finally:
+                self.lock.__exit__()
+
+    @staticmethod
+    def error(exc):
+        if isinstance(exc, (AutoBenchError, ValueError, FileNotFoundError)):
+            return str(exc)[:2048]
+        return f"操作失败（{type(exc).__name__}），请检查任务配置及操作记录。"
+
+    async def loop(self, run):
+        t = self.t
+        idle = 0
+        while t["status"] == "running":
+            pending = self.db.records(t["id"], "message", t["handled"], limit=10)
+            prompt = "根据当前状态继续执行。\n" + json.dumps(self.context(), ensure_ascii=False)
+            if pending:
+                prompt += "\n新要求：" + json.dumps(
+                    [r["body"] for r in pending], ensure_ascii=False
+                )
+                self.inbox = pending[-1]["seq"]
+            previous = self.progress_count
+            reply = asyncio.create_task(run(prompt))
+            signal = asyncio.create_task(self.wake.wait())
+            try:
+                await asyncio.wait((reply, signal), return_when=asyncio.FIRST_COMPLETED)
+                if reply.done():
+                    answer = reply.result()
+                    self.received()
+                    t["session"] = True
+                    self.db.save(t, "agent", self.clean(answer))
+                else:
+                    answer = ""
+            finally:
+                signal.cancel()
+                reply.cancel()
+                await asyncio.gather(signal, reply, return_exceptions=True)
+            if self.work:
+                await self.work
+                self.work = None
+            if t["status"] != "running":
+                break
+            if self.db.records(t["id"], "message", t["handled"], 1):
+                continue
+            if answer.strip().startswith("BLOCKED:"):
+                raise ValueError(answer.removeprefix("BLOCKED:").strip() or "等待人工处理")
+            idle = idle + 1 if self.progress_count == previous and not pending else 0
+            if idle >= 3:
+                raise ValueError("连续多次未执行有效操作，请补充信息后继续。")
+
+    def received(self):
+        # A new tool request or a completed turn confirms delivery. A cancelled
+        # or failed model request leaves the same guidance in the durable queue.
+        if self.inbox > self.t["handled"]:
+            self.t["handled"] = self.inbox
+            self.db.save(self.t, "received", self.inbox)
+
+    async def dispatch(self, name, params):
+        async with self.gate:
+            try:
+                return self.clean(await self.tool(name, params))
+            except Exception as exc:
+                message = self.clean(self.error(exc))
+                self.record("rejected", dict(tool=name, error=message))
+                return {"error": message}
+
+    async def tool(self, name, p):
+        t = self.t
+        spec = self.spec
+        op = t["operation"]
+        if t["status"] != "running":
+            raise ValueError("任务已暂停或结束，请结束本轮")
+        self.received()
+        phase = t["phase"]
+        if name not in tool_policy.phase_tools(phase):
+            raise ValueError(f"当前阶段不允许调用 {name}。{tool_policy.phase_guide(phase)}")
+        if name == "get_task_context":
+            return self.context()
+        if name == "get_operation_status":
+            if not op or op["id"] != p["operation_id"]:
+                raise ValueError("未知操作")
+            return op
+        if name == "read_memory":
+            return self.db.records(t["id"], "memory", p["after"], limit=12)
+        if name == "write_memory":
+            self.memory(p["category"], p["text"][:4000])
+            return {"saved": True}
+        if name == "get_performance_data":
+            if p["current"] and p["system"] != spec.target:
+                raise ValueError("仅目标系统有复测数据")
+            data = t.get("current") if p["current"] else t["baseline"].get(p["system"])
+            if not data:
+                raise ValueError("此系统尚无正式数据")
+            start = p["offset"]
+            return dict(run_id=data["run_id"], scores=data["scores"][start : start + 30])
+        if self.work or (op and op["status"] == "running"):
+            raise ValueError("已有操作执行中，请结束本轮，等待操作完成")
+        if self.db.records(t["id"], "message", t["handled"], 1):
+            raise ValueError("有新人工要求，请结束本轮并等待更新")
+        if "system" in p and p["system"] not in spec.systems:
+            raise ValueError("系统未获授权")
+        if "software" in p and p["software"] not in spec.software:
+            raise ValueError("软件未获授权")
+        if name == "inspect_source":
+            tree = await asyncio.to_thread(self.actions.tree, p["software"])
+            return await asyncio.to_thread(
+                workspace.inspect, tree, p["path"], p["offset"], p["query"]
+            )
+        if name == "apply_patch" and self.clean(p["patch"]) != p["patch"]:
+            raise ValueError("补丁含有疑似敏感信息，请移除后重试")
+        if name == "submit_proposal":
+            if not all(v.strip() for v in p.values()):
+                raise ValueError("请完整填写方案")
+            t.update(
+                phase="validation",
+                iteration=t["iteration"] + 1,
+                proposal=self.clean(p),
+                changes=[],
+                deployed=[],
+            )
+            self.db.save(t, "proposal", t["proposal"])
+            self.memory("优化方案", t["proposal"])
+            self.progress_count += 1
+            return dict(iteration=t["iteration"], **tool_policy.phase_context(t["phase"]))
+        if name == "start_benchmark" and t["phase"] == "validation":
+            if "kernel_candidates" in t:
+                raise ValueError("请通过 switch_system 启动并核验本轮部署的内核")
+            if t["pending_builds"] or not t["deployed"]:
+                raise ValueError("请先完成所有变更的构建部署或配置应用")
+        if name == "build_deploy" and p["software"] not in t["pending_builds"]:
+            raise ValueError("没有待构建的候选补丁")
+        if p.get("candidate_grub") and (
+            p["system"] != spec.target
+            or p["candidate_grub"] not in {e["id"] for e in t.get("kernel_candidates", [])}
+        ):
+            raise ValueError("只能核验已部署的目标内核")
+        if any(not v.strip() for k, v in p.items() if k != "candidate_grub" and isinstance(v, str)):
+            raise ValueError("操作内容不能为空")
+        t["operation"] = dict(id=uuid4().hex, tool=name, status="running", params=self.clean(p))
+        self.db.save(t, "tool", t["operation"])
+        self.progress_count += 1
+        self.work = asyncio.create_task(self.operate(t["operation"], params=p))
+        return dict(
+            operation_id=t["operation"]["id"],
+            status="running",
+            instruction="结束本轮，等待操作完成",
+        )
+
+    async def operate(self, op, recover=False, params=None):
+        t = self.t
+        name = op["tool"]
+        p = params or op["params"]
+        self.output.clear()
+        try:
+            if t["status"] != "running":
+                if not recover:
+                    op["status"] = "skipped"
+                return
+            if recover:
+                op["status"] = "running"
+                self.db.save(t)
+            if name == "start_benchmark":
+                result = await self.benchmark(op)
+            elif name == "apply_patch":
+                tree = await asyncio.to_thread(self.actions.tree, p["software"])
+                file = await asyncio.to_thread(
+                    workspace.patch,
+                    tree,
+                    p["patch"],
+                    self.actions.root / "artifacts",
+                    t["iteration"],
+                )
+                if p["software"] not in t["pending_builds"]:
+                    t["pending_builds"].append(p["software"])
+                result = dict(file=file, software=p["software"])
+                self.record("artifact", result)
+                t["changes"].append(result)
+            elif name == "build_deploy":
+                await self.actions.build(p["software"], op, self.progress, recover)
+                t["pending_builds"].remove(p["software"])
+                t["deployed"].append(p["software"])
+                t["fix_attempts"] = 0
+                result = dict(deployed=p["software"])
+                if p["kernel"]:
+                    t["kernel_candidates"] = []
+                    self.db.save(t)
+                    t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
+                    if not t["kernel_candidates"]:
+                        raise ValueError("未发现可核验的候选内核，请检查目标系统的 GRUB 配置")
+                    result["kernel_candidates"] = t["kernel_candidates"]
+            else:
+                system = p.get("system", self.spec.target)
+                result = await self.actions.remote(name, system, p, self.progress)
+                if p.get("save_as") and not result["exit_code"] and not result["truncated"]:
+                    ext = {"text": "txt", "svg": "svg", "folded": "folded"}[p["save_as"]]
+                    file = f"iteration-{t['iteration']}-{uuid4().hex}.{ext}"
+                    dest = private_dir(self.actions.root / "artifacts") / file
+                    sanitized = await asyncio.to_thread(self.clean, result["output"])
+                    await asyncio.to_thread(dest.write_text, sanitized)
+                    self.record("artifact", dict(file=file, system=system))
+                    result.update(file=file, output=sanitized[:4096])
+                elif p.get("save_as"):
+                    result["output"] = result["output"][-8192:]
+                if p.get("candidate_grub"):
+                    t["grub"] = p["candidate_grub"]
+                    del t["kernel_candidates"]
+                if name == "apply_configuration":
+                    t["changes"].append(self.clean(dict(command=p["command"], **result)))
+                    if "after" not in result or result["after"]["exit_code"]:
+                        self.record("configuration", result)
+                        raise ValueError("配置应用或核验失败，请检查实际状态")
+                    t["deployed"].append("configuration")
+                if name == "get_benchmark_method" and not result["exit_code"]:
+                    self.memory("环境事实", dict(system=system, **result))
+            op.update(status="completed", result=self.clean(result))
+        except asyncio.CancelledError:
+            if t["status"] not in {"pausing", "stopping"} or not resumable(op):
+                raise
+            op["status"] = "tracking_paused"
+            return
+        except Exception as exc:
+            if name == "start_benchmark" and op.get("run_id"):
+                with closing(Store(self.db.state)) as store:
+                    if store.run(op["run_id"])["status"] not in {
+                        "failed",
+                        "cancelled",
+                        "succeeded",
+                    }:
+                        op.update(error=self.clean(self.error(exc)))
+                        raise
+            if name == "build_deploy" and op.get("submitted") and op.get("phase") == "reconnecting":
+                op.update(error=self.clean(self.error(exc)))
+                raise
+            op.update(status="failed", error=self.clean(self.error(exc)))
+            self.memory("失败经验", dict(tool=name, reason=op["error"]))
+            # A rejected patch or failed compilation can be corrected by the agent.
+            # Deployment and reboot ambiguity require human reconciliation.
+            if name == "apply_patch" or (
+                name == "build_deploy" and op.get("phase") == "building" and op.get("exit_code")
+            ):
+                t["fix_attempts"] = t.get("fix_attempts", 0) + 1
+                if t["fix_attempts"] < 3:
+                    return
+            raise ValueError(op["error"]) from None
+        finally:
+            if self.output:
+                op["output"] = self.clean(self.output.decode(errors="replace"))
+            self.db.save(t, "result", self.clean(op))
+        if name == "start_benchmark" and result.get("passed") and t["status"] == "running":
+            self.finish("succeeded")
+            self.wake.set()
+
+    async def benchmark(self, op):
+        t = self.t
+        spec = self.spec
+        first = t["phase"] == "collection"
+        systems = self.missing() if first else [spec.target]
+        config = goals.subset(self.actions.config, systems, spec.benchmark)
+        if not op.get("run_id"):
+            config.policy.plan_name = f"性能工程 · {spec.name} · {t['iteration']}"
+            op["run_id"] = services.create_run(config)
+            self.db.save(t, "run", op["run_id"])
+        run_id = op["run_id"]
+        store = Store(self.db.state)
+        try:
+            status = store.run(run_id)["status"]
+        finally:
+            store.close()
+        if status not in {"succeeded", "failed", "cancelled"}:
+            status = await services.execute_run(
+                run_id, self.db.state, report=lambda line: self.record("log", line)
+            )
+        if status != "succeeded":
+            raise ValueError(f"运行 {run_id} 未成功（{status}），请检查运行记录")
+        data = await asyncio.to_thread(goals.collect, config, run_id, spec.conditions)
+        if set(data) != set(systems):
+            raise ValueError("正式样本不完整或指标与测试方法不匹配，请检查运行报告")
+        if first:
+            t["baseline"].update(data)
+            self.initial_scores()
+            return dict(run_id=run_id, baseline=t["latest"])
+        t["current"] = data[spec.target]
+        rows = goals.evaluate(spec, t["baseline"], t["current"])
+        result = dict(run_id=run_id, scores=rows, passed=all(r["passed"] for r in rows))
+        t.update(latest=rows, phase="validation" if result["passed"] else "analysis")
+        self.record("iteration", dict(**result, proposal=t["proposal"], changes=t["changes"]))
+        self.memory("优化历史", result)
+        return result

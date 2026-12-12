@@ -97,6 +97,8 @@
             aria-selected="false"
             tabindex="-1"
           >构建部署</button>
+          <button id="tab-performance" class="page-tab" data-page="performance" role="tab"
+            aria-controls="page-performance" aria-selected="false" tabindex="-1">性能工程</button>
         </nav>
         <div
           id="header-config"
@@ -448,8 +450,45 @@
             </section>
           </div>
         </section>
+        <section id="page-performance" class="page" role="tabpanel"
+          aria-labelledby="tab-performance" tabindex="0" hidden>
+          <div id="performance-content">
+            <header class="section-heading">
+              <h1>性能工程</h1>
+              <div class="actions" id="performance-actions"></div>
+            </header>
+            <p id="performance-status" role="status" class="callout" hidden></p>
+            <div id="performance-view"></div>
+          </div>
+        </section>
       </main>
     </div>
+    <dialog id="model-editor" aria-labelledby="model-title">
+      <form id="model-form">
+        <h2 id="model-title">模型设置</h2>
+        <p class="hint">DeepSeek Harness 使用服务端保存的配置。所有可访问此 Web 服务的用户均可更改设置。</p>
+        <div class="field">
+          <label class="field-label" for="model-base">API Base URL</label>
+          <input id="model-base" type="url" required spellcheck="false" />
+          <p class="hint">使用兼容 Messages API 的地址。更换地址时请重新输入密钥。</p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="model-name">模型名称</label>
+          <input id="model-name" required maxlength="128" spellcheck="false" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="model-key">API Key</label>
+          <input id="model-key" type="password" autocomplete="new-password" />
+          <p id="model-key-hint" class="hint"></p>
+        </div>
+        <p id="model-status" class="callout" role="status" hidden></p>
+        <div class="actions">
+          <button type="button" class="button secondary" id="model-test">测试连接</button>
+          <button type="button" class="button secondary" id="model-cancel">取消</button>
+          <button type="submit" class="button primary" id="model-save">保存设置</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="builder-editor" aria-labelledby="builder-editor-title">
       <form id="builder-form">
         <h2 id="builder-editor-title">添加构建服务器</h2>

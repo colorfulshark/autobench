@@ -1444,11 +1444,37 @@ def worker(manifest_path):
     return 0 if state["status"] == "succeeded" else 1
 
 
+def diagnostic_sample(payload):
+    """Prepare a private UnixBench work tree under the caller's deployment lock."""
+    manifest = payload["manifest"]
+    if manifest["boot_id"] != boot_id():
+        raise RuntimeError("boot changed during diagnostic preparation")
+    directory = Path.cwd()
+    build, source = prepare_build(directory, manifest, {})
+    sample = directory / payload["sample"]
+    sample.mkdir(mode=0o700)
+    cwd, env = prepare_run(source, build, sample, manifest)
+    if not payload["run"]:
+        return 0
+    execution = manifest["execution"]
+    verify_build(build)
+    # Diagnostic runs do not enter the official result/acknowledgement protocol.
+    return subprocess.run(
+        payload["prefix"] + execution["run_argv"],
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        timeout=execution["timeout"],
+    ).returncode
+
+
 def main():
     action = sys.argv[1]
     if action == "deployment-script":
         return deployment_script()
     os.umask(0o077)
+    if action == "diagnostic":
+        return diagnostic_sample(json.load(sys.stdin))
     if action == "worker":
         return worker(sys.argv[2])
     if action == "check-build":
