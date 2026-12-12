@@ -16,7 +16,7 @@ from autobench.errors import AutoBenchError
 from autobench.performance import goals, harness
 from autobench.performance.actions import Actions, method_info
 from autobench.performance.controller import Controller
-from autobench.performance.store import ACTIVE, CLOSED, Journal, Settings, scrub
+from autobench.performance.store import ACTIVE, CLOSED, DELETABLE, Journal, Settings, scrub
 from autobench.storage import FileLock
 from autobench.web.files import ConflictError
 
@@ -33,6 +33,11 @@ class Decision(Model):
 class Project(Model):
     path: str
     revision: str
+
+
+class DeleteTask(Model):
+    path: str
+    updated: float
 
 
 def mount(app, files, default_state, saved, load_software, runs, clean):
@@ -198,6 +203,7 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 )
             }
         )
+        item["can_delete"] = t["status"] in DELETABLE
         if detail:
             op = t["operation"]
             item.update(
@@ -232,6 +238,13 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
     async def detail(key: str, state_dir: str):
         db = journal(state_dir)
         return public(reconcile(db, db.load(key)))
+
+    @router.post("/tasks/{key}/delete")
+    async def delete_task(key: str, state_dir: str, body: DeleteTask):
+        if key in controllers:
+            raise ConflictError("任务仍在执行，请暂停或停止后再删除")
+        db = journal(state_dir)
+        return await asyncio.to_thread(db.delete, key, str(files.path(body.path)), body.updated)
 
     @router.get("/tasks/{key}/{section}")
     def records(
@@ -307,6 +320,8 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         )
         if key in controllers:
             raise ConflictError("任务已启动")
+        if db.load(key)["updated"] != t["updated"]:
+            raise ConflictError("任务已更新，请刷新后重试")
         if db.state != new.state or config.benchmarks[0].source_sha256 != t["digest"]:
             raise ConflictError("任务状态目录或测试源码已变化")
         if body.conditions is not None and body.conditions != spec.conditions:

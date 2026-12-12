@@ -13,7 +13,7 @@ from autobench.build_deploy import Software
 from autobench.performance import goals, harness, tool_policy, workspace
 from autobench.performance.actions import Actions
 from autobench.performance.store import Journal, scrub
-from autobench.storage import Store
+from autobench.storage import FileLock, Store
 from autobench.web import create_app
 
 API = "/api/performance"
@@ -173,6 +173,73 @@ def test_goal_privacy_and_authorization(api, monkeypatch):
     assert client.post(url + "/start", params=q, json={}).status_code == 422
     assert client.post(url + "/stop", params=q, json={}).json()["status"] == "stopped"
     assert client.post(url + "/resume", params=q, json={"authorized": True}).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "status", ["pending", "paused", "blocked", "stopped", "succeeded", "failed"]
+)
+def test_delete_task_only_removes_its_local_data(api, config, status):
+    client, body, q = api
+    journal = Journal(config.policy.state_dir)
+    with closing(Store(config.policy.state_dir)) as store:
+        run = store.create(config)
+        complete(store, run)
+        results = store.result_directory(run)
+    key, other = [
+        client.post(API + "/tasks", json={**body, "initial": run}).json()["id"] for _ in range(2)
+    ]
+    task = journal.load(key)
+    task["status"] = status
+    journal.save(task)
+    root = journal.root / key
+    if status != "pending":
+        (root / "artifacts").mkdir(parents=True)
+        (root / "artifacts/change.patch").write_text("fixture")
+        (root / "source").symlink_to(results, target_is_directory=True)
+    url = API + "/tasks/" + key
+    assert client.get(url, params=q).json()["can_delete"]
+    request = dict(path=body["path"], updated=task["updated"])
+    response = client.post(url + "/delete", params=q, json=request)
+    assert response.json() == {"id": key, "cleanup_pending": False}
+    assert client.get(url, params=q).status_code == 404
+    assert client.post(url + "/delete", params=q, json=request).status_code == 404
+    assert not root.exists() and not journal.records(key)
+    with pytest.raises(FileNotFoundError):
+        journal.record(task, "message", "late message")
+    assert journal.records(other) and journal.load(other)["status"] == "pending"
+    assert journal.settings().api_key == "fixture-model-secret"
+    assert Path(body["path"]).is_file() and results.is_dir()
+    with closing(Store(config.policy.state_dir)) as store:
+        assert store.run(run)["status"] == "succeeded"
+
+
+def test_delete_rejects_busy_stale_foreign_and_unsafe_tasks(api, config, tmp_path):
+    client, body, q = api
+    journal = Journal(config.policy.state_dir)
+    key = client.post(API + "/tasks", json=body).json()["id"]
+    task = journal.load(key)
+    url = API + "/tasks/" + key
+    request = dict(path=body["path"], updated=task["updated"])
+
+    def remove(**changes):
+        return client.post(url + "/delete", params=q, json={**request, **changes}).status_code
+
+    assert remove(path=str(tmp_path / "other.yaml")) == 404
+    root = journal.root / key
+    root.symlink_to(tmp_path, target_is_directory=True)
+    assert remove() == 403
+    root.unlink()
+    with FileLock(root / "controller.lock"):
+        assert remove() == 409
+        for status in ("running", "stopping", "pausing"):
+            task["status"] = status
+            journal.save(task)
+            assert not client.get(url, params=q).json()["can_delete"]
+            assert remove(updated=task["updated"]) == 409
+    task["status"] = "paused"
+    journal.save(task)
+    assert remove() == 409
+    assert root.is_dir() and journal.load(key)["status"] == "paused" and journal.records(key)
 
 
 def test_closed_loop(api, config, monkeypatch):
@@ -395,6 +462,15 @@ def test_pause_guidance_resume_and_stop(api, monkeypatch):
 
     assert control("start").is_success
     assert control("start").status_code == 409
+    assert control("delete").status_code == 422
+    running = client.get(url, params=q).json()
+    assert not running["can_delete"]
+    assert (
+        client.post(
+            url + "/delete", params=q, json=dict(path=body["path"], updated=running["updated"])
+        ).status_code
+        == 409
+    )
     assert control("pause").is_success
     wait(client, url, q, "paused")
     seq = client.post(url + "/messages", params=q, json={"text": "测试补充"}).json()["seq"]

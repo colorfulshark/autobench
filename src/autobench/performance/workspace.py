@@ -78,7 +78,7 @@ def prepare(root: Path, software, protected):
                         build_worker.validate_link(name, value)
                         dest.symlink_to(value)
                     else:
-                        build_worker.read_blob(reader, value, dest)
+                        build_worker.read_blob(reader, value, dest, check_cancel=lambda: None)
                         dest.chmod(mode)
         else:
 

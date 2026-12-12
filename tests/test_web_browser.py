@@ -6030,6 +6030,8 @@ def test_build_deploy_blocks_local_script_on_old_backend(browser_page, ui_server
 def test_performance_engineering(browser_page, ui_server, monkeypatch, width, text_zoom):
     from contextlib import asynccontextmanager
 
+    from playwright.sync_api import expect
+
     from autobench import services
     from autobench.performance import harness
 
@@ -6103,6 +6105,8 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     scope.get_by_label("我已核对").check()
     start.click()
     scope.get_by_role("button", name="暂停").wait_for()
+    remove = scope.get_by_role("button", name="删除优化任务 对比优化")
+    expect(remove).to_have_count(0)
     if width == 1440:
         scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
     scope.get_by_label("向 Agent 补充信息").fill("仅分析调度")
@@ -6125,5 +6129,25 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         )
     scope.get_by_role("button", name="停止").click()
     scope.get_by_text("已停止", exact=True).first.wait_for()
+    confirm = page.get_by_role("dialog", name="删除优化任务")
+    remove.click()
+    expect(confirm.get_by_role("button", name="取消")).to_be_focused()
+    expect(confirm).to_contain_text("对比优化")
+    page.keyboard.press("Escape")
+    expect(remove).to_be_focused()
     scope.get_by_role("button", name="返回任务列表").click()
-    scope.get_by_role("button", name="对比优化").wait_for()
+    scope.get_by_role("button", name="对比优化", exact=True).wait_for()
+    remove.click()
+    expect(confirm).to_contain_text("正式运行记录会保留")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if output:
+        page.screenshot(path=Path(output) / f"delete-{width}.png", animations="disabled")
+    if width == 1440:
+        confirm.get_by_role("button", name="取消").click()
+        scope.get_by_role("button", name="对比优化", exact=True).click()
+        remove.click()
+    confirm.get_by_role("button", name="删除任务").click()
+    scope.get_by_text("暂无优化任务", exact=True).wait_for()
+    expect(scope.get_by_role("button", name="新建优化任务")).to_be_focused()
+    page.reload()
+    page.get_by_text("暂无优化任务", exact=True).wait_for()

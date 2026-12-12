@@ -2,9 +2,10 @@
 
 import json
 import re
+import shutil
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -12,11 +13,13 @@ from uuid import uuid4
 from pydantic import Field, field_validator
 
 from autobench.config import Model
-from autobench.storage import private_dir
+from autobench.errors import AutoBenchError
+from autobench.storage import FileLock, private_dir
 from autobench.web.files import ConflictError
 
 ACTIVE = {"running", "pausing", "stopping"}
 CLOSED = {"succeeded", "stopped", "failed"}
+DELETABLE = CLOSED | {"pending", "paused", "blocked"}
 
 
 class Settings(Model):
@@ -165,6 +168,41 @@ class Journal:
                 )
             ]
 
+    def delete(self, key, project, updated):
+        task = self.load(key)
+        if task["spec"]["path"] != project:
+            raise FileNotFoundError("当前项目中未找到该优化任务")
+        if task["status"] not in DELETABLE:
+            raise ConflictError("任务仍在执行，请暂停或停止后再删除")
+        if task["updated"] != updated:
+            raise ConflictError("任务已更新，请刷新后重新确认删除")
+
+        # Only the validated task ID names a directory. Never follow paths from
+        # the task's project, run references, software or artifact records.
+        root = self.root / key
+        lock = root / "controller.lock"
+        if root.is_symlink() or lock.is_symlink() or (root.exists() and not root.is_dir()):
+            raise PermissionError("任务目录或锁文件异常，已阻止删除")
+        try:
+            with FileLock(lock) if root.exists() else nullcontext():
+                with self.connect() as db:
+                    if not db.execute(
+                        "DELETE FROM tasks WHERE id=? AND project=? AND updated=?",
+                        (key, project, updated),
+                    ).rowcount:
+                        raise ConflictError("任务已更新，请刷新后重新确认删除")
+                    db.execute("DELETE FROM records WHERE task=?", (key,))
+                # Commit before touching files so a failed transaction leaves a
+                # resumable task intact. A source snapshot can be many GiB.
+                if root.exists():
+                    try:
+                        shutil.rmtree(root)
+                    except OSError:
+                        return {"id": key, "cleanup_pending": True}
+        except AutoBenchError as exc:
+            raise ConflictError("任务仍被控制器占用，请稍后刷新重试") from exc
+        return {"id": key, "cleanup_pending": False}
+
     def save(self, t, kind=None, body=None):
         with self.connect() as db:
             old = t.get("updated")
@@ -188,10 +226,14 @@ class Journal:
         if db is None:
             with self.connect() as db:
                 return self.record(t, kind, body, db)
-        return db.execute(
-            "INSERT INTO records(task,at,kind,body,iteration) VALUES(?,?,?,?,?)",
-            (t["id"], time.time(), kind, json.dumps(body, allow_nan=False), t["iteration"]),
-        ).lastrowid
+        cursor = db.execute(
+            "INSERT INTO records(task,at,kind,body,iteration) "
+            "SELECT id,?,?,?,? FROM tasks WHERE id=?",
+            (time.time(), kind, json.dumps(body, allow_nan=False), t["iteration"], t["id"]),
+        )
+        if not cursor.rowcount:
+            raise FileNotFoundError("未找到优化任务")
+        return cursor.lastrowid
 
     def records(self, key, kind=None, after=0, limit=100, latest=False, before=None):
         with self.connect() as db:

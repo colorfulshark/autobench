@@ -466,6 +466,20 @@
         </section>
       </main>
     </div>
+    <dialog id="performance-delete" aria-labelledby="performance-delete-title"
+      aria-describedby="performance-delete-target performance-delete-description">
+      <h2 id="performance-delete-title">删除优化任务</h2>
+      <p id="performance-delete-target"></p>
+      <p id="performance-delete-description">
+        将永久删除该任务及其本地工作记录、Agent 记忆、会话、源码副本、补丁和分析产物。删除后无法恢复或继续优化。
+      </p>
+      <p class="hint">原始源码和正式运行记录会保留。删除不会取消已提交的远端作业，也不会回滚测试机上的修改。</p>
+      <p id="performance-delete-error" class="callout error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" id="performance-delete-cancel" class="button secondary" autofocus>取消</button>
+        <button type="button" id="performance-delete-confirm" class="button danger">删除任务</button>
+      </div>
+    </dialog>
     <dialog id="model-editor" aria-labelledby="model-title">
       <form id="model-form">
         <h2 id="model-title">模型设置</h2>

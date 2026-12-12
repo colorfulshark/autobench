@@ -244,14 +244,64 @@ export async function setPerformanceVisible(value) {
   }
 }
 
-async function list() {
+function deleteButton(task, index = 0) {
+  const remove = button("删除", null, "text-button run-delete", "trash");
+  remove.setAttribute("aria-label", "删除优化任务 " + task.name);
+  remove.setAttribute("aria-haspopup", "dialog");
+  remove.onclick = () => {
+    const dialog = $("performance-delete");
+    const cancel = $("performance-delete-cancel");
+    const submit = $("performance-delete-confirm");
+    const error = $("performance-delete-error");
+    const token = version;
+    const url = base + "/tasks/" + encodeURIComponent(task.id) + "/delete?" + query();
+    const body = { path: reference.path, updated: task.updated };
+    $("performance-delete-target").textContent =
+      "「" + task.name + "」 · " + task.target + " · " + task.benchmark + " · " + when(task.created);
+    error.hidden = true;
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = (event) => {
+      if (cancel.disabled) event.preventDefault();
+    };
+    submit.onclick = () => perform(submit, async () => {
+      cancel.disabled = true;
+      submit.textContent = "正在删除…";
+      error.hidden = true;
+      let result;
+      try {
+        result = await api(url, body);
+      } catch (e) {
+        error.textContent = e.status ? e.message : "无法确认删除结果，请关闭弹窗并刷新任务列表核对。";
+        error.hidden = false;
+        return;
+      } finally {
+        cancel.disabled = false;
+        submit.textContent = "删除任务";
+      }
+      drafts.delete(task.id);
+      dialog.close();
+      if (token !== version) return;
+      if (result.cleanup_pending)
+        show("任务记录已删除，部分本地文件未能清理，请检查任务目录权限。", "warning");
+      else show("已删除优化任务「" + task.name + "」。");
+      view().replaceChildren();
+      await list(index);
+    });
+    dialog.showModal();
+    cancel.focus();
+  };
+  return remove;
+}
+
+async function list(focusIndex) {
   clearTimeout(timer);
   selected = null;
   const token = ++version;
+  const create = primary("新建优化任务", createForm, "plus");
   toolbar().replaceChildren(
     modelButton(),
     secondary("刷新", () => setPerformanceVisible(true), "refresh"),
-    primary("新建优化任务", createForm, "plus"),
+    create,
   );
   const tasks = await api(
     base + "/tasks?" + query() + "&path=" + encodeURIComponent(reference.path),
@@ -268,8 +318,8 @@ async function list() {
   const summary = heading("优化任务", reference.path, pill(settings.model, "info"), "layers");
   const content = tasks.length
     ? table(
-        ["任务名称与目标", "目标系统", "测试方法", "阶段", "迭代", "变化率", "状态", "更新时间"],
-        tasks.map((t) => [
+        ["任务名称与目标", "目标系统", "测试方法", "阶段", "迭代", "变化率", "状态", "更新时间", "操作"],
+        tasks.map((t, index) => [
           group(
             "perf-name",
             button(t.name, () => detail(t.id), "perf-link"),
@@ -282,6 +332,7 @@ async function list() {
           percent(t.latest[0]?.change),
           badge(t.status),
           when(t.updated),
+          t.can_delete ? deleteButton(t, index) : "—",
         ]),
       )
     : group(
@@ -291,9 +342,13 @@ async function list() {
         hint("新建任务后，Agent 将采集性能数据、分析瓶颈并验证优化方案。"),
       );
   view().replaceChildren(panel(summary, content));
+  if (focusIndex !== undefined) {
+    const links = content.querySelectorAll(".perf-link");
+    (links[focusIndex] || links[focusIndex - 1] || create).focus();
+  }
   function refreshList() {
     if (token !== version) return;
-    if (!view().contains(document.activeElement) && !document.hidden)
+    if (!$("performance-delete").open && !view().contains(document.activeElement) && !document.hidden)
       list().catch((e) => notice(e.message, true));
     else timer = setTimeout(refreshList, 5000);
   }
@@ -791,6 +846,7 @@ async function detail(id) {
             return command("stop");
         }),
       );
+    if (t.can_delete) controls.append(deleteButton(t));
   }
   async function refresh() {
     if (token !== version) return;

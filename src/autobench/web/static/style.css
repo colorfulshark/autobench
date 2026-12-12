@@ -3039,10 +3039,10 @@ main {
 .run-row-actions {
   justify-content: flex-end;
 }
-#runs-list .run-delete {
+:is(#runs-list, #performance-content) .run-delete {
   color: var(--text-secondary);
 }
-#runs-list .run-delete:is(:hover, :focus-visible) {
+:is(#runs-list, #performance-content) .run-delete:is(:hover, :focus-visible) {
   color: var(--ui-error);
 }
 .run-history-targets,
@@ -4981,6 +4981,17 @@ main {
 }
 
 /* Performance engineering */
+#performance-delete {
+  overflow-wrap: anywhere;
+}
+#performance-delete-target {
+  font-weight: var(--weight-semibold);
+}
+#performance-content .run-delete {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+}
 #performance-content {
   max-inline-size: 84rem;
   margin-inline: auto;
