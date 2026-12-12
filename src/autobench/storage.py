@@ -54,6 +54,11 @@ class FileLock:
         self.stream.close()
 
 
+def machine_lock(directory: Path, machine_name: str) -> FileLock:
+    key = hashlib.sha256(machine_name.encode()).hexdigest()
+    return FileLock(directory / "locks" / f"machine-{key}.lock")
+
+
 class Store:
     def __init__(self, state_dir: Path):
         self.directory = private_dir(state_dir.expanduser().resolve())
@@ -312,8 +317,7 @@ class Store:
         return status
 
     def machine_lock(self, machine_name: str) -> FileLock:
-        key = hashlib.sha256(machine_name.encode()).hexdigest()
-        return FileLock(self.directory / "locks" / f"machine-{key}.lock")
+        return machine_lock(self.directory, machine_name)
 
     def run_lock(self, run_id: str) -> FileLock:
         return FileLock(self.directory / "locks" / f"run-{run_id}.lock")

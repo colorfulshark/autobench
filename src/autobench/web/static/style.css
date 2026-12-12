@@ -4244,6 +4244,170 @@ main {
 #page-runs:has(#run-selection:not([hidden])) {
   --run-gutter: var(--ui-page-padding);
 }
+#build-deploy-content {
+  display: grid;
+  gap: var(--ui-space-6);
+  max-inline-size: 64rem;
+  margin-inline: auto;
+}
+#build-deploy-content > .panel {
+  margin-block-end: 0;
+}
+#build-deploy-content .section-heading {
+  flex-wrap: wrap;
+  margin-block-end: 0;
+}
+#build-deploy-content h1 {
+  margin: 0;
+  font-size: var(--text-xl);
+  line-height: var(--leading-xl);
+  font-weight: var(--weight-semibold);
+}
+#build-deploy-content h2 {
+  font-size: var(--text-md);
+  line-height: var(--leading-md);
+}
+#build-settings .section-heading {
+  align-items: center;
+  margin-block-end: var(--ui-space-4);
+}
+#build-deploy-content :is(.hint, dd, [role="status"], [role="alert"]),
+#build-confirm-description {
+  overflow-wrap: anywhere;
+}
+#build-confirm-form {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(85dvh - var(--ui-card-padding) * 2 - 2px);
+}
+#build-confirm-description {
+  white-space: pre-line;
+  overflow-y: auto;
+}
+.build-software-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--ui-space-3);
+}
+.build-software-picker .field {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  max-inline-size: 24rem;
+  margin: 0;
+}
+.build-summary,
+.build-editor-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--ui-space-4);
+}
+.build-summary {
+  margin-block: var(--ui-space-5);
+}
+.build-summary dd {
+  margin-inline-start: 0;
+}
+.build-wide {
+  grid-column: 1 / -1;
+}
+#builders {
+  margin-block-start: var(--ui-space-5);
+  padding-block-start: var(--ui-space-5);
+  border-block-start: 1px solid var(--ui-border-subtle);
+}
+.build-editor-fields h3 {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: var(--leading-base);
+  font-weight: var(--weight-semibold);
+}
+.build-editor-fields h3:not(:first-child) {
+  padding-block-start: var(--ui-space-4);
+  border-block-start: 1px solid var(--ui-border-subtle);
+}
+#build-editor :is(#build-work-dir, #build-sync-help) {
+  margin-block-end: var(--ui-space-3);
+}
+.deploy-files .section-heading {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ui-space-2);
+  margin-block-end: var(--ui-space-2);
+}
+.deploy-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--ui-space-3);
+  margin-block-start: var(--ui-space-3);
+  padding-block-start: var(--ui-space-3);
+  border-block-start: 1px solid var(--ui-border-subtle);
+}
+.deploy-file .field {
+  flex: 1 1 11rem;
+}
+.deploy-file button {
+  margin-inline-start: auto;
+}
+#build-operation-info {
+  white-space: pre-line;
+}
+:is(#builder-editor, #build-editor) .callout {
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  max-block-size: 20dvh;
+}
+#builder-editor {
+  width: min(40rem, calc(100% - 2rem));
+}
+:is(#build-editor, #builder-editor) {
+  overflow: auto;
+}
+:is(#build-editor-form, #builder-form) {
+  display: flex;
+  flex-direction: column;
+  max-block-size: calc(85dvh - var(--ui-card-padding) * 2 - 2px);
+}
+.build-editor-fields {
+  overflow-y: auto;
+  margin-inline: calc(-1 * var(--ui-space-1));
+  padding: var(--ui-space-1);
+}
+:is(#build-editor, #builder-editor) .field,
+:is(#build-editor, #builder-editor) .toggle {
+  margin: 0;
+}
+:is(#build-editor, #builder-editor) .hint {
+  margin-block: var(--ui-space-1) 0;
+  overflow-wrap: anywhere;
+}
+:is(#build-editor, #builder-editor) :is(h2, .dialog-actions) {
+  flex-shrink: 0;
+}
+:is(#build-editor, #builder-editor) textarea {
+  inline-size: 100%;
+  resize: vertical;
+}
+:is(#build-remove, #builder-remove):not([hidden]) {
+  margin-inline-end: auto;
+}
+.build-log {
+  margin-block-start: var(--ui-space-3);
+}
+.build-log summary {
+  padding-block: var(--ui-space-2);
+  cursor: pointer;
+}
+.build-log pre {
+  max-block-size: 18rem;
+  overflow: auto;
+}
+@media (max-width: 600px) {
+  .page-tabs {
+    flex-wrap: wrap;
+  }
+}
 .history-path > .icon {
   width: 22px;
   height: 22px;

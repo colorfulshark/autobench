@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import uuid
 from pathlib import Path, PurePosixPath
@@ -703,6 +704,49 @@ def lock(path, nonblocking=True):
         os.close(fd)
         raise
     return os.fdopen(fd, "a+")
+
+
+def hold_deployment_lock(payload):
+    root = Path(payload["root"])
+    with lock(root / "reservation.lock"):
+        if read_json(root / "reservation.json"):
+            raise RuntimeError("目标系统有尚未归档的测试任务")
+        if boot_id() != payload["boot_id"]:
+            raise RuntimeError("目标系统的启动 ID 已改变")
+        print(json.dumps({"ok": True}), flush=True)
+        # The controller keeps this channel open through all transfers and the optional deploy script.
+        sys.stdin.buffer.read(1)
+
+
+def deployment_script():
+    # Read the complete payload before executing anything. Commands which read
+    # stdin must not consume the remainder of the script.
+    payload = json.load(sys.stdin.buffer)
+    with tempfile.TemporaryFile() as script:
+        script.write(payload["script"].encode())
+        script.seek(0)
+        fd = script.fileno()
+        process = subprocess.Popen(
+            ["bash", "-e", "-o", "pipefail", "/dev/fd/%d" % fd],
+            pass_fds=(fd,),
+            cwd=Path.home(),
+            env={**os.environ, **payload["env"]},
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            status = process.wait(timeout=payload["timeout"])
+            return status if status >= 0 else 128 - status
+        except subprocess.TimeoutExpired:
+            print("测试系统上的部署命令运行超时，已终止", file=sys.stderr)
+            return 124
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
 
 
 def stage(payload):
@@ -1401,8 +1445,10 @@ def worker(manifest_path):
 
 
 def main():
-    os.umask(0o077)
     action = sys.argv[1]
+    if action == "deployment-script":
+        return deployment_script()
+    os.umask(0o077)
     if action == "worker":
         return worker(sys.argv[2])
     if action == "check-build":
@@ -1411,6 +1457,13 @@ def main():
         verify_build(Path(sys.argv[2]))
         return 0
     payload = json.loads(sys.argv[2])
+    if action == "deployment-lock":
+        try:
+            hold_deployment_lock(payload)
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}), flush=True)
+            return 1
     actions = {
         "probe": probe,
         "stage": stage,

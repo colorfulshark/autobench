@@ -126,6 +126,144 @@ def ready(page, server, startup_path=None):
     complete_startup(page, startup_path)
 
 
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_build_deploy_editor_and_reload(
+    browser_page, ui_server, monkeypatch, width, text_size, target_home
+):
+    page, server = browser_page, ui_server
+    source = server.root / "source with spaces"
+    source.mkdir()
+
+    async def deploy_with_lock(self, root, boot_id, deploy):
+        assert self.system.id == "os2"
+        assert server.world.current[self.machine.id].id == "os2"
+        assert (source / "artifact").is_file()
+        await deploy(self)
+
+    monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+    history_tab = page.get_by_role("tab", name="运行记录")
+    history_tab.click()
+    history_tab.press("ArrowRight")
+    build_tab = page.get_by_role("tab", name="构建部署")
+    assert build_tab.get_attribute("aria-selected") == "true"
+    assert build_tab.evaluate("el => document.activeElement === el")
+
+    page.get_by_role("button", name="添加软件").click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    assert not editor.get_by_label("配置模板").is_visible()
+    editor.get_by_label("软件名称").fill("glibc")
+    editor.get_by_label("目标机器和系统").select_option(label="server01 / os2")
+    editor.get_by_label("源码目录").fill(str(source))
+    build = "printf 'fixture command output\\n' > artifact\ncat artifact"
+    deploy = (
+        'echo "deployed on $AUTOBENCH_TARGET_MACHINE"\necho "$AUTOBENCH_TARGET_SYSTEM" > deployed'
+    )
+    assert "在目标测试系统" in editor.locator("#deploy-script-help").inner_text()
+    editor.get_by_label("构建命令", exact=True).fill(build)
+    editor.get_by_label("部署命令", exact=True).fill(deploy)
+    editor.get_by_role("checkbox", name="系统不匹配时自动重启并切换至目标系统").check()
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.screenshot(
+            path=Path(output) / f"build-editor-{width}-{text_size}.png", animations="disabled"
+        )
+    editor.get_by_role("button", name="保存软件").click()
+    if width == 1440:
+        picker = page.get_by_role("combobox", name="软件", exact=True).bounding_box()
+        edit = page.get_by_role("button", name="编辑软件").bounding_box()
+        assert abs(picker["y"] + picker["height"] - edit["y"] - edit["height"]) <= 1
+    page.get_by_role("button", name="仅构建").click()
+    build_only = page.get_by_role("dialog", name="仅构建")
+    assert build_only.locator("#build-confirm-description").inner_text() == (
+        f"glibc 的构建命令将在 AutoBench 主机的源码目录 {source} 执行。"
+    )
+    build_only.get_by_role("button", name="取消").click()
+    page.get_by_role("button", name="仅部署").click()
+    deploy_only = page.get_by_role("dialog", name="仅部署")
+    assert "部署命令将在目标测试系统" in deploy_only.inner_text()
+    assert "AutoBench 主机" not in deploy_only.inner_text()
+    deploy_only.get_by_role("button", name="取消").click()
+    page.get_by_role("button", name="构建并部署").click()
+    confirmation = page.get_by_role("dialog", name="构建并部署")
+    description = confirmation.locator("#build-confirm-description")
+    assert f"在 AutoBench 主机的源码目录 {source} 执行" in description.inner_text()
+    assert "部署目标为 server01 / os2" in description.inner_text()
+    assert "部署命令将在目标测试系统" in description.inner_text()
+    assert "部署前，系统不匹配时将重启目标机器" in description.inner_text()
+    if width == 1440 and (output := os.getenv("AUTOBENCH_UI_SCREENSHOTS")):
+        page.screenshot(path=Path(output) / "build-confirm-local.png", animations="disabled")
+    confirmation.get_by_role("button", name="开始执行").click()
+    page.locator("#build-operation-status").get_by_text("已完成", exact=False).wait_for()
+    assert (target_home / "deployed").read_text() == "os2\n"
+    assert not (source / "deployed").exists()
+    assert server.world.events == [("server01", "switch")]
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    page.reload()
+    page.get_by_role("button", name="编辑软件").click()
+    editor = page.get_by_role("dialog", name="编辑软件")
+    assert editor.get_by_label("构建命令", exact=True).input_value() == build
+    assert editor.get_by_label("部署命令", exact=True).input_value() == deploy
+    editor.get_by_role("button", name="取消").click()
+    page.get_by_text("部署输出", exact=True).click()
+    page.get_by_label("部署输出", exact=True).get_by_text("deployed on server01").wait_for()
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(
+            path=Path(output) / f"build-deploy-{width}.png", animations="disabled", full_page=True
+        )
+
+
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_build_source_directory_picker_browses_autobench_host(
+    browser_page, ui_server, monkeypatch, width, text_size
+):
+    page, server = browser_page, ui_server
+    directory = server.root / "Linux sources"
+    directory.mkdir()
+
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+
+    def unexpected_ssh(*args):
+        pytest.fail("Opening the local source picker must not connect to a test machine")
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", unexpected_ssh)
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("button", name="添加软件").click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    browse = editor.get_by_role("button", name="选择目录…", exact=True)
+    editor.get_by_label("软件名称").fill("Linux")
+    target = editor.get_by_label("目标机器和系统")
+    assert target.input_value() == ""
+    with page.expect_request("**/api/files?*"):
+        browse.click()
+    picker = page.get_by_role("dialog", name="选择源码目录", exact=True)
+    picker.get_by_text("这里浏览的是运行 AutoBench Web 的服务器文件。", exact=True).wait_for()
+    source = picker.get_by_role("button", name="Linux sources 目录")
+    source.wait_for()
+    if width == 1440 and (output := os.getenv("AUTOBENCH_UI_SCREENSHOTS")):
+        page.screenshot(path=Path(output) / "build-source-picker-local.png", animations="disabled")
+    source.click()
+    picker.get_by_role("button", name="选择目录", exact=True).click()
+    assert editor.get_by_label("源码目录", exact=True).input_value() == str(directory)
+    assert browse.evaluate("element => document.activeElement === element")
+
+    target.select_option(label="server01 / os2")
+    browse.click()
+    picker.get_by_role("button", name="取消", exact=True).click()
+    assert editor.get_by_label("源码目录", exact=True).input_value() == str(directory)
+    editor.get_by_label("构建命令", exact=True).fill("make")
+    editor.get_by_role("button", name="保存软件").click()
+    page.get_by_role("tabpanel", name="构建部署").get_by_text(str(directory), exact=True).wait_for()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    assert not server.world.events
+
+
 def history_row(page, run_id):
     action = page.locator(f'[data-history-control="open"][data-run="{run_id}"]')
     return page.get_by_role("row").filter(has=action)
@@ -738,7 +876,7 @@ def assert_current_page(page, key):
         "key => sessionStorage.getItem('autobench-page') === key",
         arg=key,
     )
-    titles = {"config": "测试配置", "runs": "运行记录"}
+    titles = {"config": "测试配置", "runs": "运行记录", "build-deploy": "构建部署"}
     page.locator(f"#page-{key}").wait_for()
     assert page.locator("[data-page].active").count() == 1
     assert page.locator("[data-page].active").get_attribute("data-page") == key
@@ -755,10 +893,13 @@ def assert_current_page(page, key):
         page.get_by_role("tabpanel").get_by_role("heading", name=titles[key], level=1, exact=True).count()
         == 1
     )
-    assert page.get_by_role("tab", selected=False).get_attribute("tabindex") == "-1"
+    assert page.get_by_role("tab", selected=False).evaluate_all(
+        "tabs => tabs.every(tab => tab.tabIndex === -1)"
+    )
     for other in titles.keys() - {key}:
         assert page.locator(f"#page-{other}").is_hidden()
-        assert page.locator(f"#header-{other}").is_hidden()
+        if other != "build-deploy":
+            assert page.locator(f"#header-{other}").is_hidden()
 
 
 @pytest.mark.parametrize("key", ["config", "runs"])
@@ -1290,7 +1431,7 @@ def test_removed_or_unknown_page_returns_to_config(browser_page, ui_server, reme
     page.reload()
     assert_current_page(page, "config")
     assert page.locator("#page-inspect, [data-page=inspect], .sidebar, #breadcrumb").count() == 0
-    assert page.get_by_role("tab").count() == 2
+    assert page.get_by_role("tab").count() == 3
 
 
 def test_tabs_support_keyboard_navigation(browser_page, ui_server):
@@ -1298,17 +1439,24 @@ def test_tabs_support_keyboard_navigation(browser_page, ui_server):
     ready(page, ui_server)
     config = page.get_by_role("tab", name="测试配置", exact=True)
     runs = page.get_by_role("tab", name="运行记录", exact=True)
+    build = page.get_by_role("tab", name="构建部署", exact=True)
     config.focus()
     for key, selected, target in [
         ("ArrowRight", "runs", runs),
+        ("ArrowRight", "build-deploy", build),
         ("ArrowRight", "config", config),
-        ("ArrowLeft", "runs", runs),
+        ("ArrowLeft", "build-deploy", build),
         ("Home", "config", config),
-        ("End", "runs", runs),
+        ("End", "build-deploy", build),
+        ("ArrowLeft", "runs", runs),
     ]:
         page.keyboard.press(key)
         assert_current_page(page, selected)
         assert target.evaluate("element => element === document.activeElement")
+    page.keyboard.press("Tab")
+    assert page.get_by_role("switch", name="深色模式").evaluate(
+        "element => element === document.activeElement"
+    )
     page.keyboard.press("Tab")
     assert page.locator("#page-runs").evaluate("element => element === document.activeElement")
     page.keyboard.press("Tab")
@@ -5520,3 +5668,259 @@ def test_run_events_keep_focused_log_and_scroll_position(browser_page, ui_server
     assert page.locator("#run-detail").get_attribute("data-progress-transitions") == "1"
     expect(tasks).to_be_visible()
     expect(log).to_be_visible()
+
+
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_remote_build_editor_and_failure(browser_page, ui_server, width, text_size):
+    from autobench import remote_build
+
+    page, server = browser_page, ui_server
+    # Model the Web Crypto restrictions of a LAN HTTP origin.
+    page.add_init_script("Object.defineProperty(window.crypto, 'subtle', {value: undefined})")
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("button", name="添加构建服务器").click()
+    editor = page.get_by_role("dialog", name="添加构建服务器")
+    editor.get_by_label("服务器名称").fill("builder")
+    editor.get_by_label("SSH 地址").fill("builder.example")
+    editor.get_by_label("SSH 用户名").fill("build")
+    editor.get_by_label("认证方式").select_option("key")
+    editor.get_by_label("私钥路径").fill("example-key")
+    editor.get_by_label("使用 SOCKS5 代理").check()
+    editor.get_by_label("代理地址").fill("proxy.example")
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.screenshot(path=Path(output) / f"builder-{width}.png", animations="disabled")
+    page.route(
+        "**/api/build-deploy/probe",
+        lambda route: route.fulfill(
+            json={
+                "python": "3.11",
+                "bash": "/bin/bash",
+                "root": "/remote/work",
+                "free": 2**30,
+            }
+        ),
+    )
+    editor.get_by_role("button", name="测试连接").click()
+    editor.get_by_text("SSH 和 SFTP 正常", exact=False).wait_for()
+    editor.get_by_role("button", name="保存服务器").click()
+    page.get_by_role("button", name="添加软件").click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    editor.get_by_label("软件名称").fill("kernel")
+    editor.get_by_label("源码目录").fill(str(server.root))
+    method = editor.get_by_label("源码同步方式")
+    assert not method.is_visible()
+    editor.get_by_label("构建位置").select_option("builder")
+    workspace = f"/{remote_build.key(server.existing)}/{remote_build.key('kernel')}/src"
+    editor.get_by_text(workspace, exact=False).wait_for()
+    assert method.input_value() == "rsync"
+    method.select_option("scp")
+    assert "包括 .config" in page.locator("#build-sync-help").inner_text()
+    method.select_option("git")
+    assert "HEAD" in page.locator("#build-sync-help").inner_text()
+    editor.get_by_label("额外排除规则").fill("*.o\ntmp")
+    editor.get_by_label("构建命令", exact=True).fill("make\nmake modules")
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.screenshot(path=Path(output) / f"remote-build-{width}.png", animations="disabled")
+    editor.get_by_role("button", name="保存软件").click()
+    page.get_by_role("button", name="仅构建").click()
+    assert "builder.example" in page.locator("#build-confirm-description").inner_text()
+    assert workspace in page.locator("#build-confirm-description").inner_text()
+    assert "使用 Git" in page.locator("#build-confirm-description").inner_text()
+    assert "HEAD" in page.locator("#build-confirm-description").inner_text()
+    assert "重启" not in page.locator("#build-confirm-description").inner_text()
+    # No real SSH or compiler commands in browser tests.
+    page.route(
+        "**/api/build-deploy/run",
+        lambda route: route.fulfill(
+            json={
+                "id": "test",
+                "status": "failed",
+                "created": time.time(),
+                "error": "构建命令失败，退出码 2",
+                "details": {
+                    "name": "kernel",
+                    "phase": "building",
+                    "action": "build",
+                    "builder": "builder",
+                    "host": "builder.example",
+                    "outputs": {"building": "compile failed"},
+                    "exit_codes": {"building": 2},
+                    "log_sizes": {"building": 14},
+                },
+            }
+        ),
+    )
+    page.get_by_role("button", name="开始执行").click()
+    page.get_by_text("compile failed").wait_for()
+    assert page.get_by_role("button", name="构建并部署").is_disabled()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.reload()
+    page.get_by_role("button", name="编辑软件").click()
+    assert page.locator("#build-location").input_value() == "builder"
+    assert page.locator("#build-sync-method").input_value() == "git"
+    assert page.locator("#build-excludes").input_value() == "*.o\ntmp"
+    page.get_by_role("button", name="取消").click()
+    page.get_by_role("button", name="编辑服务器").click()
+    page.get_by_role("button", name="删除服务器").click()
+    page.get_by_text("请先修改引用此服务器的软件", exact=False).wait_for()
+
+
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_deploy_file_mappings(browser_page, ui_server, width, text_size):
+    page, server = browser_page, ui_server
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("button", name="添加软件").click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    editor.get_by_label("软件名称").fill("kernel")
+    editor.get_by_label("源码目录").fill("/src/kernel")
+    editor.get_by_label("目标机器和系统").select_option(label="server01 / os2")
+    add = editor.get_by_role("button", name="添加传输项")
+    sources = editor.get_by_label("构建端文件或目录")
+    targets = editor.get_by_label("测试系统目标目录")
+    for source, target in [("modules/lib/modules", "/lib"), ("arch/x86/boot/bzImage", "/boot")]:
+        add.click()
+        assert sources.last.evaluate("el => el === document.activeElement")
+        sources.last.fill(source)
+        targets.last.fill(target)
+    add.click()
+    editor.get_by_role("button", name="移除此传输项").last.click()
+    assert sources.count() == 2
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        sources.first.focus()
+        page.locator(".deploy-files").evaluate("el => el.scrollIntoView({block: 'start'})")
+        page.screenshot(path=Path(output) / f"deploy-files-{width}.png", animations="disabled")
+    editor.get_by_role("button", name="保存软件").click()
+    page.get_by_role("button", name="仅部署").click()
+    confirmation = page.locator("#build-confirm-description")
+    assert "modules/lib/modules → /lib" in confirmation.inner_text()
+    assert "部署命令" not in confirmation.inner_text()
+    page.get_by_role("dialog", name="仅部署").get_by_role("button", name="取消").click()
+    page.reload()
+    page.get_by_role("button", name="编辑软件").click()
+    assert page.get_by_label("测试系统目标目录").last.input_value() == "/boot"
+    page.get_by_label("部署命令", exact=True).fill("echo after")
+    page.get_by_role("button", name="保存软件").click()
+    page.get_by_role("button", name="仅部署").click()
+    assert "全部传输成功后，部署命令将在目标测试系统" in confirmation.inner_text()
+    assert page.locator("#build-confirm").evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.get_by_role("dialog", name="仅部署").get_by_role("button", name="取消").click()
+    assert not server.world.events
+
+
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_build_deploy_template(browser_page, ui_server, width, text_size):
+    from autobench import remote_build
+
+    page, server = browser_page, ui_server
+    builder = {"name": "remote", "ssh": {"host": "builder.example", "username": "build"}}
+    kernel = {
+        "name": "kernel",
+        "source_dir": "/src/kernel",
+        "builder": "remote",
+        "sync_method": "git",
+        "excludes": ["*.o", "tmp"],
+        "build_command": "make\nmake modules",
+        "machine": "server01",
+        "system": "os2",
+        "deploy_files": [
+            {"source": "modules/lib/modules", "target_dir": "/lib"},
+            {"source": "arch/x86/boot/bzImage", "target_dir": "/boot"},
+        ],
+        "deploy_command": "echo installed\necho done",
+        "auto_switch": True,
+    }
+    local = {"name": "glibc", "source_dir": "/src/glibc", "build_command": "make all"}
+    path = Path(f"{server.existing}.build-deploy.yaml")
+    path.write_text(yaml.safe_dump({"builders": [builder], "software": [kernel, local]}))
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+    page.get_by_role("tab", name="构建部署").click()
+    add = page.get_by_role("button", name="添加软件")
+    add.click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    template = editor.get_by_label("配置模板")
+    name = editor.get_by_label("软件名称")
+    targets = editor.get_by_label("测试系统目标目录")
+    assert template.input_value() == ""
+    template.select_option("kernel")
+    assert name.input_value() == ""
+    assert targets.count() == 2
+    template.select_option("glibc")
+    assert editor.get_by_label("源码目录").input_value() == "/src/glibc"
+    assert editor.get_by_label("构建位置").input_value() == ""
+    assert editor.get_by_label("目标机器和系统").input_value() == ""
+    assert editor.get_by_label("部署命令", exact=True).input_value() == ""
+    assert not editor.get_by_role("checkbox").is_checked()
+    assert targets.count() == 0
+    name.fill("kernel-debug")
+    template.select_option("")
+    assert editor.get_by_label("源码目录").input_value() == ""
+    assert editor.get_by_label("构建命令", exact=True).input_value() == ""
+    assert editor.get_by_label("源码同步方式").input_value() == "rsync"
+    template.select_option("kernel")
+    assert name.input_value() == "kernel-debug"
+    assert not editor.get_by_role("button", name="删除软件").is_visible()
+    editor.get_by_text(f"/{remote_build.key('kernel-debug')}/src", exact=False).wait_for()
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.screenshot(path=Path(output) / f"build-template-{width}.png", animations="disabled")
+    targets.first.fill("/debug/lib")
+    editor.get_by_role("button", name="保存软件").click()
+    editor.wait_for(state="hidden")
+    original, _, copy = yaml.safe_load(path.read_text())["software"]
+    assert original == kernel
+    assert copy == dict(
+        kernel,
+        name="kernel-debug",
+        deploy_files=[
+            dict(kernel["deploy_files"][0], target_dir="/debug/lib"),
+            kernel["deploy_files"][1],
+        ],
+    )
+    page.get_by_role("button", name="编辑软件").click()
+    assert page.get_by_label("软件名称").input_value() == "kernel-debug"
+    assert not page.get_by_label("配置模板").is_visible()
+    page.get_by_role("dialog", name="编辑软件").get_by_role("button", name="取消").click()
+    add.click()
+    assert template.input_value() == name.input_value() == ""
+    assert targets.count() == 0
+    assert not server.world.events
+
+
+def test_build_deploy_blocks_local_script_on_old_backend(browser_page, ui_server):
+    page, server = browser_page, ui_server
+    item = {
+        "name": "kernel",
+        "source_dir": "/src/kernel",
+        "build_command": "make",
+        "machine": "server01",
+        "system": "os2",
+        "deploy_command": "echo deploy",
+    }
+    Path(f"{server.existing}.build-deploy.yaml").write_text(yaml.safe_dump({"software": [item]}))
+
+    def old_backend(route):
+        response = route.fetch()
+        data = response.json()
+        del data["deploy_command_host"]
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/build-deploy/load", old_backend)
+    ready(page, server, server.existing)
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("button", name="仅部署").click()
+    page.get_by_text("当前 Web 服务仍在本机执行部署命令", exact=False).wait_for()
+    assert not page.locator("#build-confirm").is_visible()
+    page.get_by_role("button", name="仅构建").click()
+    page.get_by_role("dialog", name="仅构建").wait_for()
+    assert not server.world.events

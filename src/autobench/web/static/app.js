@@ -41,11 +41,12 @@ import {
   startRun,
 } from "./runs.js";
 import { renderPlan } from "./config-plan.js";
+import { initBuildDeploy, setBuildDeployVisible } from "./build-deploy.js";
 import { clearNavigationMotion, playNavigationMotion } from "./navigation-motion.js";
 let ready = false,
   pathAction = "save",
   configView;
-const titles = { config: "测试配置", runs: "运行记录" };
+const titles = { config: "测试配置", runs: "运行记录", "build-deploy": "构建部署" };
 function configNavigationContent() {
   return $(state.mode === "yaml" ? "yaml-panel" : "config-step-content");
 }
@@ -94,8 +95,15 @@ function setPage(page, { initial = false } = {}) {
     renderRuns();
     refreshRuns().catch((error) => show(error.message, "error"));
   }
-  if (changed && !initial)
-    playNavigationMotion(page === "runs" ? runNavigationContent() : configNavigationContent());
+  if (changed || initial) setBuildDeployVisible(page === "build-deploy");
+  if (changed && !initial) {
+    const content = {
+      config: configNavigationContent,
+      runs: runNavigationContent,
+      "build-deploy": () => $("build-deploy-content"),
+    };
+    playNavigationMotion(content[page]());
+  }
 }
 function chrome() {
   const saved = isSaved();
@@ -564,6 +572,7 @@ async function boot() {
     );
   }
   initWorkspace();
+  initBuildDeploy();
   await initRuns();
   subscribe(render);
   ready = true;

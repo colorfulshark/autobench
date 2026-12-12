@@ -11,8 +11,8 @@ import zipfile
 from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager, contextmanager
 from ipaddress import ip_address
-from pathlib import Path
-from typing import Annotated, Any, Literal
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Any, Literal, get_args
 from urllib.parse import urlsplit
 
 import yaml
@@ -23,10 +23,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.background import BackgroundTask
 
-from autobench import __version__, history, services
+from autobench import __version__, build_deploy, history, remote_build, services
 from autobench.artifacts import UnsafeArtifactPath, result_path
 from autobench.config import (
+    Benchmark,
     Config,
+    Machine,
     PlanName,
     PositiveSeconds,
     SSHConfig,
@@ -36,11 +38,14 @@ from autobench.config import (
 )
 from autobench.errors import AutoBenchError, ConfigurationFieldError
 from autobench.reports import ReportMetric, ScoreAggregation, build_report, report_workbook
+from autobench.source_sync import SyncMethod
 from autobench.storage import RUN_ID_PATTERN, Store
+from autobench.web import build_log
 from autobench.web.files import ConfigFiles, ConflictError, parse_document
 
 STATIC = Path(__file__).with_name("static")
 RunID = Annotated[str, Field(pattern=RUN_ID_PATTERN)]
+Revision = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 TEMPLATE = """version: 1
 policy:
@@ -82,7 +87,7 @@ class PathBody(Body):
 
 
 class SavedBody(PathBody):
-    revision: str = Field(pattern=r"^[0-9a-f]{64}$")
+    revision: Revision
 
 
 class SaveBody(PathBody):
@@ -93,6 +98,31 @@ class SaveBody(PathBody):
 class InspectionBody(SavedBody):
     kind: Literal["discover", "doctor"] = "discover"
     machine: str | None = None
+
+
+class BuildProject(Config):
+    machines: list[Machine]
+    benchmarks: list[Benchmark] = Field(default_factory=list)
+
+
+class WorkspaceName(Body):
+    name: str = Field(min_length=1, max_length=128)
+
+
+class BuilderProbe(SavedBody):
+    software_revision: Revision | None
+    builder: remote_build.Builder
+
+
+class SaveSoftwareBody(SavedBody, build_deploy.SoftwareList):
+    software_revision: Revision | None
+
+
+class RunSoftwareBody(SavedBody):
+    software_revision: Revision
+    name: str = Field(min_length=1, max_length=128)
+    action: build_deploy.Action
+    operation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class ControlBody(Body):
@@ -176,21 +206,29 @@ class Operations:
         *,
         run_id: str | None = None,
         key: tuple[str, str] | None = None,
+        details: dict | None = None,
+        operation_id: str | None = None,
+        journal: build_log.Journal | None = None,
+        created: float | None = None,
     ) -> dict:
         if self.stopping:
             raise HTTPException(503, "服务正在退出")
         if key in self.active:
             raise HTTPException(409, "此运行已有正在执行的控制操作")
-        operation_id = uuid.uuid4().hex
+        operation_id = operation_id or uuid.uuid4().hex
         record = {
             "id": operation_id,
             "kind": kind,
             "run_id": run_id,
             "status": "running",
-            "created": time.time(),
+            "created": created or time.time(),
             "result": None,
             "error": None,
         }
+        if details is not None:
+            record["details"] = details
+        if journal:
+            journal.start(record)
         # Keep transient operations bounded; durable run history lives in SQLite.
         completed = [k for k, v in self.records.items() if v["status"] != "running"]
         for old in completed[: max(0, len(self.records) - 199)]:
@@ -239,6 +277,8 @@ class Operations:
             finally:
                 if key:
                     self.active.discard(key)
+                if journal:
+                    journal.finish()
 
         task = asyncio.create_task(work())
         self.tasks.add(task)
@@ -513,6 +553,269 @@ def create_app(
         if body.machine is not None and not any(m.id == body.machine for m in parsed.machines):
             raise HTTPException(422, "未知机器 ID")
         return operations.start(body.kind, lambda: services.inspections(parsed, body.machine))
+
+    def build_project(body, *, deploy=False):
+        doc = files.load(body.path, body.revision)
+        if doc["parse_error"]:
+            raise ValueError(doc["parse_error"])
+        data = doc["document"]
+        remember(data)
+        project = Path(doc["path"])
+        # Source builds do not require a completed benchmark plan or test machine.
+        machines = data.get("machines") or []
+        if not deploy:
+            valid = {}
+            for raw in machines if isinstance(machines, list) else []:
+                try:
+                    machine = BuildProject(machines=[raw]).machines[0]
+                except ValidationError:
+                    continue
+                # Ambiguous targets cannot be offered for deployment.
+                valid[machine.id] = None if machine.id in valid else machine
+            machines = [m for m in valid.values() if m is not None]
+        parsed = BuildProject(machines=machines, policy=data.get("policy") or {})
+        parsed.policy.state_dir = (project.parent / parsed.policy.state_dir.expanduser()).resolve()
+        for machine in parsed.machines:
+            resolve_ssh_paths(machine.ssh, project.parent)
+            for system in machine.systems:
+                resolve_ssh_paths(system.ssh, project.parent)
+        return parsed
+
+    def software_file(project: Path) -> Path:
+        return project.with_name(project.name + ".build-deploy.yaml")
+
+    def load_software(project: Path, revision: Revision | None = None):
+        try:
+            document = files.load(software_file(project), revision)
+        except FileNotFoundError as exc:
+            if revision is not None:
+                raise ConflictError("软件配置已被删除，请重新加载") from exc
+            return build_deploy.SoftwareList(software=[]), None
+        if document["parse_error"]:
+            raise ValueError("软件配置文件格式错误，请修正后重新加载")
+        remember(document["document"])
+        return build_deploy.SoftwareList.model_validate(document["document"]), document["revision"]
+
+    def public_settings(settings):
+        result = settings.model_dump(mode="json")
+        result["workspace_keys"] = {
+            item.name: remote_build.key(item.name) for item in settings.software if item.builder
+        }
+        for builder in result["builders"]:
+            for auth in (builder["ssh"], builder["ssh"].get("proxy")):
+                if auth and auth.get("password"):
+                    auth["password"] = "********"
+        for item in result["software"]:
+            if item["builder"] is None:
+                del item["builder"]
+                if item["sync_method"] == "rsync":
+                    del item["sync_method"]
+            if not item["deploy_files"]:
+                del item["deploy_files"]
+            if not item["excludes"]:
+                del item["excludes"]
+        return result
+
+    def restore_passwords(builder, previous):
+        old = next((b.ssh for b in previous.builders if b.name == builder.name), None)
+        for auth, saved_auth in ((builder.ssh, old), (builder.ssh.proxy, old and old.proxy)):
+            if auth and auth.password == "********":
+                if not saved_auth or (auth.host, auth.port, auth.username) != (
+                    saved_auth.host,
+                    saved_auth.port,
+                    saved_auth.username,
+                ):
+                    raise ValueError("连接地址或用户已更改，请重新输入密码")
+                auth.password = saved_auth.password
+        remember(builder.model_dump())
+
+    @app.post("/api/build-deploy/workspace-key")
+    async def workspace_key(body: WorkspaceName):
+        return {"key": remote_build.key(body.name)}
+
+    @app.post("/api/build-deploy/probe")
+    async def probe_builder(body: BuilderProbe):
+        parsed = await asyncio.to_thread(build_project, body)
+        project = files.path(body.path)
+        previous, _ = await asyncio.to_thread(load_software, project, body.software_revision)
+        restore_passwords(body.builder, previous)
+        resolve_ssh_paths(body.builder.ssh, project.parent)
+        return await remote_build.probe(body.builder, parsed.policy)
+
+    def build_directory(parsed, project):
+        return parsed.policy.state_dir / "build-deploy" / remote_build.key(project)
+
+    log_dirs = {}
+
+    def latest_build(parsed, project):
+        directory = build_directory(parsed, project)
+        record = build_log.latest(directory)
+        if record:
+            log_dirs[record["id"]] = directory / record["id"]
+            return operations.records.get(record["id"], record)
+        return None
+
+    @app.post("/api/build-deploy/load")
+    async def software_settings(body: SavedBody):
+        parsed = await asyncio.to_thread(build_project, body)
+        project = files.path(body.path)
+        settings, revision = await asyncio.to_thread(load_software, project)
+        return {
+            **public_settings(settings),
+            "revision": revision,
+            "project_key": remote_build.key(project),
+            "default_root": remote_build.DEFAULT_ROOT,
+            "sync_methods": get_args(SyncMethod),
+            "deploy_files_supported": True,
+            "deploy_command_host": "target",
+            "targets": [
+                {"machine": machine.id, "system": system.id}
+                for machine in parsed.machines
+                for system in machine.systems
+            ],
+            "operation": latest_build(parsed, project),
+        }
+
+    @app.post("/api/build-deploy/save")
+    def save_software(body: SaveSoftwareBody):
+        parsed = build_project(body)
+        project = files.path(body.path)
+        previous, _ = load_software(project, body.software_revision)
+        if previous.builders and "builders" not in body.model_fields_set:
+            raise ConflictError("请刷新页面后再修改远程构建配置")
+        existing_targets = {(item.name, item.machine, item.system) for item in previous.software}
+        for item in body.software:
+            if item.machine and (item.name, item.machine, item.system) not in existing_targets:
+                item.target(parsed)
+        for builder in body.builders:
+            restore_passwords(builder, previous)
+        settings = build_deploy.SoftwareList(software=body.software, builders=body.builders)
+        text = yaml.safe_dump(settings.model_dump(mode="json"), allow_unicode=True, sort_keys=False)
+        result = files.save(software_file(project), text, body.software_revision)
+        return {"revision": result["revision"], **public_settings(settings)}
+
+    @app.post("/api/build-deploy/run", status_code=202)
+    @app.post("/api/build-deploy/recover", status_code=202)
+    async def run_software(body: RunSoftwareBody, request: Request):
+        parsed = await asyncio.to_thread(build_project, body, deploy=body.action != "build")
+        project = files.path(body.path)
+        settings, _ = await asyncio.to_thread(load_software, project, body.software_revision)
+        software = next((item for item in settings.software if item.name == body.name), None)
+        if software is None:
+            raise HTTPException(404, "找不到已保存的软件")
+        if body.action != "build":
+            software.target(parsed)
+        software.commands(body.action)
+        source = files.path(software.source_dir)
+        if not source.is_dir():
+            raise HTTPException(422, "AutoBench 主机上不存在此源码目录")
+        directory = build_directory(parsed, project)
+        key = (str(parsed.policy.state_dir), f"software-source:{source}")
+        previous = latest_build(parsed, project)
+        if key in operations.active or (previous and previous["status"] == "running"):
+            raise HTTPException(409, "此项目或源码目录已有正在执行的构建部署任务")
+        resume = request.url.path.endswith("/recover")
+        run_id = uuid.uuid4().hex
+        builder = next((b for b in settings.builders if b.name == software.builder), None)
+        details = {
+            "project": str(project),
+            "source": str(source),
+            "name": software.name,
+            "machine": software.machine,
+            "system": software.system,
+            "action": body.action,
+            "phase": "checking" if body.action == "deploy" else "building",
+            "outputs": {},
+            "revision": body.revision,
+            "software_revision": body.software_revision,
+        }
+        if resume:
+            if (
+                not previous
+                or not builder
+                or not previous["details"].get("recoverable")
+                or (
+                    previous["id"] != body.operation_id
+                    or any(
+                        details[k] != previous["details"][k]
+                        for k in ("revision", "software_revision", "name", "action", "source")
+                    )
+                )
+            ):
+                raise ConflictError("任务状态或配置已更改，无法安全恢复")
+            details = {**previous["details"], "phase": "reconnecting"}
+            details.pop("finished", None)
+            details.pop("error_stage", None)
+            run_id = previous["id"]
+        elif body.operation_id:
+            raise ValueError("新任务不能指定任务编号")
+        with secrets_lock:
+            journal = build_log.Journal(directory, secrets.copy())
+        remote = None
+        protected = {project, software_file(project), parsed.policy.state_dir}
+        for entry in settings.builders:
+            resolve_ssh_paths(entry.ssh, project.parent)
+            protected.update(entry.ssh.client_keys)
+        for machine in parsed.machines:
+            protected.update(machine.ssh.client_keys)
+            for system in machine.systems:
+                protected.update(machine.connection(system).client_keys)
+        if builder:
+            remote = remote_build.RemoteBuild(
+                builder, parsed.policy, project, software, run_id, journal.progress
+            )
+            details.update(builder=builder.name, host=builder.ssh.host)
+            if body.action != "deploy":
+                details["build_id"] = run_id
+                details["sync_method"] = software.sync_method
+            if not resume:
+                details["phase"] = "connecting"
+            if resume:
+                remote.root = PurePosixPath(details["work_dir"]).parent
+                journal.replay = True
+        log_dirs[run_id] = directory / run_id
+        return operations.start(
+            "build_deploy",
+            lambda: build_deploy.execute(
+                parsed, software, source, body.action, journal.progress, remote, protected, resume
+            ),
+            key=key,
+            details=details,
+            operation_id=run_id,
+            journal=journal,
+            created=previous["created"] if resume else None,
+        )
+
+    @app.get("/api/build-deploy/log/{operation_id}/{phase}")
+    def build_output(
+        operation_id: str,
+        phase: Literal["building", "transferring", "deploying"],
+        offset: int = Query(0, ge=0),
+        download: bool = False,
+    ):
+        if operation_id not in log_dirs:
+            raise HTTPException(404, "未找到任务日志")
+        path = log_dirs[operation_id] / (phase + ".log")
+        if not path.is_file() or path.is_symlink():
+            raise HTTPException(404, "此阶段没有可用日志")
+        if download:
+            return FileResponse(
+                path, filename=f"{operation_id}-{phase}.log", media_type="text/plain"
+            )
+        with path.open("rb") as stream:
+            stream.seek(offset)
+            chunk = stream.read(build_log.LIMIT)
+            try:
+                text = chunk.decode()
+            except UnicodeDecodeError as exc:
+                if exc.reason != "unexpected end of data":
+                    raise ValueError("请从完整字符的起始位置读取日志") from exc
+                text = chunk[: exc.start].decode()
+            return {
+                "text": text,
+                "offset": offset + len(text.encode()),
+                "size": path.stat().st_size,
+            }
 
     @app.get("/api/operations")
     async def list_operations():

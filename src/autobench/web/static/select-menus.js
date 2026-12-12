@@ -101,7 +101,7 @@ export function initSelectMenus() {
     target.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  const targetSelect = (target) => target.closest?.("select:not(:disabled, [multiple], [size])");
+  const targetSelect = (target) => target.closest?.("select:not(:disabled, [multiple], [size], dialog select)");
   document.addEventListener("pointerdown", (event) => {
     if (event.button !== 0) return;
     const target = targetSelect(event.target);

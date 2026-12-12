@@ -88,6 +88,15 @@
             </svg>
             运行记录
           </button>
+          <button
+            id="tab-build-deploy"
+            class="page-tab"
+            data-page="build-deploy"
+            role="tab"
+            aria-controls="page-build-deploy"
+            aria-selected="false"
+            tabindex="-1"
+          >构建部署</button>
         </nav>
         <div
           id="header-config"
@@ -381,8 +390,244 @@
             <div id="run-detail" hidden></div>
           </div>
         </section>
+        <section id="page-build-deploy" class="page" role="tabpanel"
+          aria-labelledby="tab-build-deploy" tabindex="0" hidden>
+          <div id="build-deploy-content">
+            <header class="section-heading">
+              <div>
+                <h1>构建部署</h1>
+                <p id="build-project" class="hint"></p>
+              </div>
+              <button id="build-refresh" class="button secondary" type="button">刷新</button>
+            </header>
+            <p id="build-load-status" class="callout" role="status" hidden></p>
+            <section id="build-settings" class="panel" aria-labelledby="build-software-title" hidden>
+              <div class="section-heading">
+                <h2 id="build-software-title">软件配置</h2>
+                <button id="build-add" class="button secondary" type="button">添加软件</button>
+              </div>
+              <p id="build-empty" class="hint" hidden>添加软件后，可在本机或远程服务器上构建。仅构建时无需选择部署目标。</p>
+              <div id="build-selected" hidden>
+                <div class="build-software-picker">
+                  <div class="field">
+                    <label for="build-software" class="field-label">软件</label>
+                    <select id="build-software"></select>
+                  </div>
+                  <button id="build-edit" class="button secondary" type="button">编辑软件</button>
+                </div>
+                <dl id="build-summary" class="build-summary"></dl>
+                <p id="build-action-help" class="hint" hidden></p>
+                <div class="actions" id="build-actions">
+                  <button id="build-only" class="button secondary" type="button">仅构建</button>
+                  <button id="deploy-only" class="button secondary" type="button">仅部署</button>
+                  <button id="build-and-deploy" class="button primary" type="button">构建并部署</button>
+                </div>
+              </div>
+              <div id="builders">
+                <div class="section-heading">
+                  <h2>构建服务器</h2>
+                  <button id="builder-add" class="button secondary" type="button">添加构建服务器</button>
+                </div>
+                <p id="builder-empty" class="hint">默认在 AutoBench 主机构建。添加 SSH 服务器后，可在软件配置中选择远程构建。</p>
+                <div id="builder-picker" class="build-software-picker" hidden>
+                  <div class="field">
+                    <label for="builder-list" class="field-label">已配置的服务器</label>
+                    <select id="builder-list"></select>
+                  </div>
+                  <button id="builder-edit" class="button secondary" type="button">编辑服务器</button>
+                </div>
+              </div>
+            </section>
+            <section id="build-result" class="panel" aria-labelledby="build-result-title" hidden>
+              <h2 id="build-result-title">最近一次任务</h2>
+              <p id="build-operation-status" role="status" tabindex="-1"></p>
+              <p id="build-operation-error" class="callout error" role="alert" hidden></p>
+              <p id="build-operation-info" class="hint"></p>
+              <button id="build-recover" type="button" class="button secondary" hidden>恢复跟踪</button>
+              <div id="build-output"></div>
+            </section>
+          </div>
+        </section>
       </main>
     </div>
+    <dialog id="builder-editor" aria-labelledby="builder-editor-title">
+      <form id="builder-form">
+        <h2 id="builder-editor-title">添加构建服务器</h2>
+        <div class="build-editor-fields">
+          <div class="field build-wide">
+            <label for="builder-name" class="field-label">服务器名称</label>
+            <input id="builder-name" maxlength="128" required autofocus />
+          </div>
+          <div class="field">
+            <label for="builder-host" class="field-label">SSH 地址</label>
+            <input id="builder-host" required spellcheck="false" />
+          </div>
+          <div class="field">
+            <label for="builder-port" class="field-label">SSH 端口</label>
+            <input id="builder-port" type="number" min="1" max="65535" required value="22" />
+          </div>
+          <div class="field">
+            <label for="builder-user" class="field-label">SSH 用户名</label>
+            <input id="builder-user" required autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="builder-auth" class="field-label">认证方式</label>
+            <select id="builder-auth">
+              <option value="agent">SSH Agent</option>
+              <option value="key">密钥文件</option>
+              <option value="password">密码</option>
+              <option value="custom" hidden>保留已有组合</option>
+            </select>
+          </div>
+          <div class="field build-wide" hidden>
+            <label for="builder-password" class="field-label">SSH 密码</label>
+            <input id="builder-password" type="password" autocomplete="new-password" />
+          </div>
+          <div class="field build-wide" hidden>
+            <label for="builder-keys" class="field-label">私钥路径（每行一个）</label>
+            <div class="input-controls">
+              <textarea id="builder-keys" rows="2" spellcheck="false"></textarea>
+              <button type="button" id="builder-key-browse" class="browse-button">选择文件…</button>
+            </div>
+          </div>
+          <div class="field build-wide">
+            <label for="builder-root" class="field-label">远程工作根目录</label>
+            <input id="builder-root" required spellcheck="false" />
+            <p class="hint">使用绝对路径或以 ~/ 开头。每个项目和软件都有独立的工作目录。</p>
+          </div>
+          <label class="toggle build-wide">
+            <input id="builder-verify" type="checkbox" checked />校验 SSH 主机密钥
+          </label>
+          <p id="builder-warning" class="callout warning build-wide" hidden>关闭校验后，无法确认连接的服务器身份，源码和凭据可能泄露。</p>
+          <div class="field build-wide">
+            <label for="builder-known" class="field-label">known_hosts 文件</label>
+            <div class="input-controls">
+              <input id="builder-known" value="~/.ssh/known_hosts" spellcheck="false" />
+              <button type="button" id="builder-known-browse" class="browse-button">选择文件…</button>
+            </div>
+          </div>
+          <div class="field build-wide">
+            <label for="builder-alias" class="field-label">主机密钥别名（可选）</label>
+            <input id="builder-alias" />
+          </div>
+          <label class="toggle build-wide">
+            <input id="builder-proxy" type="checkbox" />使用 SOCKS5 代理
+          </label>
+          <div class="field">
+            <label for="builder-proxy-host" class="field-label">代理地址</label>
+            <input id="builder-proxy-host" />
+          </div>
+          <div class="field">
+            <label for="builder-proxy-port" class="field-label">代理端口</label>
+            <input id="builder-proxy-port" type="number" min="1" max="65535" value="1080" />
+          </div>
+          <div class="field">
+            <label for="builder-proxy-user" class="field-label">代理用户名（可选）</label>
+            <input id="builder-proxy-user" autocomplete="off" />
+          </div>
+          <div class="field">
+            <label for="builder-proxy-password" class="field-label">代理密码</label>
+            <input id="builder-proxy-password" type="password" autocomplete="new-password" />
+          </div>
+          <p class="hint build-wide">密码会保存在本机项目的构建配置文件中。请限制文件访问权限。</p>
+        </div>
+        <p id="builder-probe-status" class="callout" role="status" hidden></p>
+        <p id="builder-editor-error" class="callout error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="builder-remove" class="button danger" type="button" hidden>删除服务器</button>
+          <button id="builder-probe" class="button secondary" type="button">测试连接</button>
+          <button id="builder-editor-cancel" class="button secondary" type="button">取消</button>
+          <button id="builder-save" class="button primary" type="submit">保存服务器</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="build-editor" aria-labelledby="build-editor-title">
+      <form id="build-editor-form">
+        <h2 id="build-editor-title">添加软件</h2>
+        <div class="build-editor-fields">
+          <h3 class="build-wide">基本信息</h3>
+          <div class="field build-wide">
+            <label for="build-name" class="field-label">软件名称</label>
+            <input id="build-name" maxlength="128" required autofocus />
+          </div>
+          <div id="build-template-field" class="field build-wide" hidden>
+            <label for="build-template" class="field-label">配置模板</label>
+            <select id="build-template" aria-describedby="build-template-help"></select>
+            <p id="build-template-help" class="hint">切换模板会替换下方配置，保留新软件名称。保存不会修改原软件。</p>
+          </div>
+          <div class="field build-wide">
+            <label for="build-source" class="field-label">源码目录</label>
+            <div class="input-controls">
+              <input id="build-source" maxlength="4096" required spellcheck="false" aria-describedby="build-source-help" />
+              <button id="build-source-browse" class="browse-button" type="button">选择目录…</button>
+            </div>
+            <p id="build-source-help" class="hint">源码目录位于 AutoBench 主机。相对路径以 Web 服务的工作目录为基准。</p>
+          </div>
+          <h3 class="build-wide">构建配置</h3>
+          <div class="field build-wide">
+            <label for="build-location" class="field-label">构建位置</label>
+            <select id="build-location"></select>
+          </div>
+          <div class="field build-wide" id="build-remote-options" hidden>
+            <p class="hint" id="build-work-dir"></p>
+            <label for="build-sync-method" class="field-label">源码同步方式</label>
+            <select id="build-sync-method" aria-describedby="build-sync-help">
+              <option value="rsync">rsync（默认）</option>
+              <option value="git">Git</option>
+              <option value="scp">SCP</option>
+            </select>
+            <p class="hint" id="build-sync-help" role="status"></p>
+            <label for="build-excludes" class="field-label">额外排除规则（每行一条）</label>
+            <textarea id="build-excludes" rows="2" placeholder="*.o" spellcheck="false"></textarea>
+            <p class="hint">默认排除 .git。请排除其他敏感文件。支持 * 和 ? 通配符。</p>
+          </div>
+          <div class="field build-wide">
+            <label for="build-script" class="field-label">构建命令</label>
+            <textarea id="build-script" class="mono" rows="4" maxlength="65536" spellcheck="false"></textarea>
+          </div>
+          <h3 class="build-wide">部署配置</h3>
+          <div class="field build-wide">
+            <label for="build-target" class="field-label">目标机器和系统</label>
+            <select id="build-target"></select>
+          </div>
+          <section class="build-wide deploy-files" aria-labelledby="deploy-files-title">
+            <div class="section-heading">
+              <h3 id="deploy-files-title">文件和目录传输</h3>
+              <button type="button" class="button secondary" id="deploy-file-add">添加传输项</button>
+            </div>
+            <p id="deploy-files-help" class="hint">按列表顺序传输，保留文件或目录名称。源路径相对于构建目录，也可填写绝对路径。目标目录支持绝对路径和 ~/，缺失时自动创建。目标 SSH 用户需有写入权限。</p>
+            <div id="deploy-files"></div>
+          </section>
+          <div class="field build-wide">
+            <label for="deploy-script" class="field-label">部署命令</label>
+            <textarea id="deploy-script" class="mono" rows="4" maxlength="65536" spellcheck="false" aria-describedby="deploy-script-help"></textarea>
+            <p id="deploy-script-help" class="hint">部署命令可选。全部文件传输成功后，在目标测试系统的 SSH 登录用户主目录执行多行 Bash 脚本。可用 cd 切换目录。未配置传输项时直接执行脚本。</p>
+            <p class="hint">目标信息可通过 AUTOBENCH_TARGET_MACHINE、AUTOBENCH_TARGET_SYSTEM、AUTOBENCH_TARGET_HOST、AUTOBENCH_TARGET_PORT 和 AUTOBENCH_TARGET_USER 获取。</p>
+            <p id="build-remote-help" class="hint" hidden>远程构建信息可通过 AUTOBENCH_BUILD_HOST、AUTOBENCH_BUILD_PORT、AUTOBENCH_BUILD_USER、AUTOBENCH_BUILD_DIR 和 AUTOBENCH_BUILD_ID 获取。AUTOBENCH_BUILD_DIR 是构建服务器上的路径。</p>
+          </div>
+          <label class="toggle build-wide">
+            <input id="build-auto-switch" type="checkbox" />部署前，系统不匹配时自动重启并切换至目标系统
+          </label>
+        </div>
+        <p id="build-editor-error" class="callout error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="build-remove" class="button danger" type="button" hidden>删除软件</button>
+          <button id="build-editor-cancel" class="button secondary" type="button">取消</button>
+          <button id="build-save" class="button primary" type="submit">保存软件</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="build-confirm" aria-labelledby="build-confirm-title" aria-describedby="build-confirm-description">
+      <form id="build-confirm-form">
+        <h2 id="build-confirm-title"></h2>
+        <p id="build-confirm-description" tabindex="0"></p>
+        <p id="build-confirm-error" class="callout error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="build-confirm-cancel" class="button secondary" type="button" autofocus>取消</button>
+          <button id="build-confirm-start" class="button primary" type="submit">开始执行</button>
+        </div>
+      </form>
+    </dialog>
     <dialog
       id="run-history-dialog"
       aria-labelledby="run-history-title"

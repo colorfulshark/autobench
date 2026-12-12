@@ -5,7 +5,8 @@ import json
 import os
 import re
 import shlex
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path, PurePosixPath
 from uuid import uuid4
 
@@ -167,6 +168,69 @@ class RemoteClient(SSHClient):
         if ".." in root.parts or str(root) == "/":
             raise RemoteError("remote_dir must be a dedicated directory without '..'")
         return str(root)
+
+    async def deploy_with_lock(
+        self,
+        root: str,
+        boot_id: str,
+        deploy: Callable[[asyncssh.SSHClientConnection], Awaitable[None]],
+    ) -> None:
+        payload = {"root": root, "boot_id": boot_id}
+        argv = ["python3", "-c", self.source, "deployment-lock", json.dumps(payload)]
+        async with self.connection() as connection:
+            async with await connection.create_process(shlex.join(argv)) as process:
+                line = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+                try:
+                    reply = json.loads(line)
+                except ValueError as exc:
+                    raise RemoteError("无法确认目标系统已为部署保留") from exc
+                if not isinstance(reply, dict) or reply.get("ok") is not True:
+                    reason = reply.get("error") if isinstance(reply, dict) else None
+                    raise RemoteError(reason or "无法为部署锁定目标系统")
+
+                command = asyncio.ensure_future(deploy(connection))
+                disconnected = asyncio.create_task(process.wait_closed())
+                try:
+                    done, _ = await asyncio.wait(
+                        (command, disconnected), return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if disconnected in done:
+                        raise ConnectionLost("部署期间与目标系统失去连接")
+                    await command
+                    process.stdin.write_eof()
+                    await asyncio.wait_for(disconnected, timeout=15)
+                finally:
+                    command.cancel()
+                    disconnected.cancel()
+                    await asyncio.gather(command, disconnected, return_exceptions=True)
+                    with suppress(OSError, asyncssh.Error):
+                        process.stdin.write_eof()
+
+    async def run_deploy_command(
+        self,
+        connection: asyncssh.SSHClientConnection,
+        script: str,
+        env: dict[str, str],
+        progress: Callable,
+        timeout: int,
+    ) -> int:
+        # Use the verified connection holding the deployment lock. Keep user
+        # scripts out of process arguments and avoid SSH AcceptEnv requirements.
+        command = shlex.join(["python3", "-c", self.source, "deployment-script"])
+        payload = json.dumps({"script": script, "env": env, "timeout": timeout}).encode()
+        try:
+            async with asyncio.timeout(timeout + 15):
+                async with connection.create_process(
+                    command, input=payload, encoding=None, stderr=asyncssh.STDOUT
+                ) as process:
+                    while chunk := await process.stdout.read(8192):
+                        progress(chunk=chunk)
+                    await process.wait_closed()
+                    if process.returncode is None:
+                        raise ConnectionLost("未收到测试系统的部署命令退出码")
+                    return process.returncode
+        except TimeoutError as exc:
+            raise RemoteError("等待部署命令结束超时，请检查测试系统状态") from exc
 
     @staticmethod
     def payload(job_id: str, directory: str) -> dict:

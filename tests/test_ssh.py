@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import os
 import socket
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ import asyncssh
 import pytest
 from pydantic import ValidationError
 
+from autobench import remote_runner
 from autobench.config import SOCKS5Proxy
 from autobench.errors import (
     AuthenticationFailed,
@@ -194,12 +196,68 @@ async def ssh_server(tmp_path, config, socks_server, request):
             return super().read(file_obj, offset, size)
 
     async def process(process):
+        if process.command.endswith(" deployment-script"):
+            home = tmp_path / "target-home"
+            home.mkdir(exist_ok=True)
+            child = await asyncio.create_subprocess_shell(
+                process.command,
+                env={"HOME": str(home), "PATH": os.environ["PATH"]},
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+            await process.redirect(stdin=child.stdin, stdout=child.stdout)
+            process.exit(await child.wait())
+            await process.wait_closed()
+            return
+        if process.command.startswith(("cd ", "scp -t ")):
+            child = await asyncio.create_subprocess_shell(
+                process.command,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await process.redirect(stdin=child.stdin, stdout=child.stdout, stderr=child.stderr)
+            process.exit(await child.wait())
+            await process.wait_closed()
+            return
+        if process.command.startswith("mkdir -p -- "):
+            child = await asyncio.create_subprocess_shell(
+                process.command,
+                stdin=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+            async def feed():
+                try:
+                    while chunk := await process.stdin.read(65536):
+                        child.stdin.write(chunk)
+                        await child.stdin.drain()
+                    child.stdin.close()
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+
+            writer = asyncio.create_task(feed())
+            try:
+                process.stderr.write(await child.stderr.read())
+                process.exit(await child.wait())
+            finally:
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+            return
+        deployment_lock = " deployment-lock " in process.command
         child = await asyncio.create_subprocess_shell(
-            process.command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            process.command,
+            stdin=asyncio.subprocess.PIPE if deployment_lock else None,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
         )
+        if deployment_lock:
+            process.stdout.write(await child.stdout.readline())
+            await process.stdin.read()
         stdout, stderr = await child.communicate()
-        process.stdout.write(stdout.decode())
-        process.stderr.write(stderr.decode())
+        process.stdout.write(stdout)
+        process.stderr.write(stderr)
         process.exit(child.returncode)
 
     listener = await asyncssh.create_server(
@@ -208,6 +266,7 @@ async def ssh_server(tmp_path, config, socks_server, request):
         0,
         server_host_keys=[host_key],
         process_factory=process,
+        encoding=None,
         sftp_factory=SFTP,
     )
     port = listener.get_port()
@@ -239,6 +298,30 @@ async def test_public_key_auth_and_real_remote_helper(ssh_server):
     probe = await client.probe()
     assert probe["boot_id"] and probe["python"] >= [3, 8]
     assert fault["public_keys"] > 0 and fault["passwords"] == []
+
+
+async def test_deployment_lock_guards_local_callback_on_verified_boot(ssh_server, tmp_path):
+    client, _ = ssh_server
+    root = tmp_path / "remote"
+    boot_id = (await client.probe())["boot_id"]
+    entered = []
+
+    async def deploy(connection):
+        assert connection is not None
+        with pytest.raises(BlockingIOError):
+            remote_runner.lock(root / "reservation.lock")
+        entered.append(True)
+
+    await client.deploy_with_lock(str(root), boot_id, deploy)
+    with remote_runner.lock(root / "reservation.lock"):
+        pass
+    with pytest.raises(RemoteError, match="启动 ID"):
+        await client.deploy_with_lock(str(root), "stale", deploy)
+
+    (root / "reservation.json").write_text('{"job_id":"fixture"}')
+    with pytest.raises(RemoteError, match="测试任务"):
+        await client.deploy_with_lock(str(root), boot_id, deploy)
+    assert entered == [True]
 
 
 async def test_password_authentication(ssh_server):
@@ -698,3 +781,433 @@ async def test_real_archives_omit_removed_outputs(
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             assert set(archive.namelist()) == {f"{run_id}/{name}" for name in expected}
             assert not {PurePosixPath(name).name for name in archive.namelist()} & REMOVED_OUTPUTS
+
+
+async def test_remote_build_incremental_and_reconnect(ssh_server, tmp_path):
+    from pathlib import Path
+    from uuid import uuid4
+
+    from autobench.build_deploy import Software
+    from autobench.remote_build import Builder, RemoteBuild, probe
+
+    client, fault = ssh_server
+    builder = Builder(name="builder", ssh=client.ssh, root=str(tmp_path / "builder's root"))
+    assert (await probe(builder, client.policy))["free"] > 0
+    source = tmp_path / "local"
+    source.mkdir()
+    (source / ".git").mkdir()
+    (source / ".git/config").write_text("ignored")
+    (source / "test.tmp").touch()
+    (source / ".config").write_text("first")
+    (source / "delete").touch()
+    (source / "file").write_text("data")
+    (source / "file").chmod(0o755)
+    (source / "link").symlink_to("file")
+    software = Software(
+        name="linux",
+        source_dir=str(source),
+        builder=builder.name,
+        excludes=["*.tmp"],
+        build_command="""test -x link
+test ! -e .git
+test ! -e test.tmp
+cat .config >> cache
+echo stderr >&2
+head -c 300000 /dev/zero""",
+    )
+    changes = []
+
+    def run():
+        return RemoteBuild(
+            builder, client.policy, tmp_path, software, uuid4().hex, lambda **kw: changes.append(kw)
+        )
+
+    first = run()
+    fault["drop"] = True
+    assert await first.run(source, set()) == 0
+    assert any(c.get("phase") == "reconnecting" for c in changes)
+    assert max(c.get("transferred", 0) for c in changes) == len("firstdata")
+    assert b"".join(c.get("chunk", b"") for c in changes) == b"stderr\n" + bytes(300000)
+    remote = Path(first.root) / "src"
+    assert not (source / "cache").exists()
+    assert (remote / "cache").read_text() == "first"
+    assert (remote / "link").is_symlink()
+    (source / ".config").write_text("second")
+    (source / "delete").unlink()
+    changes.clear()
+    second = run()
+    assert await second.run(source, set()) == 0
+    assert next(c["sync"] for c in changes if "sync" in c) == {"files": 1, "bytes": 6, "removed": 1}
+    assert not (remote / "delete").exists()
+    assert (remote / "cache").read_text() == "firstsecond"
+    await first.latest()
+    assert first.run_id == second.run_id
+    (remote / "file").unlink()
+    (remote / ".config").write_text("changed remotely")
+    changes.clear()
+    assert await run().run(source, set()) == 0
+    assert next(c["sync"] for c in changes if "sync" in c)["files"] == 2
+    assert (remote / ".config").read_text() == "second"
+    assert (remote / "file").read_text() == "data"
+    software.build_command = "echo fail >&2\nexit 23"
+    assert await run().run(source, set()) == 23
+    with pytest.raises(RemoteError, match="没有可用的成功构建"):
+        await first.latest()
+
+
+async def test_remote_build_web_restart_and_target_deploy(ssh_server, config, tmp_path, monkeypatch):
+    import httpx
+    from test_scheduler import FakeRemote, World
+
+    from autobench.web import create_app
+
+    client, _ = ssh_server
+    world = World(config)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+
+    async def deploy_with_lock(self, root, boot_id, deploy):
+        async with client.connection() as connection:
+            await deploy(connection)
+
+    monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
+    monkeypatch.setattr(FakeRemote, "run_deploy_command", client.run_deploy_command, raising=False)
+    source = tmp_path / "local"
+    source.mkdir()
+    path = source / "project.yaml"
+    path.write_text(config.model_dump_json())
+    app = create_app(base_dir=tmp_path)
+
+    def connect(app):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1"
+        )
+
+    async with connect(app) as web:
+        doc = (await web.post("/api/config/load", json={"path": str(path)})).json()
+        ref = {"path": str(path), "revision": doc["revision"]}
+        ssh = client.ssh.model_dump(mode="json")
+        ssh.update(password="correct-password", client_keys=[])
+        builder = {"name": "server", "ssh": ssh, "root": str(tmp_path / "remote")}
+        software = {
+            "name": "linux",
+            "builder": "server",
+            "source_dir": str(source),
+            "machine": "host1",
+            "system": "os1",
+            "build_command": """test ! -e project.yaml
+test ! -e project.yaml.build-deploy.yaml
+echo once >> artifact
+echo running
+sleep 1
+echo correct-password >&2""",
+            "deploy_files": [{"source": "artifact", "target_dir": str(tmp_path / "target-home")}],
+            "deploy_command": """cat artifact > target-copy
+test -n "$AUTOBENCH_BUILD_DIR"
+echo "$AUTOBENCH_BUILD_HOST $AUTOBENCH_BUILD_PORT $AUTOBENCH_BUILD_USER $AUTOBENCH_BUILD_ID"
+echo "$AUTOBENCH_TARGET_MACHINE $AUTOBENCH_TARGET_SYSTEM" """,
+        }
+        response = await web.post(
+            "/api/build-deploy/save",
+            json={
+                **ref,
+                "software_revision": None,
+                "software": [software],
+                "builders": [builder],
+            },
+        )
+        assert response.status_code == 200, response.text
+        data = response.json()
+        assert data["builders"][0]["ssh"]["password"] == "********"
+        run = {
+            **ref,
+            "software_revision": data["revision"],
+            "name": "linux",
+            "action": "build_and_deploy",
+        }
+        response = await web.post("/api/build-deploy/run", json=run)
+        assert response.status_code == 202, response.text
+        operation_id = response.json()["id"]
+        async with asyncio.timeout(6):
+            while True:
+                status = (await web.get("/api/operations/" + operation_id)).json()
+                assert status["status"] == "running", status
+                if "running" in status["details"]["outputs"].get("building", ""):
+                    break
+                await asyncio.sleep(0.02)
+        await app.state.operations.stop()
+        assert not (tmp_path / "target-home/target-copy").exists()
+
+    async with connect(create_app(base_dir=tmp_path)) as web:
+        data = (await web.post("/api/build-deploy/load", json=ref)).json()
+        assert data["operation"]["details"]["recoverable"]
+        response = await web.post(
+            "/api/build-deploy/recover", json={**run, "operation_id": operation_id}
+        )
+        assert response.status_code == 202, response.text
+        async with asyncio.timeout(6):
+            while True:
+                status = (await web.get("/api/operations/" + operation_id)).json()
+                if status["status"] != "running":
+                    break
+                await asyncio.sleep(0.02)
+        assert status["status"] == "completed", status
+        assert (tmp_path / "target-home/target-copy").read_text() == "once\n"
+        assert not (source / "target-copy").exists()
+        outputs = status["details"]["outputs"]
+        assert outputs["building"] == "running\n********\n"
+        assert outputs["deploying"] == f"127.0.0.1 {ssh['port']} bench {operation_id}\nhost1 os1\n"
+        response = await web.get(f"/api/build-deploy/log/{operation_id}/building?download=true")
+        assert response.text == outputs["building"]
+        response = await web.post(
+            "/api/build-deploy/recover", json={**run, "operation_id": operation_id}
+        )
+        assert response.status_code == 409
+
+
+def test_remote_sync_rejects_escaping_links_and_preserves_external_files(tmp_path):
+    from autobench.build_worker import destination
+    from autobench.source_sync import inventory
+
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "escape").symlink_to("../other")
+    with pytest.raises(ValueError, match="目录外"):
+        inventory(source, tmp_path, "id", [], set(), False, "rsync")
+    with pytest.raises(ValueError, match="符号链接"):
+        destination(source, "escape/child")
+    for path in ("/etc/passwd", "../other", "some/../../other"):
+        with pytest.raises(ValueError, match="无效"):
+            destination(source, path)
+
+
+async def test_build_sync_methods_share_workspace(ssh_server, tmp_path):
+    import subprocess
+    from pathlib import Path
+    from uuid import uuid4
+
+    from autobench.build_deploy import Software
+    from autobench.remote_build import Builder, RemoteBuild
+
+    client, _ = ssh_server
+    builder = Builder(name="builder", ssh=client.ssh, root=str(tmp_path / "remote dir's"))
+    source = tmp_path / "local files"
+    source.mkdir()
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-c", "user.name=example", "-c", "user.email=test@example.org", *args],
+            cwd=source,
+            check=True,
+        )
+
+    git("init", "-q")
+    (source / "code").mkdir()
+    (source / "code/run me").write_text("committed")
+    (source / "code/run me").chmod(0o755)
+    (source / "link").symlink_to("code/run me")
+    (source / "code/ignore.o").write_bytes(bytes(4))
+    (source / "private").write_text("private")
+    (source / "二进制").write_bytes(bytes(range(256)) * 2048)
+    git("add", ".")
+    git("commit", "-qm", "initial")
+    (source / "code/run me").write_text("modified")
+    (source / ".config").write_text("config")
+    (source / "empty").touch()
+    progress = []
+    software = Software(
+        name="test",
+        source_dir=str(source),
+        builder=builder.name,
+        excludes=["*.o"],
+        build_command="test -x link\ncat link\necho yes >> cache",
+    )
+
+    async def sync(method):
+        progress.clear()
+        software.sync_method = method
+        remote = RemoteBuild(
+            builder,
+            client.policy,
+            tmp_path,
+            software,
+            uuid4().hex,
+            lambda **kw: progress.append(kw),
+        )
+        assert await asyncio.wait_for(remote.run(source, {source / "private"}), 15) == 0
+        path = Path(remote.root) / "src"
+        assert not (path / ".git").exists()
+        assert not (path / "private").exists()
+        assert not (path / "code/ignore.o").exists()
+        assert (path / "link").is_symlink()
+        assert (path / "二进制").read_bytes() == (source / "二进制").read_bytes()
+        return path
+
+    path = await sync("git")
+    assert (path / "link").read_text() == "committed"
+    assert not (path / ".config").exists()
+    assert next(c["git_commit"] for c in progress if "git_commit" in c)
+    await sync("git")
+    assert next(c["sync"] for c in progress if "sync" in c)["files"] == 0
+    await sync("scp")
+    assert (path / "link").read_text() == "modified"
+    assert (path / ".config").read_text() == "config"
+    assert (path / "empty").exists()
+    await sync("git")
+    assert not (path / ".config").exists()
+    assert (path / "link").read_text() == "committed"
+    assert (path / "cache").read_text() == "yes\n" * 4
+
+
+async def test_sync_missing_tools_and_invalid_git_stop_before_build(
+    ssh_server, tmp_path, monkeypatch
+):
+    from pathlib import Path
+    from uuid import uuid4
+
+    from autobench.build_deploy import Software
+    from autobench.remote_build import Builder, RemoteBuild
+
+    client, _ = ssh_server
+    builder = Builder(name="test", ssh=client.ssh, root=str(tmp_path / "remote"))
+    source = tmp_path / "not-git"
+    source.mkdir()
+    software = Software(name="foo", source_dir=str(source), build_command="touch should-not-run")
+    changes = []
+    remote = RemoteBuild(
+        builder, client.policy, tmp_path, software, uuid4().hex, lambda **kw: changes.append(kw)
+    )
+    software.sync_method = "git"
+    with pytest.raises(RemoteError, match="Git 提交"):
+        await remote.run(source, set())
+    assert not Path(remote.job).exists()
+    software.sync_method = "rsync"
+    monkeypatch.setattr("autobench.source_sync.shutil.which", lambda name: None)
+    with pytest.raises(RemoteError, match="未安装 rsync"):
+        await remote.run(source, set())
+    assert not remote.submitted
+    assert not Path(remote.job).exists()
+    assert not (Path(remote.root) / "src").exists()
+
+
+@pytest.mark.parametrize("builder_mode", ["local", "remote"])
+async def test_deploy_tar_transfers_and_post_command(
+    ssh_server, config, tmp_path, monkeypatch, builder_mode
+):
+    import shlex
+    from uuid import uuid4
+
+    from autobench import build_deploy, remote_build
+
+    client, _ = ssh_server
+    client.machine.remote_dir = str(tmp_path / "target-lock")
+    verified = await client.probe()
+
+    async def prepare(*_):
+        return client, verified
+
+    monkeypatch.setattr(build_deploy, "prepare_target", prepare)
+    source = tmp_path / "local work"
+    source.mkdir()
+    dest = tmp_path / "target 'lib' $(false)"
+    boot = tmp_path / "boot files"
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "additional file").write_text("extra")
+    files = [
+        {"source": "modules/lib/modules/", "target_dir": str(dest)},
+        {"source": "-kernel 'image'", "target_dir": str(boot)},
+        {"source": "$HOME/additional file", "target_dir": "~/boot files"},
+    ]
+    (source / "payload").write_bytes(os.urandom(1200000))
+    software = build_deploy.Software(
+        name="kernel",
+        source_dir=str(source),
+        machine="host1",
+        system="os1",
+        build_command="""mkdir -p modules/lib/modules
+cp payload modules/lib/modules/module.ko
+chmod 755 modules/lib/modules/module.ko
+ln -s module.ko modules/lib/modules/link
+echo linux > "-kernel 'image'" """,
+        deploy_files=files,
+        deploy_command=f"""test -x {shlex.quote(str(dest / "modules/module.ko"))}
+test -L {shlex.quote(str(dest / "modules/link"))}
+cat {shlex.quote(str(boot / "-kernel 'image'"))} > deployed""",
+    )
+    updates = []
+
+    def progress(**kw):
+        updates.append(kw)
+
+    remote = None
+    if builder_mode == "remote":
+        builder = remote_build.Builder(
+            name="builder", ssh=client.ssh, root=str(tmp_path / "builder's workspace")
+        )
+        remote = remote_build.RemoteBuild(
+            builder, config.policy, tmp_path, software, uuid4().hex, progress
+        )
+    async with asyncio.timeout(15):
+        await build_deploy.execute(config, software, source, "build_and_deploy", progress, remote)
+    deployed = tmp_path / "target-home/deployed"
+    assert deployed.read_text() == "linux\n"
+    assert not (source / "deployed").exists()
+    assert (boot / "additional file").read_text() == "extra"
+    assert (dest / "modules/module.ko").read_bytes() == (source / "payload").read_bytes()
+    assert (source / "modules").exists() == (builder_mode == "local")
+    assert [u["transfer_index"] for u in updates if "transfer_index" in u] == [1, 2, 3]
+    assert max(u.get("transfer_bytes", 0) for u in updates) > 1000000
+    deployed.unlink()
+    software.deploy_files[1].source = "missing"
+    with pytest.raises(RemoteError, match="构建端 tar"):
+        await asyncio.wait_for(
+            build_deploy.execute(config, software, source, "deploy", progress, remote), 10
+        )
+    assert not deployed.exists()
+    assert "missing" in b"".join(u.get("chunk", b"") for u in updates).decode()
+    software.deploy_files[0].target_dir = str(source / "payload")
+    with pytest.raises(RemoteError, match="目标端"):
+        await asyncio.wait_for(
+            build_deploy.execute(config, software, source, "deploy", progress, remote), 10
+        )
+    assert not deployed.exists()
+
+
+async def test_deploy_only_uses_target_environment_and_reports_failure(
+    ssh_server, config, tmp_path, monkeypatch
+):
+    from autobench import build_deploy
+
+    client, _ = ssh_server
+    client.machine.remote_dir = str(tmp_path / "target-lock")
+    verified = await client.probe()
+
+    async def prepare(*_):
+        return client, verified
+
+    monkeypatch.setattr(build_deploy, "prepare_target", prepare)
+    monkeypatch.setenv("CONTROLLER_ONLY", "must not be forwarded")
+    source = tmp_path / "sources"
+    source.mkdir()
+    software = build_deploy.Software(
+        name="kernel",
+        source_dir=str(source),
+        machine="host1",
+        system="os1",
+        deploy_command="""test "$PWD" = "$HOME"
+test -z "$CONTROLLER_ONLY"
+cat
+echo "$AUTOBENCH_TARGET_USER@$AUTOBENCH_TARGET_HOST:$AUTOBENCH_TARGET_PORT"
+echo '远程命令失败' >&2
+(exit 23) | cat
+touch unexpected""",
+    )
+    updates = []
+    with pytest.raises(RemoteError, match="部署命令失败，退出码 23"):
+        await build_deploy.execute(
+            config, software, source, "deploy", lambda **kw: updates.append(kw)
+        )
+    assert updates[-1] == {"exit_code": 23}
+    output = b"".join(update.get("chunk", b"") for update in updates).decode()
+    assert output == "bench@localhost:22\n远程命令失败\n"
+    assert not (tmp_path / "target-home/unexpected").exists()
+    assert not (source / "unexpected").exists()

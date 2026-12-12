@@ -1,4 +1,6 @@
+import asyncio
 import io
+import json
 import sys
 import tarfile
 from pathlib import Path
@@ -50,6 +52,36 @@ def source_archive(path: Path, run=RUN, make=None):
             member.mode = mode
             archive.addfile(member, io.BytesIO(data))
     return path
+
+
+@pytest.fixture
+def target_home(tmp_path, monkeypatch):
+    from test_scheduler import FakeRemote
+
+    from autobench import remote_runner
+
+    home = tmp_path / "target-home"
+    home.mkdir()
+
+    async def run_deploy_command(self, connection, script, env, progress, timeout):
+        assert connection is self
+        assert all(key.startswith("AUTOBENCH_") for key in env)
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            remote_runner.__file__,
+            "deployment-script",
+            env={"HOME": str(home)},
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        data = json.dumps({"script": script, "env": env, "timeout": timeout}).encode()
+        output, _ = await process.communicate(data)
+        progress(chunk=output)
+        return process.returncode
+
+    monkeypatch.setattr(FakeRemote, "run_deploy_command", run_deploy_command, raising=False)
+    return home
 
 
 @pytest.fixture

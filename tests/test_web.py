@@ -38,12 +38,197 @@ def reference(saved):
 
 
 def wait_operation(client, operation):
+    operation = finished_operation(client, operation)
+    assert operation["status"] == "completed", operation
+    return operation["result"]
+
+
+def finished_operation(client, operation):
     deadline = time.monotonic() + 5
     while operation["status"] == "running" and time.monotonic() < deadline:
         time.sleep(0.01)
         operation = client.get(f"/api/operations/{operation['id']}").json()
-    assert operation["status"] == "completed", operation
-    return operation["result"]
+    return operation
+
+
+@pytest.mark.parametrize(
+    "outcome", ["build_only", "current", "switch", "grub", "wrong_boot", "disabled", "failed"]
+)
+def test_build_deploy_uses_saved_target_and_stops_on_failure(
+    client, config, saved, monkeypatch, outcome, tmp_path, target_home
+):
+    if outcome == "grub":
+        first, second = config.machines[0].systems
+        first.grub_entry, second.grub_entry = "kernel-one", "kernel-two"
+        second.boot_entry = first.boot_entry
+        Path(saved["path"]).write_text(config.model_dump_json())
+        saved = client.post("/api/config/load", json={"path": saved["path"]}).json()
+    world = World(config)
+    original_switch = FakeRemote.switch
+    source = tmp_path / "Linux sources; literal "
+    source.mkdir()
+    artifact = source / "artifact"
+    deployed = target_home / "deployed"
+
+    async def switch(self, *args, **kwargs):
+        assert artifact.read_text() == "local artifact\n"
+        try:
+            await original_switch(self, *args, **kwargs)
+        finally:
+            if outcome == "wrong_boot":
+                world.current[self.machine.id] = self.machine.systems[0]
+
+    async def deploy_with_lock(self, root, boot_id, deploy):
+        assert world.current[self.machine.id].id == self.system.id
+        assert world.boot[self.machine.id] == boot_id
+        assert artifact.is_file()
+        await deploy(self)
+
+    def remote_client(*args):
+        if outcome in {"build_only", "failed"}:
+            pytest.fail("A build-only action or failed build must not contact the target")
+        return world.factory(*args)
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", remote_client)
+    monkeypatch.setattr(FakeRemote, "switch", switch)
+    monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
+    ref = reference(saved)
+    initial = client.post("/api/build-deploy/load", json=ref).json()
+    assert initial["software"] == []
+    assert initial["deploy_command_host"] == "target"
+    assert initial["targets"] == [
+        {"machine": "host1", "system": "os1"},
+        {"machine": "host1", "system": "os2"},
+    ]
+    build = "printf 'local artifact\\n' > artifact\nprintf 'build complete\\n'"
+    if outcome == "failed":
+        build = "exit 17\n touch artifact"
+    deploy = 'test ! -e artifact\necho "$AUTOBENCH_TARGET_MACHINE"\necho "$AUTOBENCH_TARGET_SYSTEM" > deployed'
+    item = {
+        "name": "Linux",
+        "source_dir": source.name,
+        "machine": "host1",
+        "system": "os1" if outcome == "current" else "os2",
+        "build_command": build,
+        "deploy_command": deploy,
+        "auto_switch": outcome != "disabled",
+    }
+    payload = {**ref, "software_revision": None, "software": [item]}
+    response = client.post("/api/build-deploy/save", json=payload)
+    assert response.status_code == 200, response.text
+    assert client.post("/api/build-deploy/save", json=payload).status_code == 409
+    assert client.post("/api/build-deploy/load", json=ref).json()["software"] == [item]
+    assert Path(saved["path"]).read_text() == saved["text"]
+    run = {**ref, "software_revision": response.json()["revision"], "name": "Linux"}
+    action = "build" if outcome == "build_only" else "build_and_deploy"
+    response = client.post("/api/build-deploy/run", json={**run, "action": action})
+    assert response.status_code == 202, response.text
+    operation = finished_operation(client, response.json())
+    assert (
+        ("host1", "switch") in world.events
+        if outcome in {"switch", "grub", "wrong_boot"}
+        else not world.events
+    )
+    assert artifact.exists() == (outcome != "failed")
+    assert not (source / "deployed").exists()
+    if outcome in {"current", "switch", "grub"}:
+        assert operation["status"] == "completed"
+        assert deployed.read_text() == f"{item['system']}\n"
+        assert operation["details"]["outputs"] == {
+            "building": "build complete\n",
+            "deploying": "host1\n",
+        }
+    elif outcome == "build_only":
+        assert operation["status"] == "completed"
+        assert not deployed.exists()
+    else:
+        assert operation["status"] == "failed"
+        assert not deployed.exists()
+    assert client.post("/api/build-deploy/load", json=ref).json()["operation"] == operation
+
+
+def test_build_deploy_rejects_missing_target(client, config, saved):
+    ref = reference(saved)
+    item = {
+        "name": "Linux",
+        "source_dir": "src",
+        "machine": "host1",
+        "system": "missing",
+        "deploy_command": "make install",
+    }
+    response = client.post(
+        "/api/build-deploy/save", json={**ref, "software_revision": None, "software": [item]}
+    )
+    assert response.status_code == 422
+    item["system"] = "os2"
+    response = client.post(
+        "/api/build-deploy/save", json={**ref, "software_revision": None, "software": [item]}
+    )
+    assert response.status_code == 200
+    config.machines[0].systems.pop()
+    Path(saved["path"]).write_text(config.model_dump_json())
+    ref = reference(client.post("/api/config/load", json={"path": saved["path"]}).json())
+    response = client.post(
+        "/api/build-deploy/run",
+        json={
+            **ref,
+            "software_revision": response.json()["revision"],
+            "name": "Linux",
+            "action": "deploy",
+        },
+    )
+    assert response.status_code == 422 and "目标系统" in response.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "listener, authority",
+    [
+        ("0.0.0.0", "192.0.2.10:8765"),
+        ("192.0.2.10", "192.0.2.10:8765"),
+        ("::", "[2001:db8::1]:8765"),
+    ],
+)
+def test_build_deploy_network_listener(tmp_path, saved, listener, authority):
+    from autobench import remote_build
+
+    ref = reference(saved)
+    origin = f"http://{authority}"
+    with TestClient(
+        create_app(base_dir=tmp_path, host=listener), base_url=origin, headers={"Origin": origin}
+    ) as network:
+        load = "/api/build-deploy/load"
+        assert network.post(load, json=ref).status_code == 200
+        assert (
+            network.post(load, json=ref, headers={"Origin": "http://other.example"}).status_code
+            == 403
+        )
+        assert network.post(load, json=ref, headers={"Host": "bad.example"}).status_code == 403
+        assert network.post(load, data=ref).status_code == 415
+        name = "测试 kernel"
+        response = network.post("/api/build-deploy/workspace-key", json={"name": name})
+        assert response.json() == {"key": remote_build.key(name)}
+        response = network.post(
+            "/api/build-deploy/save",
+            json={
+                **ref,
+                "software_revision": None,
+                "software": [{"name": name, "source_dir": ".", "build_command": "echo ok"}],
+            },
+        )
+        assert response.status_code == 200, response.text
+        run = network.post(
+            "/api/build-deploy/run",
+            json={
+                **ref,
+                "software_revision": response.json()["revision"],
+                "name": name,
+                "action": "build",
+            },
+        )
+        assert run.status_code == 202, run.text
+        op = finished_operation(network, run.json())
+        assert op["status"] == "completed", op
+        assert network.get(f"/api/build-deploy/log/{op['id']}/building").json()["text"] == "ok\n"
 
 
 def test_config_roundtrip_preserves_raw_paths_types_and_overrides(client, tmp_path):
@@ -973,3 +1158,146 @@ def test_reserved_build_environment_reports_field_error(client, saved, name):
     response = client.post("/api/config/validate", json=reference(value))
     assert response.status_code == 422
     assert response.json()["errors"][0]["path"] == ["benchmarks", 0, "env"]
+
+
+def test_standalone_build_and_private_paged_logs(client, tmp_path):
+    project = tmp_path / "standalone.yaml"
+    project.write_text("policy: {state_dir: state}\nmachines: []\nbenchmarks: []\n")
+    ref = reference(client.post("/api/config/load", json={"path": str(project)}).json())
+    assert client.post("/api/build-deploy/load", json=ref).json()["targets"] == []
+    builder = {
+        "name": "test",
+        "ssh": {
+            "host": "example",
+            "username": "example",
+            "password": "secret-password",
+            "agent": False,
+        },
+    }
+    item = {
+        "name": "test",
+        "source_dir": ".",
+        "build_command": "printf '%08188d' 1; printf 'secr'; sleep 0.05; printf 'et-password'; "
+        "printf '长%.0s' {1..12000}; echo 'build error' >&2; exit 7",
+    }
+    payload = {**ref, "software_revision": None, "software": [item], "builders": [builder]}
+    response = client.post("/api/build-deploy/save", json=payload)
+    assert response.status_code == 200, response.text
+    assert "secret-password" not in response.text
+    response = client.post(
+        "/api/build-deploy/save",
+        json={
+            **payload,
+            "software_revision": response.json()["revision"],
+            "builders": response.json()["builders"],
+        },
+    )
+    assert response.status_code == 200
+    assert "secret-password" in (tmp_path / "standalone.yaml.build-deploy.yaml").read_text()
+    run = {**ref, "software_revision": response.json()["revision"], "name": "test"}
+    result = client.post("/api/build-deploy/run", json={**run, "action": "build"})
+    assert result.status_code == 202, result.text
+    op = finished_operation(client, result.json())
+    assert op["status"] == "failed"
+    assert op["details"]["exit_codes"] == {"building": 7}
+    assert op["details"]["outputs"]["building"].endswith("build error\n")
+    url = f"/api/build-deploy/log/{op['id']}/building"
+    first = client.get(url).json()
+    second = client.get(url, params={"offset": first["offset"]}).json()
+    output = client.get(url + "?download=true").text
+    assert output == first["text"] + second["text"]
+    assert "secret-password" not in output
+    assert "********" in output
+    assert output.count("长") == 12000
+    with TestClient(create_app(base_dir=tmp_path), base_url="http://127.0.0.1") as restarted:
+        assert restarted.post("/api/build-deploy/load", json=ref).json()["operation"] == op
+        assert restarted.get(url + "?download=true").text == output
+
+
+def test_build_server_reference_validation(client, saved):
+    ref = reference(saved)
+    item = {"name": "foo", "source_dir": "src", "build_command": "true", "builder": "build"}
+    payload = {**ref, "software_revision": None, "software": [item]}
+    assert client.post("/api/build-deploy/save", json=payload).status_code == 422
+    builder = {"name": "build", "ssh": {"host": "example", "username": "build"}}
+    for builders in ([builder, builder], [dict(builder, root="relative")]):
+        response = client.post("/api/build-deploy/save", json={**payload, "builders": builders})
+        assert response.status_code == 422
+
+
+def test_software_sync_methods_and_old_config_default(client, saved):
+    ref = reference(saved)
+    item = {"name": "kernel", "source_dir": "src", "build_command": "make", "builder": "remote"}
+    builder = {"name": "remote", "ssh": {"host": "example", "username": "build"}}
+    settings = {"software": [item], "builders": [builder]}
+    Path(saved["path"] + ".build-deploy.yaml").write_text(yaml.safe_dump(settings))
+    loaded = client.post("/api/build-deploy/load", json=ref).json()
+    assert loaded["software"][0]["sync_method"] == "rsync"
+    assert loaded["sync_methods"] == ["rsync", "git", "scp"]
+    for method in ("other", "git", "scp", "rsync"):
+        item["sync_method"] = method
+        result = client.post(
+            "/api/build-deploy/save",
+            json={**ref, **settings, "software_revision": loaded["revision"]},
+        )
+        if method == "other":
+            assert result.status_code == 422
+        else:
+            assert result.status_code == 200, result.text
+            loaded = client.post("/api/build-deploy/load", json=ref).json()
+            assert loaded["software"][0]["sync_method"] == method
+
+
+def test_deploy_files_only_and_validation(client, saved, tmp_path, monkeypatch, config):
+    from autobench import build_deploy
+
+    ref = reference(saved)
+    software = {"name": "kernel", "source_dir": ".", "machine": "host1", "system": "os1"}
+    files = [
+        {"source": "modules/lib/modules", "target_dir": "/lib"},
+        {"source": "$HOME/build/vmlinuz", "target_dir": "/boot"},
+    ]
+    payload = {**ref, "software_revision": None, "software": [software]}
+    for src, dest in [
+        ("", "/lib"),
+        ("/", "/boot"),
+        ("../x", "/lib"),
+        ("a", "relative"),
+        ("a", "/boot\nother"),
+        ("file", ""),
+        ("a", "/lib/../"),
+    ]:
+        software["deploy_files"] = [{"source": src, "target_dir": dest}]
+        assert client.post("/api/build-deploy/save", json=payload).status_code == 422
+    software["deploy_files"] = files
+    response = client.post("/api/build-deploy/save", json=payload)
+    assert response.status_code == 200, response.text
+    loaded = client.post("/api/build-deploy/load", json=ref).json()
+    assert loaded["software"][0]["deploy_files"] == files
+
+    world = World(config)
+    lock = object()
+
+    async def deploy_with_lock(self, root, boot_id, deploy):
+        await deploy(lock)
+
+    async def transfer(items, source, remote, target, progress):
+        assert target is lock and remote is None
+        assert source == tmp_path
+        assert [item.model_dump() for item in items] == files
+        progress(phase="transferring", transfer_count=2)
+        progress(chunk=b"files copied\n")
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
+    monkeypatch.setattr(build_deploy, "transfer_files", transfer)
+    response = client.post(
+        "/api/build-deploy/run",
+        json={**ref, "software_revision": loaded["revision"], "name": "kernel", "action": "deploy"},
+    )
+    assert response.status_code == 202
+    result = finished_operation(client, response.json())
+    assert result["status"] == "completed", result
+    assert result["details"]["outputs"] == {"transferring": "files copied\n"}
+    log = client.get(f"/api/build-deploy/log/{result['id']}/transferring?download=true")
+    assert log.text == "files copied\n"

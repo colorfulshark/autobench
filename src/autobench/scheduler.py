@@ -52,31 +52,18 @@ def check_probe(probe: dict, *, requirements: list[str] | None = None):
         raise RemoteError("; ".join(errors))
 
 
-class Scheduler:
+class SystemSwitcher:
     def __init__(
         self,
-        store: Store,
-        run_id: str,
+        config: Config,
         *,
         client_factory: Callable | None = None,
-        report: Callable[[str], None] = print,
     ):
-        self.store = store
-        self.run_id = run_id
-        self.config = store.config(run_id)
+        self.config = config
         self.client_factory = client_factory or RemoteClient
-        self.report = report
 
     def client(self, machine: Machine, system: System | None):
         return self.client_factory(machine, system, self.config.policy)
-
-    def event(self, job: dict | None, message: str):
-        self.store.event(self.run_id, job["id"] if job else None, message)
-        label = f"{job['machine']}/{job['system']}/{job['id'][:8]}: " if job else ""
-        self.report(label + message)
-
-    def cancelled(self) -> bool:
-        return bool(self.store.run(self.run_id)["cancel_requested"])
 
     async def retry(self, operation, *, timeout: float | None = None):
         deadline = time.monotonic() + (timeout or self.config.policy.reconnect_timeout)
@@ -178,7 +165,7 @@ class Scheduler:
             )
         )
 
-    async def request_switch(self, current, probe, system, job, *, grub=None, efi_only=False):
+    def prepare_switch(self, probe, system, *, grub=None, efi_only=False):
         if probe.get("efi", {}).get("next"):
             raise RemoteError("existing BootNext conflicts with automatic switching")
         entry = probe["efi"]["entries"].get(system.boot_entry)
@@ -196,20 +183,12 @@ class Scheduler:
             if menu["next_entry"] or menu["prev_saved_entry"]:
                 raise RemoteError("existing GRUB boot selection conflicts with automatic switching")
             switch["grub"] = grub
-        key = "switch"
-        token = job["id"]
-        destination = f"switching to Boot{system.boot_entry}"
         if efi_only:
             switch["efi_only"] = True
-            key = "efi_bootstrap"
-            token += "-efi"
-            destination = (
-                f"先切换到 UEFI 启动项 Boot{system.boot_entry}，确认后使用 grubby 检索内核"
-            )
-        elif grub is not None:
-            destination += f" / GRUB {grub['id']}"
-        self.store.update(job["id"], "switching", reason=None, **{key: switch})
-        self.event(job, destination)
+        return switch
+
+    @staticmethod
+    async def submit_switch(current, probe, system, token, grub):
         try:
             await current.switch(
                 current.root(probe),
@@ -219,6 +198,69 @@ class Scheduler:
                 **({"grub": grub} if grub is not None else {}),
             )
         except (ConnectionLost, UncertainSubmission):
+            return False
+        return True
+
+    async def wait_boot(self, machine: Machine, system: System, switch: dict):
+        while time.time() < switch["deadline"]:
+            try:
+                client, probe = await self.find_current(machine, system)
+                if probe["boot_id"] != switch["previous_boot_id"]:
+                    if not self.switched_target(probe, system, switch):
+                        if switch.get("efi_only"):
+                            raise RemoteError(
+                                f"重启后未确认已进入 UEFI 启动项 Boot{system.boot_entry}"
+                            )
+                        raise RemoteError(
+                            "boot ID changed but target UEFI or GRUB entry did not match"
+                        )
+                    return client, probe
+            except (ConnectionLost, AuthenticationFailed):
+                pass
+            await asyncio.sleep(
+                min(self.config.policy.poll_interval, max(0, switch["deadline"] - time.time()))
+            )
+        raise Paused("boot timeout; reconcile the existing reboot intent before resuming")
+
+
+class Scheduler(SystemSwitcher):
+    def __init__(
+        self,
+        store: Store,
+        run_id: str,
+        *,
+        client_factory: Callable | None = None,
+        report: Callable[[str], None] = print,
+    ):
+        super().__init__(store.config(run_id), client_factory=client_factory)
+        self.store = store
+        self.run_id = run_id
+        self.report = report
+
+    def event(self, job: dict | None, message: str):
+        self.store.event(self.run_id, job["id"] if job else None, message)
+        label = f"{job['machine']}/{job['system']}/{job['id'][:8]}: " if job else ""
+        self.report(label + message)
+
+    def cancelled(self) -> bool:
+        return bool(self.store.run(self.run_id)["cancel_requested"])
+
+    async def request_switch(self, current, probe, system, job, *, grub=None, efi_only=False):
+        switch = self.prepare_switch(probe, system, grub=grub, efi_only=efi_only)
+        key = "switch"
+        token = job["id"]
+        destination = f"switching to Boot{system.boot_entry}"
+        if efi_only:
+            key = "efi_bootstrap"
+            token += "-efi"
+            destination = (
+                f"先切换到 UEFI 启动项 Boot{system.boot_entry}，确认后使用 grubby 检索内核"
+            )
+        elif grub is not None:
+            destination += f" / GRUB {grub['id']}"
+        self.store.update(job["id"], "switching", reason=None, **{key: switch})
+        self.event(job, destination)
+        if not await self.submit_switch(current, probe, system, token, grub):
             self.event(job, "reboot acknowledgement lost; checking the original reboot")
         return switch
 
@@ -272,27 +314,6 @@ class Scheduler:
         check_probe(target_probe, requirements=requirements)
         # The detached worker waits after construction/preparation, before each test.
         return target, target_probe, grub
-
-    async def wait_boot(self, machine: Machine, system: System, switch: dict):
-        while time.time() < switch["deadline"]:
-            try:
-                client, probe = await self.find_current(machine, system)
-                if probe["boot_id"] != switch["previous_boot_id"]:
-                    if not self.switched_target(probe, system, switch):
-                        if switch.get("efi_only"):
-                            raise RemoteError(
-                                f"重启后未确认已进入 UEFI 启动项 Boot{system.boot_entry}"
-                            )
-                        raise RemoteError(
-                            "boot ID changed but target UEFI or GRUB entry did not match"
-                        )
-                    return client, probe
-            except (ConnectionLost, AuthenticationFailed):
-                pass
-            await asyncio.sleep(
-                min(self.config.policy.poll_interval, max(0, switch["deadline"] - time.time()))
-            )
-        raise Paused("boot timeout; reconcile the existing reboot intent before resuming")
 
     def destination(self, job: dict) -> Path:
         return (
