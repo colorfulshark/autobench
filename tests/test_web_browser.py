@@ -4214,6 +4214,55 @@ def test_imported_yaml_enters_guided_steps_without_changing_content(browser_page
 
 
 @pytest.mark.parametrize("width", [1440, 390, 320])
+def test_toggle_system_participation(browser_page, ui_server, width):
+    from playwright.sync_api import expect
+
+    page, server = browser_page, ui_server
+    page.set_viewport_size({"width": width, "height": 1000})
+    raw = server.config.model_dump(mode="json")
+    systems = raw["machines"][0]["systems"]
+    systems[1].pop("enabled")
+    systems[1]["grub_entry"] = "advanced>kernel"
+    systems.append({"id": "os3", "boot_entry": "0003"})
+    raw["benchmarks"][0]["repetitions"] = 2
+    server.existing.write_text(yaml.safe_dump(raw))
+    ready(page, server, server.existing)
+    open_step(page, "选择系统")
+    middle = page.get_by_role("switch", name="os2 参与测试")
+    expect(middle).to_be_checked()
+    middle.press("Space")
+    expect(middle).not_to_be_checked()
+    expect(middle).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    plan = page.locator("#config-plan")
+    assert plan.locator(".plan-route li").all_text_contents() == ["os1", "os3"]
+    assert plan.locator(".plan-figure strong").text_content() == "4"
+    open_step(page, "检查运行")
+    assert page.locator(".stat-value strong").all_text_contents() == ["1", "2", "1", "4"]
+    scopes = page.locator(".review-scope").all_text_contents()
+    assert len(scopes) == 2 and "os1" in scopes[0] and "os3" in scopes[1]
+    save_draft(page)
+    expect(page.locator("#save-state")).to_have_text("已保存")
+    systems[1]["enabled"] = False
+    assert yaml.safe_load(server.existing.read_text()) == raw
+    page.reload()
+    page.locator(".review-plan-table").wait_for()
+    open_step(page, "选择系统")
+    expect(middle).not_to_be_checked()
+    page.get_by_role("switch", name="os1 参与测试").uncheck()
+    page.get_by_role("switch", name="os3 参与测试").uncheck()
+    click_primary(page)
+    expect(page.locator("#config-errors")).to_contain_text("至少启用一个系统")
+    page.locator("#config-errors").get_by_role("button").click()
+    expect(page.get_by_role("switch", name="os1 参与测试")).to_be_focused()
+    middle.check()
+    expect(page.locator("#config-errors")).to_be_hidden()
+    assert plan.locator(".plan-route li").all_text_contents() == ["os2"]
+    assert plan.locator(".plan-figure strong").text_content() == "2"
+    open_step(page, "设置测试")
+
+
+@pytest.mark.parametrize("width", [1440, 390, 320])
 def test_guided_system_order_delete_and_readd(browser_page, ui_server, width):
     page, server = browser_page, ui_server
     page.set_viewport_size({"width": width, "height": 1000})

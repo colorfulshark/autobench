@@ -126,30 +126,36 @@ export const newBenchmark = (items = []) => ({
 export function newProject() {
   return { version: 1, machines: [newMachine()], benchmarks: [newBenchmark()] };
 }
-export function counts(document) {
-  const machines = Array.isArray(document.machines) ? document.machines : [];
-  const benchmarks = Array.isArray(document.benchmarks)
-    ? document.benchmarks
+export const systemEnabled = (system) => system?.enabled !== false;
+
+export function testPlan(document) {
+  const objects = (items) => Array.isArray(items)
+    ? items.filter((item) => item && typeof item === "object")
     : [];
-  const systems = machines.reduce(
-    (n, m) => n + (Array.isArray(m?.systems) ? m.systems.length : 0),
-    0,
-  );
-  const jobs = machines.reduce(
-    (n, m) =>
-      n +
-      (m?.systems?.length || 0) *
-        benchmarks.reduce(
-          (sum, b) => sum + (Number(b?.repetitions ?? 1) || 0),
-          0,
-        ),
+  const machines = [];
+  let systems = 0;
+  for (const machine of objects(document.machines)) {
+    const configured = objects(machine.systems);
+    const enabled = configured.filter(systemEnabled);
+    // Keep the setup hint for new machines, but omit deliberately skipped ones.
+    if (configured.length && !enabled.length) continue;
+    machines.push({ id: machine.id, systems: enabled });
+    systems += enabled.length;
+  }
+  const benchmarks = objects(document.benchmarks);
+  const rounds = benchmarks.reduce(
+    (sum, b) => sum + (Number(b.repetitions ?? 1) || 0),
     0,
   );
   return {
-    machines: machines.length,
-    systems,
-    benchmarks: benchmarks.length,
-    jobs,
+    machines,
+    benchmarks,
+    totals: {
+      machines: machines.length,
+      systems,
+      benchmarks: benchmarks.length,
+      jobs: systems * rounds,
+    },
   };
 }
 export function pathParent(path) {

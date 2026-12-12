@@ -138,8 +138,13 @@ async def probe_connection(ssh: SSHConfig, connect_timeout: float = 15) -> dict:
 
 
 def validate_config(config: Config) -> Config:
+    # Keep document indices for field errors even when earlier targets are disabled.
     for mi, machine in enumerate(config.machines):
+        if not any(system.enabled for system in machine.systems):
+            continue
         for si, system in enumerate([None, *machine.systems]):
+            if system is not None and not system.enabled:
+                continue
             ssh = machine.connection(system)
             paths = [
                 *([("known_hosts", None, ssh.known_hosts)] if ssh.verify_host_key else []),
@@ -159,12 +164,14 @@ def validate_config(config: Config) -> Config:
                     raise ConfigurationFieldError(
                         f"local SSH file does not exist: {path}", location, "file_missing"
                     )
-    return config
+    return config.for_run()
 
 
 async def inspections(config: Config, selected: str | None = None) -> list[dict]:
-    machines = [m for m in config.machines if selected is None or m.id == selected]
+    machines = [m for m in config.for_run().machines if selected is None or m.id == selected]
     if not machines:
+        if any(m.id == selected for m in config.machines):
+            raise ValueError(f"机器 {selected} 没有启用参与测试的系统。")
         raise ValueError(f"unknown machine: {selected}")
     result = []
     # Only inspect the currently booted OS, without changing its boot state.

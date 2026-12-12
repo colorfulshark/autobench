@@ -60,8 +60,7 @@ def version():
 def validate(config: Path):
     """Validate YAML, source archive/checksum and local key/known_hosts paths."""
     with errors():
-        parsed = load_config(config)
-        services.validate_config(parsed)
+        parsed = services.validate_config(load_config(config))
         typer.echo(f"Valid: {len(parsed.machines)} machines, {len(parsed.benchmarks)} benchmarks")
         for benchmark in parsed.benchmarks:
             typer.echo(

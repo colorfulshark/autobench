@@ -108,6 +108,7 @@ class Store:
         self.db.close()
 
     def create(self, config: Config) -> str:
+        config = config.for_run()
         now = time.time()
         frozen = config.model_dump_json()
         output = config.policy.output_dir.absolute()

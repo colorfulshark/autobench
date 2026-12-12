@@ -480,6 +480,58 @@ def test_inspections_use_shared_read_only_logic(client, saved, config, monkeypat
     )
 
 
+def test_run_only_includes_enabled_systems(client, saved, config, monkeypatch):
+    world = World(config)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    document = saved["document"]
+    host = document["machines"][0]
+    first, second = host["systems"]
+    first.pop("enabled")  # Legacy configurations participate by default.
+    second.update(enabled=False, ssh={"client_keys": ["missing-key"]})
+    host["systems"].append({"id": "os3", "boot_entry": "0003"})
+    document["machines"].insert(0, {**host, "id": "skipped", "systems": [second]})
+    document["benchmarks"][0]["repetitions"] = 2
+    saved = client.post(
+        "/api/config/save", json={**reference(saved), "text": yaml.safe_dump(document)}
+    ).json()
+    ref = reference(saved)
+    assert client.post("/api/config/validate", json=ref).json()["machines"] == 1
+    inspection = client.post("/api/inspections", json={**ref, "kind": "doctor"})
+    result = wait_operation(client, inspection.json())
+    assert [item["machine"] for item in result] == ["host1"]
+    assert [item["id"] for item in result[0]["systems"]] == ["os1", "os3"]
+    run = client.post("/api/runs", json=ref).json()
+    assert wait_operation(client, run["operation"]) == "succeeded"
+    with closing(Store(config.policy.state_dir)) as store:
+        jobs = store.jobs(run["run_id"])
+        assert [job["system"] for job in jobs] == ["os1", "os1", "os3", "os3"]
+        assert world.starts == [job["id"] for job in jobs]
+        frozen = store.config(run["run_id"])
+        assert [m.id for m in frozen.machines] == ["host1"]
+        assert [s.id for s in frozen.machines[0].systems] == ["os1", "os3"]
+    assert yaml.safe_load(Path(saved["path"]).read_text()) == document
+
+
+def test_disabled_systems_keep_original_validation_paths(client, saved):
+    document = saved["document"]
+    first, second = document["machines"][0]["systems"]
+    first["enabled"] = False
+    second["ssh"] = {"known_hosts": "missing-hosts"}
+    saved = client.post(
+        "/api/config/save", json={**reference(saved), "text": yaml.safe_dump(document)}
+    ).json()
+    error = client.post("/api/config/validate", json=reference(saved)).json()["errors"][0]
+    assert error["path"] == ["machines", 0, "systems", 1, "ssh", "known_hosts"]
+    second["enabled"] = False
+    saved = client.post(
+        "/api/config/save", json={**reference(saved), "text": yaml.safe_dump(document)}
+    ).json()
+    for endpoint in ("/api/config/validate", "/api/runs"):
+        response = client.post(endpoint, json=reference(saved))
+        assert response.status_code == 422
+        assert "至少启用一个系统" in response.json()["detail"]
+
+
 def test_web_run_resume_uses_frozen_config_without_replay(client, saved, config, monkeypatch):
     world = World(config)
     world.crash_controller = True

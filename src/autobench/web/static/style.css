@@ -854,7 +854,7 @@ pre {
   min-height: var(--ui-height-md);
   cursor: pointer;
 }
-:is(.warmup-setting, .theme-toggle) input {
+.ui-switch input {
   appearance: none;
   position: relative;
   flex: none;
@@ -870,11 +870,11 @@ pre {
   transition: background-color var(--ui-motion-fast) var(--ui-ease),
     box-shadow var(--ui-motion-focus) var(--ui-ease);
 }
-:is(.warmup-setting, .theme-toggle) input::before,
+.ui-switch input::before,
 .menu-switch::before {
   transition: translate var(--ui-motion-focus) var(--ui-ease);
 }
-:is(.warmup-setting, .theme-toggle) input::before {
+.ui-switch input::before {
   content: "";
   display: block;
   width: 1.125rem;
@@ -882,16 +882,16 @@ pre {
   border-radius: 50%;
   background: var(--ui-surface);
 }
-:is(.warmup-setting, .theme-toggle):where(:hover) input:where(:enabled) {
+.ui-switch:where(:hover) input:where(:enabled) {
   background-color: var(--text-primary);
 }
-:is(.warmup-setting, .theme-toggle) input:checked {
+.ui-switch input:checked {
   background: var(--ui-primary);
 }
-:is(.warmup-setting, .theme-toggle):where(:hover) input:checked:where(:enabled) {
+.ui-switch:where(:hover) input:checked:where(:enabled) {
   background-color: var(--ui-primary-hover);
 }
-:is(.warmup-setting, .theme-toggle) input:checked::before {
+.ui-switch input:checked::before {
   translate: var(--ui-motion-switch-travel) 0;
 }
 .benchmark-rounds > .rounds-note {
@@ -3775,12 +3775,32 @@ main {
   padding-block: clamp(15px, 2.5cqw, 29px);
   border-bottom: 1px solid var(--ui-border-subtle);
 }
+.system-controls,
 .system-row-actions,
 .system-identity {
   display: flex;
   align-items: center;
   gap: clamp(8px, 1.5cqw, 18px);
   min-width: 0;
+}
+.system-controls {
+  gap: var(--ui-space-5);
+}
+.system-participation {
+  gap: var(--ui-space-2);
+  min-height: var(--ui-height-md);
+  margin: 0;
+  white-space: nowrap;
+}
+.system-item:has(.system-participation input:not(:checked)) {
+  & .object-title:not(:hover),
+  & .system-participation {
+    color: var(--text-secondary);
+  }
+  & .system-boot-tag[data-valid="true"] {
+    background: var(--ui-neutral-bg);
+    color: var(--ui-neutral);
+  }
 }
 .system-identity {
   gap: clamp(10px, 2.35cqw, 28px);
@@ -4068,7 +4088,7 @@ main {
     margin-top: 8px;
   }
 }
-@container (max-width: 560px) {
+@container (max-width: 40rem) {
   .systems-board {
     min-block-size: 0;
   }
@@ -4079,10 +4099,17 @@ main {
   .system-boot-tag {
     max-inline-size: 45cqw;
   }
-  .system-row-actions {
+  .system-controls {
     grid-column: 1 / -1;
-    justify-self: end;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--ui-space-2);
   }
+  .system-row-actions {
+    flex-wrap: wrap;
+  }
+}
+@container (max-width: 560px) {
   .system-options > .advanced > summary {
     min-height: 44px;
   }
@@ -4920,19 +4947,19 @@ main {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-  :is(.warmup-setting, .theme-toggle) input {
+  .ui-switch input {
     forced-color-adjust: none;
     background: Canvas;
     border: 1px solid ButtonText;
     padding: 1px;
   }
-  :is(.warmup-setting, .theme-toggle) input::before {
+  .ui-switch input::before {
     background: ButtonText;
   }
-  :is(.warmup-setting, .theme-toggle) input:checked {
+  .ui-switch input:checked {
     background: Highlight;
   }
-  :is(.warmup-setting, .theme-toggle) input:checked::before {
+  .ui-switch input:checked::before {
     background: HighlightText;
   }
 }

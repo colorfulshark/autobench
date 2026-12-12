@@ -1,5 +1,5 @@
 import { configSteps, state } from "./state.js";
-import { counts } from "./model.js";
+import { testPlan } from "./model.js";
 import { $, node, button, icon } from "./ui.js";
 import { canGoToStep, goToStep } from "./config-view.js";
 
@@ -25,14 +25,7 @@ export function renderPlan(stepLimit) {
   const root = $("config-plan");
   root.replaceChildren();
   if (!state.document || typeof state.document !== "object") return;
-  const list = (value) => (Array.isArray(value) ? value : []);
-  const machines = list(state.document.machines).filter(
-    (value) => value && typeof value === "object",
-  );
-  const benchmarks = list(state.document.benchmarks).filter(
-    (value) => value && typeof value === "object",
-  );
-  const totals = counts(state.document);
+  const { machines, benchmarks, totals } = testPlan(state.document);
   const configuredName = state.document.policy?.plan_name;
   const planName = typeof configuredName === "string" ? configuredName.trim() : "";
   const header = node("div", "plan-heading");
@@ -66,9 +59,7 @@ export function renderPlan(stepLimit) {
     group.append(
       node("div", "plan-machine-name", machine.id || "未命名机器"),
     );
-    const systems = list(machine.systems).filter(
-      (value) => value && typeof value === "object",
-    );
+    const { systems } = machine;
     if (!systems.length) group.append(node("p", "plan-empty", "尚未添加系统"));
     else {
       const route = node("ol", "plan-route");
@@ -84,7 +75,9 @@ export function renderPlan(stepLimit) {
     sequence.append(group);
   }
   if (!machines.length)
-    sequence.append(node("p", "plan-empty", "尚未添加机器"));
+    sequence.append(
+      node("p", "plan-empty", state.document.machines?.length ? "尚未启用系统" : "尚未添加机器"),
+    );
   if (machines.length > 3)
     sequence.append(
       node("p", "secondary", `另有 ${machines.length - 3} 台机器`),

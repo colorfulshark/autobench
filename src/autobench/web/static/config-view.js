@@ -23,7 +23,8 @@ import {
   newMachine,
   newSystem,
   newBenchmark,
-  counts,
+  systemEnabled,
+  testPlan,
   policyDefaults,
   pathParent,
 } from "./model.js";
@@ -810,9 +811,22 @@ function systemsBoard(machine, index) {
     down.disabled = si === systems.length - 1;
     down.setAttribute("aria-label", `下移系统 ${name}`);
     down.append(icon("arrowDown"));
+    const path = ["machines", index, "systems", si, "enabled"];
+    const participation = toggle("参与测试", systemEnabled(system), (enabled) => {
+      if (enabled)
+        state.errors = state.errors.filter((error) => error.code !== "no_enabled_system");
+      change(path, enabled);
+    });
+    participation.classList.add("ui-switch", "system-participation");
+    participation.dataset.fieldPath = JSON.stringify(path);
+    const input = participation.querySelector("input");
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", `${name} 参与测试`);
     const actions = node("div", "system-row-actions");
     actions.append(edit, remove, up, down);
-    r.append(identity, status, actions);
+    const controls = node("div", "system-controls");
+    controls.append(participation, actions);
+    r.append(identity, status, controls);
     board.append(r);
   });
   return board;
@@ -836,7 +850,7 @@ function benchmarkEditor(b, index) {
   const rounds = node("div", "benchmark-rounds");
   const warmup = node("div", "field warmup-field");
   warmup.dataset.fieldPath = JSON.stringify([...path, "warmup"]);
-  const control = node("label", "warmup-setting");
+  const control = node("label", "warmup-setting ui-switch");
   const title = node("label", "field-label", "预热");
   title.classList.add("icon-heading");
   title.prepend(icon("flame"));
@@ -1023,7 +1037,7 @@ function policyEditor() {
 }
 export function review() {
   const panel = node("section", "panel review-panel");
-  const n = counts(state.document);
+  const { machines, benchmarks, totals: n } = testPlan(state.document);
   panel.append(
     heading(
       "检查测试计划",
@@ -1047,9 +1061,9 @@ export function review() {
   }
   panel.append(stats);
   const rows = [];
-  for (const m of machines())
-    for (const s of asList(m.systems))
-      for (const b of benchmarks()) {
+  for (const m of machines)
+    for (const s of m.systems)
+      for (const b of benchmarks) {
         const scope = node("span", "review-scope");
         scope.append(
           node("span", "mono", m.id),
@@ -1475,7 +1489,8 @@ function stepProblems(step) {
         });
     });
   }
-  if (step === 1)
+  if (step === 1) {
+    let hasEnabledSystem = false;
     machines().forEach((m, i) => {
       if (!asList(m.systems).length)
         problems.push({
@@ -1483,6 +1498,7 @@ function stepProblems(step) {
           message: `请为 ${m.id} 添加至少一个系统。`,
         });
       asList(m.systems).forEach((s, j) => {
+        if (systemEnabled(s)) hasEnabledSystem = true;
         if (!/^[a-f\d]{4}$/i.test(s?.boot_entry || ""))
           problems.push({
             path: ["machines", i, "systems", j, "boot_entry"],
@@ -1499,6 +1515,13 @@ function stepProblems(step) {
           });
       });
     });
+    if (!problems.length && !hasEnabledSystem)
+      problems.push({
+        path: [],
+        code: "no_enabled_system",
+        message: "请至少启用一个系统参与测试。",
+      });
+  }
   if (step === 2) {
     if (!benchmarks().length)
       problems.push({ path: ["benchmarks"], message: "请添加至少一项测试。" });
@@ -1515,6 +1538,7 @@ function stepProblems(step) {
 const fieldNames = {
   machines: "机器",
   systems: "系统",
+  enabled: "参与测试",
   benchmarks: "测试",
   policy: "运行设置",
   plan_name: "测试计划名称",
@@ -1567,12 +1591,14 @@ export async function focusError(error) {
     }
     return;
   }
-  const path = error.path || [];
+  const path = error.code === "no_enabled_system"
+    ? ["machines", state.machine, "systems", 0, "enabled"]
+    : error.path || [];
   if (path[0] === "machines") {
     state.step = path[2] === "systems" ? 1 : 0;
     state.machine = Number(path[1]) || 0;
     state.system =
-      path[2] === "systems" && path[3] !== undefined
+      path[2] === "systems" && path[3] !== undefined && path[4] !== "enabled"
         ? Number(path[3]) || 0
         : null;
   } else if (path[0] === "benchmarks") {

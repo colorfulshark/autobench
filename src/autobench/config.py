@@ -19,6 +19,8 @@ from pydantic import (
     model_validator,
 )
 
+from autobench.errors import ConfigurationFieldError
+
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 IDENTIFIER = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 Environment = dict[StrictStr, StrictStr]
@@ -112,6 +114,7 @@ class SSHConfig(Model):
 
 class System(Model):
     id: str
+    enabled: StrictBool = True
     boot_entry: StrictStr
     grub_entry: StrictStr | None = None
     ssh: SSHOverride = Field(default_factory=SSHOverride)
@@ -244,6 +247,17 @@ class Config(Model):
     machines: Annotated[list[Machine], Field(min_length=1)]
     benchmarks: Annotated[list[Benchmark], Field(min_length=1)]
     policy: Policy = Field(default_factory=Policy)
+
+    def for_run(self) -> Config:
+        """Select test targets without modifying the editable project."""
+        machines = []
+        for machine in self.machines:
+            systems = [system for system in machine.systems if system.enabled]
+            if systems:
+                machines.append(machine.model_copy(update={"systems": systems}))
+        if not machines:
+            raise ConfigurationFieldError("请至少启用一个系统参与测试。", [], "no_enabled_system")
+        return self.model_copy(update={"machines": machines})
 
     @model_validator(mode="after")
     def identifiers(self):
