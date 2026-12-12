@@ -297,7 +297,8 @@ async function list(focusIndex) {
   clearTimeout(timer);
   selected = null;
   const token = ++version;
-  const create = primary("新建优化任务", createForm, "plus");
+  const create = primary("新建优化任务", () => createForm(tasks), "plus");
+  create.disabled = true;
   toolbar().replaceChildren(
     modelButton(),
     secondary("刷新", () => setPerformanceVisible(true), "refresh"),
@@ -307,6 +308,7 @@ async function list(focusIndex) {
     base + "/tasks?" + query() + "&path=" + encodeURIComponent(reference.path),
   );
   if (token !== version) return;
+  create.disabled = false;
   transition("list");
   notice(
     !settings.available
@@ -355,12 +357,30 @@ async function list(focusIndex) {
   if (tasks.some((t) => active(t.status))) timer = setTimeout(refreshList, 5000);
 }
 
-function createForm() {
+async function createForm(tasks) {
   clearTimeout(timer);
-  ++version;
+  const token = ++version;
+  // Runs and deployment settings may have changed since the list opened.
+  const current = await api(base + "/project", reference);
+  if (token !== version) return;
+  project = current;
   transition("form");
   toolbar().replaceChildren(secondary("返回任务列表", list, "arrowLeft"), modelButton());
   notice("");
+  const template = select([
+    ["", "不使用模板（空白配置）"],
+    ...tasks.map((t) => [t.id, [t.name, t.target, t.benchmark, when(t.created)].join(" · ")]),
+  ]);
+  const templateLabel = node("label", "field-label", "配置模板（可选）");
+  template.id = "performance-template";
+  templateLabel.htmlFor = template.id;
+  const templateHelp = "选择当前项目的历史任务会替换表单配置，保留新任务名称。";
+  const templateNote = hint(templateHelp);
+  templateNote.id = "performance-template-note";
+  templateNote.setAttribute("role", "status");
+  template.setAttribute("aria-describedby", templateNote.id);
+  const templateField = group("field", templateLabel, template, templateNote);
+  templateField.hidden = !tasks.length;
   const name = input("text");
   name.maxLength = 128;
   name.placeholder = "留空时使用目标系统和测试方法";
@@ -387,6 +407,7 @@ function createForm() {
     "perf-columns",
     panel(
       heading("测试范围", "使用当前已保存的测试配置。", null, "server"),
+      templateField,
       field("任务名称", name),
       field("初始性能数据", history),
       systems,
@@ -427,59 +448,135 @@ function createForm() {
   systems.onchange = sync;
   target.onchange = filterSoftware;
   let revision = 0;
-  fields.oninput = () => {
-    revision++;
+  let applied = "";
+  function loadingTemplate(loading) {
+    parse.disabled = loading;
+    review.inert = loading;
+    template.setAttribute("aria-busy", String(loading));
+  }
+  function selection() {
+    if (!target.value || !method.value || !goal.value.trim())
+      throw new Error("请选择测试系统、目标系统和测试方法，并填写优化目标。");
+    if (history.selectedIndex < 0) throw new Error("请重新选择初始性能数据或自动采集。");
+    return {
+      ...reference,
+      name: name.value.trim(),
+      systems: checked(systems),
+      target: target.value,
+      benchmark: method.value,
+      software: checked(software),
+      software_revision: project.software_revision,
+      initial: history.value || null,
+      goal: goal.value,
+      context: context.value,
+    };
+  }
+  function clearReview() {
     review.replaceChildren();
     parse.classList.add("primary");
     parse.classList.remove("secondary");
+  }
+  function showReview(conditions) {
+    parse.classList.remove("primary");
+    parse.classList.add("secondary");
+    review.replaceChildren(
+      authorization({ ...selection(), conditions }, async (changed) => {
+        const confirmedVersion = version, rev = revision;
+        const task = await api(base + "/tasks", { ...selection(), conditions: changed });
+        if (confirmedVersion !== version || revision !== rev) return;
+        selected = task.id;
+        try {
+          await api(taskUrl("/start"), { authorized: true });
+        } finally {
+          if (confirmedVersion === version) await detail(task.id);
+        }
+      }),
+    );
+  }
+  fields.oninput = (event) => {
+    if (event.target === template) return;
+    revision++;
+    loadingTemplate(false);
+    template.value = applied;
     notice("");
+    // Name and supplemental material do not affect the parsed metrics.
+    if (event.target === name || event.target === context) {
+      const grant = review.querySelector('input[type="checkbox"]:checked');
+      if (grant) grant.click();
+    } else {
+      clearReview();
+      if (applied) templateNote.textContent = "配置已修改，请重新解析优化目标。";
+    }
   };
   const parse = primary(
     "解析优化目标",
     async () => {
-      const token = version,
-        rev = revision;
+      const token = version, rev = revision;
       try {
-        if (!target.value || !method.value || !goal.value.trim())
-          throw new Error("请选择测试系统、目标系统和测试方法，并填写优化目标。");
-        const spec = {
-          ...reference,
-          name: name.value.trim(),
-          systems: checked(systems),
-          target: target.value,
-          benchmark: method.value,
-          software: checked(software),
-          software_revision: project.software_revision,
-          initial: history.value || null,
-          goal: goal.value,
-          context: context.value,
-        };
+        const spec = selection();
         notice("正在解析目标…");
         const conditions = await api(base + "/goals/parse", spec);
         if (token !== version || revision !== rev) return;
         notice("");
-        parse.classList.remove("primary");
-        parse.classList.add("secondary");
-        review.replaceChildren(
-          authorization({ ...spec, conditions }, async (changed) => {
-            const confirmedVersion = version;
-            const task = await api(base + "/tasks", { ...spec, conditions: changed });
-            if (confirmedVersion !== version || revision !== rev) return;
-            selected = task.id;
-            try {
-              await api(taskUrl("/start"), { authorized: true });
-            } finally {
-              if (confirmedVersion === version) await detail(task.id);
-            }
-          }),
-        );
+        templateNote.textContent = "";
+        showReview(conditions);
         review.querySelector("input,select").focus();
       } catch (e) {
-        if (token === version) notice(e.message, true);
+        if (token === version && revision === rev) notice(e.message, true);
       }
     },
     "scan",
   );
+  function applyTemplate(source) {
+    clearReview();
+    const missing = [];
+    function restore(boxes, values) {
+      for (const box of boxes.querySelectorAll("input")) box.checked = values.includes(box.value);
+    }
+    restore(systems, source?.systems || []);
+    sync();
+    target.value = source && checked(systems).includes(source.target) ? source.target : "";
+    restore(software, source?.software || []);
+    filterSoftware();
+    goal.value = source?.goal || "";
+    context.value = source?.context || "";
+    method.value = source?.benchmark ?? project.benchmarks[0] ?? "";
+    history.value = source?.initial || "";
+    templateNote.textContent = templateHelp;
+    if (!source) return;
+    for (const id of source.systems)
+      if (!project.systems.includes(id)) missing.push("系统 " + id);
+    if (!method.value) missing.push("测试方法 " + source.benchmark);
+    if (history.selectedIndex < 0) missing.push("运行记录 " + source.initial);
+    for (const id of source.software)
+      if (!checked(software).includes(id)) missing.push("软件 " + id);
+    if (missing.length) {
+      templateNote.textContent =
+        "以下配置已不可用：" + missing.join("、") + "。请核对当前配置并重新解析目标。";
+      return;
+    }
+    showReview(source.conditions);
+    templateNote.textContent = "已载入配置和验收条件。请核对后重新授权，原任务不受影响。";
+  }
+  template.onchange = async () => {
+    const key = template.value;
+    const rev = ++revision;
+    loadingTemplate(true);
+    notice(key ? "正在读取历史任务配置…" : "");
+    try {
+      const source = key ? await api(base + "/tasks/" + key + "/template", reference) : null;
+      if (rev !== revision || !view().contains(fields)) return;
+      applyTemplate(source);
+      applied = key;
+      notice("");
+    } catch (e) {
+      if (rev !== revision || !view().contains(fields)) return;
+      template.value = applied;
+      notice(e.message, true);
+    } finally {
+      if (rev === revision) loadingTemplate(false);
+    }
+  };
   view().replaceChildren(fields, row(parse), review);
   if (!project.systems.length) notice("请在测试配置中启用至少一个系统。", true);
 }
@@ -548,6 +645,10 @@ function authorization(t, submit, resume = false) {
   start.disabled = true;
   grant.onchange = () => {
     start.disabled = !grant.firstChild.checked;
+  };
+  rows.oninput = () => {
+    grant.firstChild.checked = false;
+    start.disabled = true;
   };
   return panel(
     heading("确认验收条件", "全部条件满足时达标。相对初始值提高 5% 时，变化率填写 5。"),

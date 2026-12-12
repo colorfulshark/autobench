@@ -239,6 +239,28 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         db = journal(state_dir)
         return public(reconcile(db, db.load(key)))
 
+    @router.post("/tasks/{key}/template")
+    def template(key: str, body: Project):
+        config = saved(body, check_sources=False)
+        spec = journal(config.policy.state_dir).load(key)["spec"]
+        if spec["path"] != str(files.path(body.path)):
+            raise FileNotFoundError("当前项目中未找到该优化任务")
+        # Copy only user inputs. In particular, an automatically collected
+        # baseline must not become a pinned run in the new task.
+        return {
+            field: spec[field]
+            for field in (
+                "initial",
+                "systems",
+                "target",
+                "benchmark",
+                "software",
+                "goal",
+                "context",
+                "conditions",
+            )
+        }
+
     @router.post("/tasks/{key}/delete")
     async def delete_task(key: str, state_dir: str, body: DeleteTask):
         if key in controllers:

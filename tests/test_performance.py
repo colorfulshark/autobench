@@ -175,6 +175,48 @@ def test_goal_privacy_and_authorization(api, monkeypatch):
     assert client.post(url + "/resume", params=q, json={"authorized": True}).status_code == 409
 
 
+def test_task_template_only_returns_project_inputs(api, config, tmp_path, monkeypatch):
+    from autobench.web.files import revision
+
+    client, body, q = api
+    project = dict(path=body["path"], revision=body["revision"])
+    task = client.post(API + "/tasks", json=dict(**body, context="保留的资料")).json()
+    journal = Journal(config.policy.state_dir)
+    saved = journal.load(task["id"])
+    saved.update(
+        status="stopped",
+        baseline={TARGET: {"run_id": "automatic"}},
+        iteration=3,
+        changes=[{"command": "private"}],
+    )
+    journal.save(saved)
+    monkeypatch.setattr(harness, "available", lambda: False)
+    url = API + "/tasks/" + task["id"] + "/template"
+    response = client.post(url, json=project)
+    assert response.json() == dict(
+        initial=None,
+        systems=SYSTEMS,
+        target=TARGET,
+        benchmark=body["benchmark"],
+        software=[],
+        goal=body["goal"],
+        context="保留的资料",
+        conditions=task["conditions"],
+    )
+    assert journal.load(task["id"]) == saved
+    other = tmp_path / "other.yaml"
+    text = Path(body["path"]).read_text()
+    other.write_text(text)
+    assert client.post(url, json=dict(path=str(other), revision=revision(text))).status_code == 404
+    assert client.post(url, json={**project, "revision": "0" * 64}).status_code == 409
+    assert client.post(
+        API + "/tasks/" + task["id"] + "/delete",
+        params=q,
+        json=dict(path=body["path"], updated=saved["updated"]),
+    ).is_success
+    assert client.post(url, json=project).status_code == 404
+
+
 @pytest.mark.parametrize(
     "status", ["pending", "paused", "blocked", "stopped", "succeeded", "failed"]
 )

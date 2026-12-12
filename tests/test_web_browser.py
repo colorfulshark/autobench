@@ -6151,3 +6151,121 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     expect(scope.get_by_role("button", name="新建优化任务")).to_be_focused()
     page.reload()
     page.get_by_text("暂无优化任务", exact=True).wait_for()
+
+
+@pytest.mark.parametrize(("width", "zoom"), [(1440, 100), (320, 100), (768, 200)])
+def test_performance_task_template(browser_page, ui_server, monkeypatch, width, zoom):
+    from contextlib import asynccontextmanager
+
+    from playwright.sync_api import expect
+    from test_history import completed_run
+
+    from autobench.performance import goals, harness
+    from autobench.performance.store import Journal, Settings
+    from autobench.storage import Store
+
+    page, server = browser_page, ui_server
+    state = server.config.policy.state_dir
+    with closing(Store(state)) as store:
+        run_id, _ = completed_run(store, server.config)
+    item = dict(
+        name="kernel",
+        source_dir="/src/kernel",
+        machine="server01",
+        system="os2",
+        build_command="make",
+        deploy_command="echo deploy",
+    )
+    Path(f"{server.existing}.build-deploy.yaml").write_text(yaml.safe_dump({"software": [item]}))
+    journal = Journal(state)
+    journal.settings(Settings(api_key="fixture"), save=True)
+    spec = goals.TaskSpec(
+        path=str(server.existing),
+        revision="a" * 64,
+        name="综合性能优化",
+        systems=["server01/os1", "server01/os2"],
+        target="server01/os2",
+        benchmark="ub",
+        software=["kernel"],
+        software_revision="b" * 64,
+        initial=run_id,
+        goal="单并发综合得分提高 5%",
+        context="请结合火焰图分析。",
+        conditions=[dict(copies=1, threshold=5, reference="server01/os1", aggregation="median")],
+    )
+    original = journal.new(spec, "old")
+    original.update(status="stopped", iteration=4)
+    journal.save(original)
+    obsolete = journal.new(
+        spec.model_copy(
+            update=dict(
+                name="旧测试",
+                systems=["server01/os1", "server01/removed"],
+                target="server01/removed",
+                benchmark="old-method",
+                initial="2000-01-01_00-00-00",
+            )
+        ),
+        "old",
+    )
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume):
+        async def agent(prompt):
+            return "BLOCKED: 新任务"
+
+        yield agent
+
+    monkeypatch.setattr(harness, "available", lambda: True)
+    monkeypatch.setattr(harness, "session", session)
+    page.set_viewport_size({"width": width, "height": 950})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{zoom}%'")
+    page.get_by_role("tab", name="性能工程").click()
+    page.get_by_role("button", name="新建优化任务").click()
+    scope = page.get_by_role("tabpanel", name="性能工程")
+    template = scope.get_by_label("配置模板（可选）")
+    start = scope.get_by_role("button", name="开始优化")
+    name = scope.get_by_label("任务名称")
+    name.fill("第二次优化")
+    template.select_option(obsolete["id"])
+    expect(scope.get_by_role("status").filter(has_text="以下配置")).to_contain_text("old-method")
+    expect(scope.get_by_label("优化目标系统")).to_have_value("")
+    expect(start).to_have_count(0)
+    template.select_option(original["id"])
+    expect(start).to_be_disabled()
+    expect(name).to_have_value("第二次优化")
+    expect(scope.get_by_label("初始性能数据")).to_have_value(run_id)
+    expect(scope.get_by_role("checkbox", name="server01/os1")).to_be_checked()
+    expect(scope.get_by_role("checkbox", name="server01/os2")).to_be_checked()
+    expect(scope.get_by_label("优化目标系统")).to_have_value(spec.target)
+    expect(scope.get_by_label("测试方法")).to_have_value("ub")
+    expect(scope.get_by_label("kernel")).to_be_checked()
+    expect(scope.get_by_label("统计方式")).to_have_value("median")
+    expect(scope.get_by_label("补充资料（可选）")).to_have_value(spec.context)
+    expect(scope.get_by_label("优化目标", exact=True)).to_have_value(spec.goal)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
+        page.screenshot(path=Path(output) / f"template-{width}.png", full_page=True)
+    scope.get_by_label("我已核对").check()
+    scope.get_by_label("优化目标", exact=True).fill("改用新目标")
+    expect(start).to_have_count(0)
+    template.select_option("")
+    expect(scope.get_by_label("优化目标", exact=True)).to_have_value("")
+    expect(scope.get_by_role("checkbox", name="server01/os1")).not_to_be_checked()
+    template.select_option(original["id"])
+    expect(start).to_be_disabled()
+    scope.get_by_label("我已核对").check()
+    scope.get_by_label("变化率（%）").fill("6")
+    expect(start).to_be_disabled()
+    scope.get_by_label("我已核对").check()
+    start.click()
+    scope.get_by_text("受阻", exact=True).first.wait_for(timeout=8000)
+    tasks = journal.tasks(str(server.existing))
+    assert len(tasks) == 3 and journal.load(original["id"]) == original
+    created = tasks[0]
+    assert created["id"] != original["id"] and created["iteration"] == 0
+    assert created["spec"]["conditions"][0]["threshold"] == 6
+    assert created["spec"]["name"] == "第二次优化"
+    assert created["spec"]["software_revision"] != spec.software_revision
+    assert created["spec"]["initial"] == run_id and not server.world.events

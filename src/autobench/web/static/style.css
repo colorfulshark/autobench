@@ -5027,6 +5027,9 @@ main {
 #performance-content .hint {
   margin: 0;
 }
+#performance-content #performance-template-note:not(:empty) {
+  margin-block-start: var(--ui-space-1);
+}
 #model-editor .actions {
   justify-content: end;
 }
