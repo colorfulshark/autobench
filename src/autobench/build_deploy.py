@@ -218,8 +218,10 @@ async def execute(
                 if action != "deploy" and remote.run_id != expected:
                     raise RemoteError("远程工作目录已被其他构建更新，已停止部署")
             with machine_lock(directory, machine.id):
+                # Deployment targets the EFI installation, regardless of the test kernel.
+                deploy_system = system.model_copy(update={"grub_entry": None})
                 target, verified = await prepare_target(
-                    config, machine, system, software.auto_switch, progress
+                    config, machine, deploy_system, software.auto_switch, progress
                 )
                 ssh = machine.connection(system)
                 env = {

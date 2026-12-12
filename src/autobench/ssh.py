@@ -202,9 +202,11 @@ class RemoteClient(SSHClient):
                 finally:
                     command.cancel()
                     disconnected.cancel()
-                    await asyncio.gather(command, disconnected, return_exceptions=True)
+                    result, _ = await asyncio.gather(command, disconnected, return_exceptions=True)
                     with suppress(OSError, asyncssh.Error):
                         process.stdin.write_eof()
+                    if isinstance(result, RemoteError):
+                        raise result
 
     async def run_deploy_command(
         self,
@@ -221,11 +223,25 @@ class RemoteClient(SSHClient):
         try:
             async with asyncio.timeout(timeout + 15):
                 async with connection.create_process(
-                    command, input=payload, encoding=None, stderr=asyncssh.STDOUT
+                    command, encoding=None, stderr=asyncssh.STDOUT
                 ) as process:
-                    while chunk := await process.stdout.read(8192):
-                        progress(chunk=chunk)
-                    await process.wait_closed()
+                    process.stdin.write(payload + b"\n")
+                    try:
+                        while chunk := await process.stdout.read(8192):
+                            progress(chunk=chunk)
+                        await process.wait_closed()
+                    except asyncio.CancelledError:
+                        try:
+                            async with asyncio.timeout(10):
+                                process.stdin.write_eof()
+                                while chunk := await process.stdout.read(8192):
+                                    progress(chunk=chunk)
+                                await process.wait_closed()
+                                if process.returncode is None:
+                                    raise ConnectionLost()
+                        except (TimeoutError, OSError, asyncssh.Error, ConnectionLost) as exc:
+                            raise RemoteError("无法确认部署命令已停止，请检查目标系统") from exc
+                        raise
                     if process.returncode is None:
                         raise ConnectionLost("未收到测试系统的部署命令退出码")
                     return process.returncode

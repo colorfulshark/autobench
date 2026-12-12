@@ -132,6 +132,19 @@ async def pipe_archive(sender, receiver, progress):
         if sent is None:
             raise RemoteError("目标端在传输完成前关闭了连接")
         return sent
+    except asyncio.CancelledError:
+        # End the archive before releasing the deployment lock. A truncated
+        # stream makes tar exit without waiting for more input.
+        pump.cancel()
+        try:
+            async with asyncio.timeout(10):
+                receiver.stdin.write_eof()
+                await receiver.wait_closed()
+                if receiver.returncode is None:
+                    raise ConnectionLost()
+        except (TimeoutError, OSError, asyncssh.Error, ConnectionLost) as exc:
+            raise RemoteError("无法确认文件解压已停止，请检查目标系统") from exc
+        raise
     finally:
         for task in tasks:
             task.cancel()

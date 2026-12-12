@@ -441,7 +441,10 @@
               </div>
             </section>
             <section id="build-result" class="panel" aria-labelledby="build-result-title" hidden>
-              <h2 id="build-result-title">最近一次任务</h2>
+              <div class="section-heading">
+                <h2 id="build-result-title">最近一次任务</h2>
+                <button id="build-cancel" type="button" class="button danger" hidden>取消任务</button>
+              </div>
               <p id="build-operation-status" role="status" tabindex="-1"></p>
               <p id="build-operation-error" class="callout error" role="alert" hidden></p>
               <p id="build-operation-info" class="hint"></p>
@@ -645,7 +648,7 @@
             <p id="build-remote-help" class="hint" hidden>远程构建信息可通过 AUTOBENCH_BUILD_HOST、AUTOBENCH_BUILD_PORT、AUTOBENCH_BUILD_USER、AUTOBENCH_BUILD_DIR 和 AUTOBENCH_BUILD_ID 获取。AUTOBENCH_BUILD_DIR 是构建服务器上的路径。</p>
           </div>
           <label class="toggle build-wide">
-            <input id="build-auto-switch" type="checkbox" />部署前，系统不匹配时自动重启并切换至目标系统
+            <input id="build-auto-switch" type="checkbox" />部署前，EFI 启动项不匹配时自动重启并切换至目标系统
           </label>
         </div>
         <p id="build-editor-error" class="callout error" role="alert" hidden></p>

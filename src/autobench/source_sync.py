@@ -15,6 +15,7 @@ import socket
 import stat
 import subprocess
 import sys
+import threading
 import time
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
@@ -79,7 +80,7 @@ def git_entries(source, ignored, previous, commit):
             yield name, ["link", 0o777, mtime, target], 0
 
 
-def worktree_entries(source, ignored):
+def worktree_entries(source, ignored, check_cancel):
     def scan(parent):
         for path in sorted(parent.iterdir()):
             relative = path.relative_to(source)
@@ -95,8 +96,12 @@ def worktree_entries(source, ignored):
                     raise ValueError(f"符号链接指向源码目录外，请排除此路径：{relative}")
             elif stat.S_ISREG(info.st_mode):
                 kind, size = "file", info.st_size
+                digest = hashlib.sha256()
                 with path.open("rb") as stream:
-                    value = hashlib.file_digest(stream, "sha256").hexdigest()
+                    for chunk in iter(lambda: stream.read(262144), b""):
+                        check_cancel()
+                        digest.update(chunk)
+                value = digest.hexdigest()
             else:
                 raise ValueError(f"不支持此文件类型，请排除此路径：{relative}")
             yield str(relative), [kind, info.st_mode & 0o777, info.st_mtime_ns, value], size
@@ -106,12 +111,17 @@ def worktree_entries(source, ignored):
     yield from scan(source)
 
 
-def inventory(source, directory, run_id, excludes, protected, dirty, method):
+def inventory(source, directory, run_id, excludes, protected, dirty, method, stop=None):
     previous = build_worker.manifest(directory / "manifest.gz")
     old = previous["files"]
     patterns = [p.rstrip("/") for p in excludes if p.strip()]
 
+    def check_cancel():
+        if stop is not None and stop.is_set():
+            raise asyncio.CancelledError
+
     def ignored(path):
+        check_cancel()
         return (
             path.name == ".git"
             or source / path in protected
@@ -123,7 +133,7 @@ def inventory(source, directory, run_id, excludes, protected, dirty, method):
         commit = git(source, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
         entries = git_entries(source, ignored, old, commit)
     else:
-        entries = worktree_entries(source, ignored)
+        entries = worktree_entries(source, ignored, check_cancel)
     files = {}
     changed = {}
     size = count = 0
@@ -136,6 +146,7 @@ def inventory(source, directory, run_id, excludes, protected, dirty, method):
             if entry[0] == "file":
                 changed[name] = (length, entry[3])
                 size += length
+    check_cancel()
     with gzip.open(directory / "next.gz", "wt", compresslevel=1) as stream:
         json.dump(
             {
@@ -306,7 +317,8 @@ async def transfer(conn, sftp, source, job, directory, software, protected, info
         raise RemoteError(f"构建服务器未安装 {method}，请安装或更换同步方式")
     if info["manifest"]:
         await sftp.get(job / "base.gz", directory / "manifest.gz")
-    changed, stats, commit = await asyncio.to_thread(
+    stop = threading.Event()
+    scan = asyncio.to_thread(
         inventory,
         source,
         directory,
@@ -315,7 +327,16 @@ async def transfer(conn, sftp, source, job, directory, software, protected, info
         protected | {directory},
         info["dirty"],
         method,
+        stop,
     )
+    # Cancelling to_thread alone leaves it scanning after the temp directory is removed.
+    task = asyncio.create_task(scan)
+    try:
+        changed, stats, commit = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        stop.set()
+        await asyncio.gather(task, return_exceptions=True)
+        raise
     progress(sync=stats, git_commit=commit)
     if changed:
         if method == "rsync":

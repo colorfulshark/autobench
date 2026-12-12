@@ -36,7 +36,7 @@ from autobench.config import (
     load_config_text,
     resolve_ssh_paths,
 )
-from autobench.errors import AutoBenchError, ConfigurationFieldError
+from autobench.errors import AutoBenchError, ConfigurationFieldError, RemoteError
 from autobench.reports import ReportMetric, ScoreAggregation, build_report, report_workbook
 from autobench.source_sync import SyncMethod
 from autobench.storage import RUN_ID_PATTERN, Store
@@ -125,6 +125,10 @@ class RunSoftwareBody(SavedBody):
     operation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
+class CancelSoftwareBody(Body):
+    operation_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
 class ControlBody(Body):
     state_dir: str
 
@@ -195,6 +199,7 @@ class Operations:
     def __init__(self, clean: Callable):
         self.records: dict[str, dict] = {}
         self.tasks: set[asyncio.Task] = set()
+        self.builds: dict[str, tuple[build_log.Journal, asyncio.Task | None]] = {}
         self.active: set[tuple[str, str]] = set()
         self.clean = clean
         self.stopping = False
@@ -229,6 +234,7 @@ class Operations:
             record["details"] = details
         if journal:
             journal.start(record)
+            self.builds[operation_id] = (journal, None)
         # Keep transient operations bounded; durable run history lives in SQLite.
         completed = [k for k, v in self.records.items() if v["status"] != "running"]
         for old in completed[: max(0, len(self.records) - 199)]:
@@ -239,6 +245,9 @@ class Operations:
 
         async def work():
             try:
+                if journal:
+                    # Register after the first step so cancellation cannot skip cleanup.
+                    self.builds[operation_id] = (journal, asyncio.current_task())
                 result = await factory()
                 if kind in {"discover", "doctor"}:
                     for item in result:
@@ -269,7 +278,8 @@ class Operations:
                 record["result"] = result
                 record["status"] = "completed"
             except asyncio.CancelledError:
-                record["status"] = "stopped"
+                requested = journal and journal.details.get("cancel_requested")
+                record["status"] = "cancelled" if requested else "stopped"
                 raise
             except Exception as exc:
                 record["status"] = "failed"
@@ -278,6 +288,7 @@ class Operations:
                 if key:
                     self.active.discard(key)
                 if journal:
+                    del self.builds[operation_id]
                     journal.finish()
 
         task = asyncio.create_task(work())
@@ -285,11 +296,29 @@ class Operations:
         task.add_done_callback(self.tasks.discard)
         return dict(record)
 
+    def cancel_build(self, operation_id: str):
+        record = self.records.get(operation_id)
+        if not record or record["kind"] != "build_deploy":
+            raise HTTPException(404, "找不到构建部署任务")
+        if record["status"] == "cancelled":
+            return record
+        if operation_id not in self.builds or self.stopping:
+            raise HTTPException(409, "任务已结束或服务正在退出，请刷新核实状态")
+        journal, task = self.builds[operation_id]
+        if not journal.details.get("cancel_requested"):
+            journal.progress(
+                cancel_requested=True, cancel_stage=journal.details["phase"], recoverable=False
+            )
+            if task:
+                task.cancel()
+        return record
+
     async def stop(self):
         self.stopping = True
         tasks = list(self.tasks)
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
@@ -775,17 +804,54 @@ def create_app(
                 remote.root = PurePosixPath(details["work_dir"]).parent
                 journal.replay = True
         log_dirs[run_id] = directory / run_id
+
+        async def execute():
+            try:
+                if details.get("cancel_requested"):
+                    raise asyncio.CancelledError
+                await build_deploy.execute(
+                    parsed,
+                    software,
+                    source,
+                    body.action,
+                    journal.progress,
+                    remote,
+                    protected,
+                    resume,
+                )
+            except asyncio.CancelledError:
+                # A service shutdown only detaches the watcher. An explicit cancellation
+                # must also stop the detached worker, including a recovered submission.
+                if (
+                    remote
+                    and details.get("cancel_requested")
+                    and details.get("submitted")
+                    and not details.get("remote_ended")
+                ):
+                    code = await remote.cancel()
+                    if code is not None:
+                        # Completion can win the race with the stop request. Keep the
+                        # actual build result, but never proceed to deployment.
+                        journal.progress(exit_code=code)
+                        if code:
+                            raise RemoteError(f"构建命令失败，退出码 {code}")
+                        if body.action == "build":
+                            return
+                raise
+
         return operations.start(
             "build_deploy",
-            lambda: build_deploy.execute(
-                parsed, software, source, body.action, journal.progress, remote, protected, resume
-            ),
+            execute,
             key=key,
             details=details,
             operation_id=run_id,
             journal=journal,
             created=previous["created"] if resume else None,
         )
+
+    @app.post("/api/build-deploy/cancel", status_code=202)
+    async def cancel_software(body: CancelSoftwareBody):
+        return operations.cancel_build(body.operation_id)
 
     @app.get("/api/build-deploy/log/{operation_id}/{phase}")
     def build_output(

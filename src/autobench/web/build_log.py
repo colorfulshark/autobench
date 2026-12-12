@@ -71,7 +71,11 @@ class Journal:
             self.decoder.reset()
         path = self.job / (phase + ".log")
         if self.replay:
-            if not chunk and final and self.details.get("recoverable"):
+            if (
+                not chunk
+                and final
+                and (self.details.get("recoverable") or self.details.get("cancel_requested"))
+            ):
                 return
             self.replay = False
             self.details["outputs"].clear()

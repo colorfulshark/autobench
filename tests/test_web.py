@@ -52,25 +52,43 @@ def finished_operation(client, operation):
 
 
 @pytest.mark.parametrize(
-    "outcome", ["build_only", "current", "switch", "grub", "wrong_boot", "disabled", "failed"]
+    "outcome",
+    [
+        "build_only",
+        "current",
+        "switch",
+        "same_efi",
+        "other_efi",
+        "wrong_boot",
+        "disabled",
+        "failed",
+    ],
 )
 def test_build_deploy_uses_saved_target_and_stops_on_failure(
     client, config, saved, monkeypatch, outcome, tmp_path, target_home
 ):
-    if outcome == "grub":
+    if outcome in {"same_efi", "other_efi"}:
         first, second = config.machines[0].systems
         first.grub_entry, second.grub_entry = "kernel-one", "kernel-two"
         second.boot_entry = first.boot_entry
         Path(saved["path"]).write_text(config.model_dump_json())
         saved = client.post("/api/config/load", json={"path": saved["path"]}).json()
     world = World(config)
+    if outcome == "other_efi":
+        world.current["host1"] = first.model_copy(update={"boot_entry": "0004"})
+    original_probe = FakeRemote.probe
     original_switch = FakeRemote.switch
     source = tmp_path / "Linux sources; literal "
     source.mkdir()
     artifact = source / "artifact"
     deployed = target_home / "deployed"
 
+    async def probe(self, requirements=None, *, grub=False, grub_boot_entry=None):
+        assert not grub and grub_boot_entry is None
+        return await original_probe(self, requirements)
+
     async def switch(self, *args, **kwargs):
+        assert kwargs.get("grub") is None
         assert artifact.read_text() == "local artifact\n"
         try:
             await original_switch(self, *args, **kwargs)
@@ -79,7 +97,11 @@ def test_build_deploy_uses_saved_target_and_stops_on_failure(
                 world.current[self.machine.id] = self.machine.systems[0]
 
     async def deploy_with_lock(self, root, boot_id, deploy):
-        assert world.current[self.machine.id].id == self.system.id
+        current = world.current[self.machine.id]
+        assert current.boot_entry == self.system.boot_entry
+        if outcome in {"same_efi", "other_efi"}:
+            assert current.grub_entry == "kernel-one"
+            assert self.system.id == "os2"
         assert world.boot[self.machine.id] == boot_id
         assert artifact.is_file()
         await deploy(self)
@@ -90,6 +112,7 @@ def test_build_deploy_uses_saved_target_and_stops_on_failure(
         return world.factory(*args)
 
     monkeypatch.setattr("autobench.scheduler.RemoteClient", remote_client)
+    monkeypatch.setattr(FakeRemote, "probe", probe)
     monkeypatch.setattr(FakeRemote, "switch", switch)
     monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
     ref = reference(saved)
@@ -111,7 +134,7 @@ def test_build_deploy_uses_saved_target_and_stops_on_failure(
         "system": "os1" if outcome == "current" else "os2",
         "build_command": build,
         "deploy_command": deploy,
-        "auto_switch": outcome != "disabled",
+        "auto_switch": outcome not in {"disabled", "same_efi"},
     }
     payload = {**ref, "software_revision": None, "software": [item]}
     response = client.post("/api/build-deploy/save", json=payload)
@@ -124,14 +147,11 @@ def test_build_deploy_uses_saved_target_and_stops_on_failure(
     response = client.post("/api/build-deploy/run", json={**run, "action": action})
     assert response.status_code == 202, response.text
     operation = finished_operation(client, response.json())
-    assert (
-        ("host1", "switch") in world.events
-        if outcome in {"switch", "grub", "wrong_boot"}
-        else not world.events
-    )
+    switched = outcome in {"switch", "other_efi", "wrong_boot"}
+    assert world.events == ([("host1", "switch")] if switched else [])
     assert artifact.exists() == (outcome != "failed")
     assert not (source / "deployed").exists()
-    if outcome in {"current", "switch", "grub"}:
+    if outcome in {"current", "switch", "same_efi", "other_efi"}:
         assert operation["status"] == "completed"
         assert deployed.read_text() == f"{item['system']}\n"
         assert operation["details"]["outputs"] == {
@@ -145,6 +165,132 @@ def test_build_deploy_uses_saved_target_and_stops_on_failure(
         assert operation["status"] == "failed"
         assert not deployed.exists()
     assert client.post("/api/build-deploy/load", json=ref).json()["operation"] == operation
+
+
+@pytest.mark.parametrize("phase", ["building", "switching", "transferring", "deploying"])
+def test_cancel_build_deploy(client, config, saved, tmp_path, target_home, monkeypatch, phase):
+    import os
+
+    world = World(config)
+    entered = threading.Event()
+
+    async def pause(*args, **kwargs):
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def transfer(files, source, remote, connection, progress):
+        progress(phase="transferring")
+        await pause()
+
+    async def deploy_with_lock(self, root, boot_id, deploy):
+        await deploy(self)
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    monkeypatch.setattr("autobench.scheduler.SystemSwitcher.wait_boot", pause)
+    monkeypatch.setattr("autobench.build_deploy.transfer_files", transfer)
+    monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy_with_lock, raising=False)
+    ref = reference(saved)
+    command = "echo $$ > shell.pid; echo running; sleep 30; touch finished"
+    item = {
+        "name": "kernel",
+        "source_dir": str(tmp_path),
+        "machine": "host1",
+        "system": "os2" if phase == "switching" else "os1",
+        "auto_switch": True,
+        "build_command": command,
+        "deploy_command": command if phase == "deploying" else "touch finished",
+        "deploy_files": [{"source": "file", "target_dir": "/tmp"}]
+        if phase == "transferring"
+        else [],
+    }
+    response = client.post(
+        "/api/build-deploy/save", json={**ref, "software_revision": None, "software": [item]}
+    )
+    run = {
+        **ref,
+        "software_revision": response.json()["revision"],
+        "name": "kernel",
+        "action": "build_and_deploy" if phase == "building" else "deploy",
+    }
+    operation = client.post("/api/build-deploy/run", json=run).json()
+    url = "/api/build-deploy/cancel"
+    cancel = {"operation_id": operation["id"]}
+    assert client.post(url, json={"operation_id": "0" * 32}).status_code == 404
+    if phase in {"building", "deploying"}:
+        deadline = time.monotonic() + 5
+        while "running" not in operation["details"]["outputs"].get(phase, ""):
+            assert time.monotonic() < deadline and operation["status"] == "running", operation
+            time.sleep(0.02)
+            operation = client.get("/api/operations/" + operation["id"]).json()
+    else:
+        assert entered.wait(5)
+    response = client.post(url, json=cancel)
+    assert response.status_code == 202 and response.json()["details"]["cancel_requested"]
+    assert client.post(url, json=cancel).status_code == 202
+    result = finished_operation(client, operation)
+    assert result["status"] == "cancelled", result
+    assert result["details"]["phase"] == phase
+    assert not result["details"]["recoverable"]
+    assert client.post("/api/build-deploy/load", json=ref).json()["operation"] == result
+    assert not (tmp_path / "finished").exists() and not (target_home / "finished").exists()
+    if phase in {"building", "deploying"}:
+        home = tmp_path if phase == "building" else target_home
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((home / "shell.pid").read_text()), 0)
+        assert result["details"]["outputs"][phase] == "running\n"
+    assert not client.app.state.operations.active
+
+
+@pytest.mark.parametrize("outcome", ["unreachable", "completed", "failed"])
+def test_cancel_reconnecting_build_checks_remote_result(client, saved, monkeypatch, outcome):
+    from autobench import remote_build
+    from autobench.errors import ConnectionLost
+
+    ready = threading.Event()
+
+    async def reconnect(self, *args):
+        self.progress(phase="reconnecting", submitted=True)
+        ready.set()
+        await asyncio.Event().wait()
+
+    async def cancel(self):
+        if outcome == "unreachable":
+            return await original_cancel(self)
+        self.progress(phase="building")
+        return 0 if outcome == "completed" else 1
+
+    def offline(self):
+        raise ConnectionLost("offline")
+
+    original_cancel = remote_build.RemoteBuild.cancel
+    monkeypatch.setattr(remote_build.RemoteBuild, "run", reconnect)
+    monkeypatch.setattr(remote_build.RemoteBuild, "cancel", cancel)
+    monkeypatch.setattr(remote_build.SSHClient, "connection", offline)
+    ref = reference(saved)
+    item = {"name": "demo", "source_dir": ".", "build_command": "true", "builder": "remote"}
+    builder = {"name": "remote", "ssh": {"host": "example", "username": "build"}}
+    response = client.post(
+        "/api/build-deploy/save",
+        json={**ref, "software_revision": None, "software": [item], "builders": [builder]},
+    )
+    run = {
+        **ref,
+        "software_revision": response.json()["revision"],
+        "name": "demo",
+        "action": "build",
+    }
+    operation = client.post("/api/build-deploy/run", json=run).json()
+    assert ready.wait(5)
+    cancel_body = {"operation_id": operation["id"]}
+    assert client.post("/api/build-deploy/cancel", json=cancel_body).status_code == 202
+    result = finished_operation(client, operation)
+    assert not result["details"]["recoverable"]
+    assert result["status"] == ("completed" if outcome == "completed" else "failed")
+    if outcome == "unreachable":
+        assert "无法确认远程任务已停止" in result["error"]
+    else:
+        assert result["details"]["exit_codes"]["building"] == int(outcome == "failed")
+    assert client.post("/api/build-deploy/cancel", json=cancel_body).status_code == 409
 
 
 def test_build_deploy_rejects_missing_target(client, config, saved):

@@ -61,6 +61,7 @@ async def rpc(conn, action, root, run_id=""):
             "prepare": ("root", "dirty", "manifest", "tools"),
             "start": ("pid",),
             "check": ("id", "phase"),
+            "cancel": ("id", "phase", "ended"),
             "discard": ("discarded",),
             "latest": ("id", "root"),
         }
@@ -176,13 +177,54 @@ class RemoteBuild:
                 async with sftp.open(self.job / filename, "wb") as stream:
                     await stream.write(text.encode())
 
+    async def read_output(self, sftp, state):
+        if state["phase"] == "building" and await sftp.exists(self.job / "output"):
+            # A single request per read leaves no parallel SFTP tasks behind on cancel.
+            async with sftp.open(self.job / "output", "rb", block_size=None) as stream:
+                while chunk := await stream.read(
+                    min(262144, sftp.limits.max_read_len), self.offset
+                ):
+                    self.progress(chunk=chunk)
+                    self.offset += len(chunk)
+
+    @staticmethod
+    def exit_code(state):
+        if state.get("error"):
+            raise RemoteError(state["error"])
+        if not isinstance(state.get("exit_code"), int):
+            raise RemoteError("远程构建助手未返回退出码")
+        return state["exit_code"]
+
+    async def cancel(self) -> int | None:
+        confirmed = False
+        try:
+            async with asyncio.timeout(20), self.client.connection() as conn:
+                state = await rpc(conn, "cancel", self.root, self.run_id)
+                if (
+                    state["id"] != self.run_id
+                    or state["phase"] not in {"syncing", "building"}
+                    or not isinstance(state["ended"], (int, float))
+                ):
+                    raise RemoteError("远程任务状态不匹配")
+                self.progress(phase=state["phase"], remote_ended=state["ended"])
+                confirmed = True
+                async with conn.start_sftp_client() as sftp:
+                    await self.read_output(sftp, state)
+        except Exception as exc:
+            if not confirmed:
+                raise RemoteError(
+                    f"无法确认远程任务已停止，请在构建服务器核实任务 {self.run_id}。不会继续部署。"
+                ) from exc
+            self.progress(log_incomplete=True)
+        return None if state.get("cancelled") else self.exit_code(state)
+
     async def watch(self, conn):
         async with conn.start_sftp_client() as sftp:
             last_check = time.monotonic()
             missing = 0
             while True:
                 try:
-                    async with sftp.open(self.job / "status.json", "rb") as stream:
+                    async with sftp.open(self.job / "status.json", "rb", block_size=None) as stream:
                         state = json.loads(await stream.read(16384))
                 except (ValueError, TypeError) as exc:
                     raise RemoteError("远程构建助手返回了无效的状态文件") from exc
@@ -210,19 +252,13 @@ class RemoteBuild:
                 ):
                     raise RemoteError("远程任务状态不匹配")
                 self.progress(phase=state["phase"], remote_started=state["started"])
-                if state["phase"] == "building" and await sftp.exists(self.job / "output"):
-                    async with sftp.open(self.job / "output", "rb") as stream:
-                        while chunk := await stream.read(262144, self.offset):
-                            self.progress(chunk=chunk)
-                            self.offset += len(chunk)
+                await self.read_output(sftp, state)
                 self.disconnected_at = None
                 if "ended" in state:
                     self.progress(remote_ended=state["ended"], recoverable=False)
-                    if state.get("error"):
-                        raise RemoteError(state["error"])
-                    if not isinstance(state.get("exit_code"), int):
-                        raise RemoteError("远程构建助手未返回退出码")
-                    return state["exit_code"]
+                    if state.get("cancelled"):
+                        raise RemoteError("远程构建已取消")
+                    return self.exit_code(state)
                 if time.monotonic() - last_check > 30:
                     await rpc(conn, "check", self.root, self.run_id)
                     last_check = time.monotonic()

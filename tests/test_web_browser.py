@@ -164,7 +164,7 @@ def test_build_deploy_editor_and_reload(
     assert "在目标测试系统" in editor.locator("#deploy-script-help").inner_text()
     editor.get_by_label("构建命令", exact=True).fill(build)
     editor.get_by_label("部署命令", exact=True).fill(deploy)
-    editor.get_by_role("checkbox", name="系统不匹配时自动重启并切换至目标系统").check()
+    editor.get_by_role("checkbox", name="EFI 启动项不匹配时自动重启并切换至目标系统").check()
     assert editor.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
     if output := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
         page.screenshot(
@@ -192,7 +192,8 @@ def test_build_deploy_editor_and_reload(
     assert f"在 AutoBench 主机的源码目录 {source} 执行" in description.inner_text()
     assert "部署目标为 server01 / os2" in description.inner_text()
     assert "部署命令将在目标测试系统" in description.inner_text()
-    assert "部署前，系统不匹配时将重启目标机器" in description.inner_text()
+    assert "部署前只核对 EFI 启动项" in description.inner_text()
+    assert "将重启目标机器，使用目标 EFI 的默认 GRUB 启动项" in description.inner_text()
     if width == 1440 and (output := os.getenv("AUTOBENCH_UI_SCREENSHOTS")):
         page.screenshot(path=Path(output) / "build-confirm-local.png", animations="disabled")
     confirmation.get_by_role("button", name="开始执行").click()
@@ -215,6 +216,46 @@ def test_build_deploy_editor_and_reload(
         page.screenshot(
             path=Path(output) / f"build-deploy-{width}.png", animations="disabled", full_page=True
         )
+
+
+@pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])
+def test_cancel_running_build(browser_page, ui_server, width, text_size):
+    from playwright.sync_api import expect
+
+    page, server = browser_page, ui_server
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    page.evaluate(f"document.documentElement.style.fontSize = '{text_size}%'")
+    page.get_by_role("tab", name="构建部署").click()
+    page.get_by_role("button", name="添加软件").click()
+    editor = page.get_by_role("dialog", name="添加软件")
+    editor.get_by_label("软件名称").fill("demo")
+    editor.get_by_label("源码目录").fill(str(server.root))
+    editor.get_by_label("构建命令", exact=True).fill("echo running; sleep 30")
+    editor.get_by_role("button", name="保存软件").click()
+    build = page.get_by_role("button", name="仅构建")
+    build.click()
+    page.get_by_role("button", name="开始执行").click()
+    expect(page.locator("#build-output")).to_contain_text("running")
+    page.locator("#build-refresh").click()
+    cancel = page.get_by_role("button", name="取消任务")
+    cancel.click()
+    dialog = page.get_by_role("dialog", name="取消任务")
+    expect(dialog).to_contain_text("demo")
+    expect(dialog.get_by_role("button", name="继续执行")).to_be_focused()
+    assert dialog.evaluate("el => el.scrollWidth <= el.clientWidth + 1")
+    page.keyboard.press("Escape")
+    expect(cancel).to_be_focused()
+    expect(build).to_be_disabled()
+    cancel.press("Enter")
+    dialog.get_by_role("button", name="确认取消").click()
+    expect(page.locator("#build-operation-status")).to_contain_text("已取消")
+    expect(cancel).to_be_hidden()
+    expect(build).to_be_enabled()
+    page.reload()
+    expect(page.locator("#build-operation-status")).to_contain_text("已取消")
+    expect(page.locator("#build-output")).to_contain_text("running")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 @pytest.mark.parametrize(("width", "text_size"), [(1440, 100), (320, 100), (768, 200)])

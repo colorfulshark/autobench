@@ -11,6 +11,7 @@ import json
 import os
 import platform
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -721,7 +722,11 @@ def hold_deployment_lock(payload):
 def deployment_script():
     # Read the complete payload before executing anything. Commands which read
     # stdin must not consume the remainder of the script.
-    payload = json.load(sys.stdin.buffer)
+    payload = json.loads(sys.stdin.buffer.readline())
+    # The controller keeps stdin open as a cancellation channel. A lost
+    # connection also closes it, so the shell cannot outlive the deployment.
+    if select.select([sys.stdin], [], [], 0)[0]:
+        return 130
     with tempfile.TemporaryFile() as script:
         script.write(payload["script"].encode())
         script.seek(0)
@@ -736,9 +741,13 @@ def deployment_script():
             start_new_session=True,
         )
         try:
-            status = process.wait(timeout=payload["timeout"])
-            return status if status >= 0 else 128 - status
-        except subprocess.TimeoutExpired:
+            deadline = time.monotonic() + payload["timeout"]
+            while (remaining := deadline - time.monotonic()) > 0:
+                status = process.poll()
+                if status is not None:
+                    return status if status >= 0 else 128 - status
+                if select.select([sys.stdin], [], [], min(remaining, 0.2))[0]:
+                    return 130
             print("测试系统上的部署命令运行超时，已终止", file=sys.stderr)
             return 124
         finally:

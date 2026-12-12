@@ -186,9 +186,16 @@ function renderOperation() {
   $("build-result").hidden = !operation;
   if (!operation) return;
   const { details, status, error } = operation;
-  const label = status === "running" ? phases[details.phase] : {
-    completed: "已完成", failed: "失败", stopped: "跟踪已中断",
+  const label = status === "running" ? (details.cancel_requested ? "正在取消" : phases[details.phase]) : {
+    completed: "已完成", failed: "失败", stopped: "跟踪已中断", cancelled: "已取消",
   }[status];
+  $("build-cancel").hidden = status !== "running";
+  $("build-cancel").disabled = Boolean(details.cancel_requested);
+  if ($("build-confirm").open && requestedAction?.action === "cancel" &&
+      (status !== "running" || details.cancel_requested)) {
+    $("build-confirm").close();
+    $("build-operation-status").focus({ preventScroll: true });
+  }
   const target = details.action === "build" ? details.builder || "AutoBench 主机" : `${details.machine} / ${details.system}`;
   message("build-operation-status", `${details.name} · ${target} · ${actions[details.action][1]} · ${label}`);
   const stage = stageNames[details.error_stage];
@@ -196,6 +203,8 @@ function renderOperation() {
   $("build-recover").hidden = !details.recoverable || status === "running";
   const seconds = Math.max(0, (details.finished || Date.now() / 1000) - operation.created);
   const info = [`用时 ${seconds.toFixed(1)} 秒`];
+  if (details.cancel_stage) info.push(`请求取消时的阶段：${stageNames[details.cancel_stage] || details.cancel_stage}`);
+  if (details.log_incomplete) info.push("日志未完整取回，请在构建服务器查看原始输出。");
   if (details.builder) info.push(`构建服务器 ${details.builder}（${details.host}）`);
   if (details.sync_method) info.push(`源码同步方式 ${syncNames[details.sync_method]}`);
   if (details.git_commit) info.push(`Git 提交 ${details.git_commit}`);
@@ -221,7 +230,7 @@ function renderOperation() {
   renderActions();
 }
 
-function poll(request) {
+function poll(request, failures = 0) {
   clearTimeout(pollTimer);
   if (!visible || operation?.status !== "running") return;
   pollTimer = setTimeout(async () => {
@@ -229,14 +238,16 @@ function poll(request) {
       const result = await api(`/api/operations/${operation.id}`);
       if (request !== generation) return;
       operation = result;
+      if (failures) message("build-load-status", "");
       renderOperation();
       poll(request);
     } catch (error) {
       if (request !== generation) return;
       if (error.status === 404) return refresh();
-      message("build-load-status", `无法获取任务状态：${error.message}。请刷新核实。`, "error");
+      message("build-load-status", `任务状态可能已过期，正在重试：${error.message}`, "error");
+      poll(request, failures + 1);
     }
-  }, document.hidden ? 3000 : 800);
+  }, Math.min(30000, (document.hidden ? 3000 : 800) * 2 ** failures));
 }
 
 async function refresh() {
@@ -378,6 +389,22 @@ function inDialog(id, control, fn) {
   });
 }
 
+function confirmCancellation() {
+  if (operation?.status !== "running" || operation.details.cancel_requested) return;
+  const { name, action, builder, machine, system } = operation.details;
+  const target = action === "build" ? builder || "AutoBench 主机" : `${machine} / ${system}`;
+  requestedAction = { action: "cancel", operation_id: operation.id };
+  $("build-confirm-title").textContent = "取消任务";
+  $("build-confirm-description").textContent =
+    `要取消「${name}」的${actions[action][1]}任务（${target}）吗？将停止当前操作和后续步骤。已写入的文件和已执行的命令不会回滚。` +
+    (action === "build" ? "" : "已提交的重启无法撤回。");
+  $("build-confirm-cancel").textContent = "继续执行";
+  $("build-confirm-start").textContent = "确认取消";
+  $("build-confirm-start").className = "button danger";
+  message("build-confirm-error", "");
+  $("build-confirm").showModal();
+}
+
 function confirmAction(action, recovery = false) {
   const item = recovery ? settings.software.find((s) => s.name === operation.details.name) : selected();
   if (recovery && (!item || settings.revision !== operation.details.software_revision ||
@@ -389,6 +416,8 @@ function confirmAction(action, recovery = false) {
   }
   requestedAction = { action, name: item.name };
   if (recovery) requestedAction.operation_id = operation.id;
+  $("build-confirm-cancel").textContent = "取消";
+  $("build-confirm-start").className = "button primary";
   $("build-confirm-start").textContent = recovery ? "恢复跟踪" : "开始执行";
   $("build-confirm-title").textContent = actions[action][1];
   let description;
@@ -408,8 +437,10 @@ function confirmAction(action, recovery = false) {
     description = `${item.name} 的构建命令将在 AutoBench 主机的源码目录 ${item.source_dir} 执行。`;
   }
   if (action !== "build") {
-    const reboot = item.auto_switch ? "部署前，系统不匹配时将重启目标机器以切换系统。" : "部署前，系统不匹配时将停止部署。";
-    description += `\n\n部署目标为 ${item.machine} / ${item.system}。${reboot}`;
+    const reboot = item.auto_switch
+      ? "若不匹配，将重启目标机器，使用目标 EFI 的默认 GRUB 启动项。"
+      : "若不匹配，将停止部署。";
+    description += `\n\n部署目标为 ${item.machine} / ${item.system}。部署前只核对 EFI 启动项。${reboot}`;
   }
   if (transfers) {
     description += "\n\n按顺序传输以下文件或目录，目标中同名文件可能被覆盖。\n";
@@ -437,6 +468,7 @@ export function initBuildDeploy() {
     preview++;
   });
   $("build-sync-method").addEventListener("change", updateSyncHelp);
+  $("build-cancel").addEventListener("click", confirmCancellation);
   $("build-location").addEventListener("change", updateLocation);
   $("build-recover").addEventListener("click", () =>
     perform($("build-recover"), () => confirmAction(operation.details.action, true)));
@@ -495,9 +527,22 @@ export function initBuildDeploy() {
   $("build-confirm-form").addEventListener("submit", (event) => {
     event.preventDefault();
     void inDialog("build-confirm", "build-confirm-start", async () => {
-      operation = await api(requestedAction.operation_id ? "/api/build-deploy/recover" : "/api/build-deploy/run", {
-        ...project, software_revision: settings.revision, ...requestedAction,
-      });
+      if (requestedAction.action === "cancel") {
+        const request = ++generation;
+        clearTimeout(pollTimer);
+        try {
+          const result = await api("/api/build-deploy/cancel", { operation_id: requestedAction.operation_id });
+          if (request !== generation) return;
+          operation = result;
+        } catch (error) {
+          if (request === generation) poll(request);
+          throw error;
+        }
+      } else {
+        operation = await api(requestedAction.operation_id ? "/api/build-deploy/recover" : "/api/build-deploy/run", {
+          ...project, software_revision: settings.revision, ...requestedAction,
+        });
+      }
       $("build-confirm").close();
       message("build-load-status", "");
       renderOperation();

@@ -76,9 +76,14 @@ def target_home(tmp_path, monkeypatch):
             stderr=asyncio.subprocess.STDOUT,
         )
         data = json.dumps({"script": script, "env": env, "timeout": timeout}).encode()
-        output, _ = await process.communicate(data)
-        progress(chunk=output)
-        return process.returncode
+        process.stdin.write(data + b"\n")
+        try:
+            while chunk := await process.stdout.read(8192):
+                progress(chunk=chunk)
+            return await process.wait()
+        finally:
+            process.stdin.close()
+            await process.wait()
 
     monkeypatch.setattr(FakeRemote, "run_deploy_command", run_deploy_command, raising=False)
     return home

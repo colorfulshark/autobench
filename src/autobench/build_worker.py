@@ -102,7 +102,7 @@ def git_reader(repo, enabled):
             raise RuntimeError("Git 读取对象失败，请查看 helper.log")
 
 
-def read_blob(reader, oid, path):
+def read_blob(reader, oid, path, check_cancel):
     reader.stdin.write(oid.encode() + b"\n")
     reader.stdin.flush()
     header = reader.stdout.readline().split()
@@ -111,6 +111,7 @@ def read_blob(reader, oid, path):
     remaining = int(header[2])
     with path.open("xb") as out:
         while remaining:
+            check_cancel()
             data = reader.stdout.read(min(remaining, 262144))
             if not data:
                 raise RuntimeError("Git 对象不完整 " + oid)
@@ -120,7 +121,11 @@ def read_blob(reader, oid, path):
         raise RuntimeError("Git 对象格式错误 " + oid)
 
 
-def synchronize(root, job):
+class Cancelled(Exception):
+    pass
+
+
+def synchronize(root, job, check_cancel):
     source = root / "src"
     if source.is_symlink():
         raise ValueError("远程源码目录不能是符号链接")
@@ -134,6 +139,7 @@ def synchronize(root, job):
     (root / "dirty").touch()
     old, new = previous["files"], current["files"]
     for name in sorted(old, reverse=True):
+        check_cancel()
         if name in new and old[name][0] == new[name][0]:
             continue
         path = destination(source, name)
@@ -145,6 +151,7 @@ def synchronize(root, job):
     method = current["method"]
     incoming = job / "incoming"
     for name, (kind, mode, mtime, value) in new.items():
+        check_cancel()
         if kind == "dir":
             path = destination(source, name)
             if path.is_symlink():
@@ -165,11 +172,12 @@ def synchronize(root, job):
             tmp.replace(path)
     with git_reader(incoming, method == "git" and current["changed"]) as reader:
         for index, name in enumerate(current["changed"]):
+            check_cancel()
             path = destination(source, name)
             _, mode, mtime, value = new[name]
             if reader:
                 tmp = job / "blob"
-                read_blob(reader, value, tmp)
+                read_blob(reader, value, tmp, check_cancel)
             else:
                 tmp = incoming / str(index) if method == "scp" else destination(incoming, name)
                 if not stat.S_ISREG(tmp.lstat().st_mode):
@@ -177,6 +185,7 @@ def synchronize(root, job):
                 digest = hashlib.sha256()
                 with tmp.open("rb") as stream:
                     for chunk in iter(lambda: stream.read(262144), b""):
+                        check_cancel()
                         digest.update(chunk)
                 if digest.hexdigest() != value:
                     raise ValueError("同步期间文件发生变化，请重试：" + name)
@@ -192,9 +201,21 @@ def worker(job, fd, timeout):
     state = {"id": job.name, "phase": "syncing", "pid": os.getpid(), "started": time.time()}
     status = job / "status.json"
     write_json(status, state)
+    next_check = 0
+
+    def check_cancel(force=False):
+        nonlocal next_check
+        now = time.monotonic()
+        if force or now >= next_check:
+            next_check = now + 0.2
+            if (job / "cancel").exists():
+                raise Cancelled
+
     try:
-        synchronize(root, job)
+        check_cancel()
+        synchronize(root, job, check_cancel)
         shutil.rmtree(job / "incoming")
+        check_cancel(force=True)
         state.update(phase="building", build_started=time.time())
         write_json(status, state)
         with (job / "output").open("ab", buffering=0) as log:
@@ -207,16 +228,28 @@ def worker(job, fd, timeout):
                 pass_fds=(fd,),
             )
             try:
-                state["exit_code"] = proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                state["error"] = "远程构建超时，已终止"
+                deadline = time.monotonic() + timeout
+                while True:
+                    check_cancel(force=True)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        state["error"] = "远程构建超时，已终止"
+                        break
+                    try:
+                        state["exit_code"] = proc.wait(timeout=min(0.25, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        continue
             finally:
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
                 proc.wait()
+        check_cancel(force=True)
         if state.get("exit_code") == 0:
             (job / "success").write_text(job.name)
             (job / "success").replace(root / "success")
+    except Cancelled:
+        state["cancelled"] = True
     except Exception as exc:
         state["error"] = str(exc)
     finally:
@@ -233,6 +266,19 @@ def rpc(action, path, run_id, timeout):
         raise RuntimeError("构建服务器需要 Python 3.8+ 和 Bash")
     job = root / "jobs" / run_id
     tools = [name for name in ("rsync", "git", "scp") if shutil.which(name)]
+    if action == "cancel":
+        if len(run_id) != 32 or not run_id.isalnum() or not job.is_dir():
+            raise RuntimeError("找不到待取消的远程构建任务")
+        # The worker owns its process group. Never signal a PID read from disk.
+        (job / "cancel").touch()
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if (job / "status.json").is_file():
+                state = json.loads((job / "status.json").read_text())
+                if state.get("id") == run_id and "ended" in state:
+                    return state
+            time.sleep(0.1)
+        raise RuntimeError("未能确认远程构建已停止")
     if action == "discard":
         if len(run_id) != 32 or not run_id.isalnum() or (job / "submitted").exists():
             raise RuntimeError("不能清理已提交或未知的任务")

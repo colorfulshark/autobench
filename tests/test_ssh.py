@@ -324,6 +324,55 @@ async def test_deployment_lock_guards_local_callback_on_verified_boot(ssh_server
     assert entered == [True]
 
 
+async def test_cancel_deploy_stops_remote_shell_before_unlocking(ssh_server, tmp_path):
+    client, _ = ssh_server
+    root = tmp_path / "remote"
+    boot_id = (await client.probe())["boot_id"]
+    started = asyncio.Event()
+
+    async def deploy(connection):
+        await client.run_deploy_command(
+            connection,
+            "echo $$ > shell.pid; echo running; sleep 30; touch finished",
+            {},
+            lambda **kw: started.set(),
+            60,
+        )
+
+    task = asyncio.create_task(client.deploy_with_lock(str(root), boot_id, deploy))
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    with remote_runner.lock(root / "reservation.lock"):
+        with pytest.raises(ProcessLookupError):
+            os.kill(int((tmp_path / "target-home/shell.pid").read_text()), 0)
+    assert not (tmp_path / "target-home/finished").exists()
+
+
+async def test_cancel_tar_transfer_skips_remaining_files(ssh_server, tmp_path):
+    from autobench.deploy_files import DeployFile, transfer_files
+
+    client, _ = ssh_server
+    dest = tmp_path / "target"
+    (tmp_path / "large").write_bytes(os.urandom(2 * 1024 * 1024))
+    (tmp_path / "next").touch()
+    files = [DeployFile(source=name, target_dir=str(dest)) for name in ("large", "next")]
+    started = asyncio.Event()
+
+    def progress(**kw):
+        if kw.get("transfer_bytes"):
+            started.set()
+
+    async with client.connection() as connection:
+        task = asyncio.create_task(transfer_files(files, tmp_path, None, connection, progress))
+        await asyncio.wait_for(started.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+    assert not (dest / "next").exists()
+
+
 async def test_password_authentication(ssh_server):
     client, fault = ssh_server
     client.ssh.client_keys = []
@@ -855,7 +904,12 @@ head -c 300000 /dev/zero""",
         await first.latest()
 
 
-async def test_remote_build_web_restart_and_target_deploy(ssh_server, config, tmp_path, monkeypatch):
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_remote_build_web_restart_and_target_deploy(
+    ssh_server, config, tmp_path, monkeypatch, cancel
+):
+    from pathlib import Path
+
     import httpx
     from test_scheduler import FakeRemote, World
 
@@ -906,6 +960,10 @@ test -n "$AUTOBENCH_BUILD_DIR"
 echo "$AUTOBENCH_BUILD_HOST $AUTOBENCH_BUILD_PORT $AUTOBENCH_BUILD_USER $AUTOBENCH_BUILD_ID"
 echo "$AUTOBENCH_TARGET_MACHINE $AUTOBENCH_TARGET_SYSTEM" """,
         }
+        if cancel:
+            software["build_command"] = (
+                "echo $$ > shell.pid; echo running; sleep 30; touch finished"
+            )
         response = await web.post(
             "/api/build-deploy/save",
             json={
@@ -944,12 +1002,31 @@ echo "$AUTOBENCH_TARGET_MACHINE $AUTOBENCH_TARGET_SYSTEM" """,
             "/api/build-deploy/recover", json={**run, "operation_id": operation_id}
         )
         assert response.status_code == 202, response.text
+        if cancel:
+            response = await web.post(
+                "/api/build-deploy/cancel", json={"operation_id": operation_id}
+            )
+            assert response.status_code == 202, response.text
         async with asyncio.timeout(6):
             while True:
                 status = (await web.get("/api/operations/" + operation_id)).json()
                 if status["status"] != "running":
                     break
                 await asyncio.sleep(0.02)
+        if cancel:
+            assert status["status"] == "cancelled", status
+            assert status["details"]["outputs"]["building"] == "running\n"
+            assert not status["details"]["recoverable"]
+            directory = Path(status["details"]["work_dir"])
+            assert not (directory.parent / "success").exists()
+            assert not (tmp_path / "target-home/target-copy").exists()
+            with pytest.raises(ProcessLookupError):
+                os.kill(int((directory / "shell.pid").read_text()), 0)
+            response = await web.post(
+                "/api/build-deploy/recover", json={**run, "operation_id": operation_id}
+            )
+            assert response.status_code == 409
+            return
         assert status["status"] == "completed", status
         assert (tmp_path / "target-home/target-copy").read_text() == "once\n"
         assert not (source / "target-copy").exists()
@@ -1056,6 +1133,42 @@ async def test_build_sync_methods_share_workspace(ssh_server, tmp_path):
     assert not (path / ".config").exists()
     assert (path / "link").read_text() == "committed"
     assert (path / "cache").read_text() == "yes\n" * 4
+
+
+async def test_cancel_before_upload_discards_staging(ssh_server, tmp_path, monkeypatch):
+    from pathlib import Path
+    from uuid import uuid4
+
+    from autobench import source_sync
+    from autobench.build_deploy import Software
+    from autobench.remote_build import Builder, RemoteBuild
+
+    client, _ = ssh_server
+    source = tmp_path / "local"
+    source.mkdir()
+    (source / "file").write_text("fixture")
+    builder = Builder(name="test", ssh=client.ssh, root=str(tmp_path / "remote"))
+    software = Software(name="foo", source_dir=str(source), sync_method="scp", build_command="true")
+    remote = RemoteBuild(builder, client.policy, tmp_path, software, uuid4().hex, lambda **kw: None)
+    scanning = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    inventory = source_sync.inventory
+
+    def scan(*args):
+        stop = args[-1]
+        loop.call_soon_threadsafe(scanning.set)
+        assert stop.wait(5)
+        return inventory(*args)
+
+    monkeypatch.setattr(source_sync, "inventory", scan)
+    task = asyncio.create_task(remote.run(source, set()))
+    await asyncio.wait_for(scanning.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, 5)
+    assert not remote.submitted
+    assert not Path(remote.job).exists()
+    assert not (Path(remote.root) / "src").exists()
 
 
 async def test_sync_missing_tools_and_invalid_git_stop_before_build(
