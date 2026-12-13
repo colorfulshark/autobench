@@ -28,6 +28,53 @@ RULES = f"""你是 AutoBench 性能工程师。使用中文，按用户确认的
 每轮简述进度、证据和下一步，需要人工处理时以 BLOCKED: 开头说明原因。禁止透露密钥及内部推理。"""
 
 
+# Extend sdk-minimal's default retry list at the provider level. Replaying
+# agent.run() could repeat MCP operations already completed in the same turn.
+RETRY_POLICY = dict(
+    mode="normal",
+    retryableCodes=[
+        "EMPTY_RESPONSE",
+        "INVALID_TOOL_ARGUMENTS",
+        "RATE_LIMIT",
+        "SERVER",
+        "TIMEOUT",
+        "TRANSPORT",
+        "STREAM_CLOSED",
+    ],
+)
+
+# Provider messages can contain request data. Only expose known diagnostics.
+MODEL_ERRORS = {
+    "STREAM_CLOSED": "模型响应流中断（STREAM_CLOSED），重试后仍未收到完整回复，请稍后重试。",
+    "AUTH": "模型服务认证失败，请检查 API Key 和访问权限。",
+    "QUOTA": "模型服务可用额度不足，请检查账户余额或配额。",
+    "RATE_LIMIT": "模型服务请求频率受限，请稍后重试。",
+    "TIMEOUT": "模型请求超时，请稍后重试。",
+    "TRANSPORT": "模型服务连接失败，请检查网络和服务地址。",
+    "SERVER": "模型服务返回错误，请检查服务地址和服务状态。",
+    "INVALID_REQUEST": "模型服务拒绝了请求，请检查模型名称和接口兼容性。",
+    "EMPTY_RESPONSE": "模型返回空回复，请稍后重试。",
+}
+
+
+def response_text(result):
+    if result.finish_reason == "completed":
+        if not result.final_response:
+            raise ValueError(MODEL_ERRORS["EMPTY_RESPONSE"])
+        return result.final_response
+    if result.finish_reason == "max-tokens":
+        raise ValueError("模型输出达到长度上限，未能完成本轮回复。")
+    if result.finish_reason == "error":
+        for event in reversed(result.events):
+            if event.get("type") != "turn/end":
+                continue
+            match event.get("data"):
+                case {"reason": {"error": {"code": str(code)}}} if code in MODEL_ERRORS:
+                    raise ValueError(MODEL_ERRORS[code])
+            break
+    raise ValueError("模型未正常完成，请稍后重试。若问题持续，请检查模型服务状态。")
+
+
 def available():
     return all(find_spec(name) for name in ("deepseek_harness", "mcp"))
 
@@ -36,6 +83,7 @@ def profile(path, socket=None):
     rows = [
         dict(id=key, disabled=True) for key in ("persistent-bash", "persistent-pwsh", "tool-fs")
     ]
+    rows.append(dict(id="llm-deepseek", config=dict(retryPolicy=RETRY_POLICY)))
     if socket:
         rows.append(
             {
@@ -108,9 +156,7 @@ async def session(settings, root, key, dispatch=None, resume=False):
                     result = await asyncio.to_thread(agent.run, prompt)
                 except Exception:
                     raise ValueError("模型请求失败，请检查服务地址、密钥及模型名称") from None
-                if result.finish_reason != "completed" or not result.final_response:
-                    raise ValueError("模型未正常完成，请检查模型配置、服务状态或可用额度")
-                return result.final_response
+                return response_text(result)
 
             yield run
         finally:

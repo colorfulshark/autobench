@@ -3,8 +3,10 @@ import json
 import time
 from contextlib import asynccontextmanager, closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 from test_reports import TEST_ORDER, unixbench_text, write_round
 
@@ -573,6 +575,47 @@ async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypat
     assert not config.policy.output_dir.exists()
 
 
+def test_harness_stream_retry_policy(tmp_path):
+    patch = tmp_path / "profile.yml"
+    harness.profile(patch)
+    provider = next(row for row in yaml.safe_load(patch.read_text()) if row["id"] == "llm-deepseek")
+    policy = provider["config"]["retryPolicy"]
+    assert policy["mode"] == "normal"
+    assert set(policy["retryableCodes"]) == {
+        "EMPTY_RESPONSE",
+        "INVALID_TOOL_ARGUMENTS",
+        "RATE_LIMIT",
+        "SERVER",
+        "TIMEOUT",
+        "TRANSPORT",
+        "STREAM_CLOSED",
+    }
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("STREAM_CLOSED", "模型响应流中断"),
+        ("AUTH", "认证失败"),
+        ("QUOTA", "额度不足"),
+        ("fixture-secret", "模型未正常完成"),
+    ],
+)
+def test_harness_reports_only_last_turn_safe_error(code, expected):
+    def end(error):
+        reason = dict(kind="error", error=dict(code=error, message="fixture-secret"))
+        return dict(type="turn/end", data=dict(reason=reason))
+
+    result = SimpleNamespace(
+        finish_reason="error",
+        final_response="fixture-secret",
+        events=[end("TIMEOUT"), end(code)],
+    )
+    with pytest.raises(ValueError, match=expected) as exc:
+        harness.response_text(result)
+    assert "fixture-secret" not in str(exc.value)
+
+
 async def test_installed_harness_stdio_and_resume(tmp_path):
     """Exercise real native Harness and MCP with a loopback-only Messages stream."""
     pytest.importorskip("deepseek_harness")
@@ -629,6 +672,9 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
             ),
             dict(type="message_stop"),
         ]
+        if len(requests) == 4:
+            # Drop the resumed session's stream after the tool ran, before message_stop.
+            events = events[:3]
         stream = "".join(
             "event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n" for e in events
         )
@@ -652,6 +698,8 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
                 async with harness.session(settings, tmp_path, "test", dispatch, resume) as agent:
                     assert await agent("hello") == "OK"
     assert calls == [("get_task_context", {})] * 2
+    assert len(requests) == 5
+    assert requests[4]["messages"] == requests[3]["messages"]
     assert "fixture-goal" in json.dumps(requests[2]["messages"])
     assert "AutoBench 性能工程师" in json.dumps(requests[0]["system"], ensure_ascii=False)
     names = [t["name"] for t in requests[0]["tools"]]
