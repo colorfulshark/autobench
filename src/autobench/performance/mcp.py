@@ -97,8 +97,12 @@ async def build_deploy(software: str, kernel: bool) -> str:
 
 
 @tool
-async def apply_configuration(command: str, inspect_command: str, restore: str) -> str:
-    """Apply target config via AutoBench, recording before/after inspection and restoration instructions."""
+async def apply_configuration(
+    command: str, inspect_command: str, restore: str, verify_command: str | None = None
+) -> str:
+    """Run read-only inspect_command, then command, then read-only verify_command (defaults
+    to inspect_command). Stop at any nonzero exit. For new files, report expected absence
+    before applying and explicitly verify the new state afterwards. Only record restore."""
     return await call("apply_configuration", locals())
 
 

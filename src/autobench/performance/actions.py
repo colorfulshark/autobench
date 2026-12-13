@@ -134,7 +134,7 @@ class Actions:
                     for key, command in [
                         ("before", args["inspect_command"]),
                         ("apply", args["command"]),
-                        ("after", args["inspect_command"]),
+                        ("after", args.get("verify_command") or args["inspect_command"]),
                     ]:
                         result[key] = await run(command)
                         if result[key]["exit_code"]:

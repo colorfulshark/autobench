@@ -371,6 +371,10 @@ autobench web --config my-bench.yaml --open-browser
 | 性能分析（`analysis`） | 先用 `switch_system` 核验或切换系统，再用 `get_benchmark_method` 准备诊断环境并获取实际路径和命令。通过 `ssh_exec` 分析瓶颈、`run_quick_check` 快速验证。用 `submit_proposal` 提交方案后进入验证。 |
 | 性能优化验证（`validation`） | 源码方案依次使用 `apply_patch` 和 `build_deploy`，配置方案使用 `apply_configuration`。通过 `switch_system` 切换系统或启动并核验候选内核。完成变更后调用 `start_benchmark` 正式复测目标，未达标则返回分析阶段。 |
 
+`apply_configuration` 先执行只读预检 `inspect_command`，再执行应用命令 `command`，最后用 `verify_command` 核验。省略 `verify_command` 时复用预检命令。首次创建配置文件时，预检应记录文件尚不存在，核验则应检查文件内容和实际生效值。恢复说明 `restore` 只记录，不自动执行。
+
+任一步返回非零退出码，任务都会受阻。可在「工作记录」中展开「配置变更」查看各步输出。预检失败时尚未执行应用命令，可发送指导修正预检后继续优化。应用或核验失败时，配置可能已生效，继续前请先核对目标系统的实际状态。
+
 ### 访问与数据保护
 
 Web 服务沿用原有访问权限，没有内置登录。仅向可信用户开放，使用专用测试环境和最小必要权限。一次授权覆盖切换系统、重启、安装工具、执行命令、构建部署和测试。通用 SSH Shell 的使用约束依赖提示词及命令审计，无法从接口层强制阻止绕行。构建脚本和修改后的源码也可能在构建主机上执行任意命令。

@@ -15,7 +15,7 @@ from autobench.config import Model, inspect_archive, resolve_ssh_paths
 from autobench.errors import AutoBenchError
 from autobench.performance import goals, harness
 from autobench.performance.actions import Actions, method_info
-from autobench.performance.controller import Controller
+from autobench.performance.controller import Controller, configuration_error
 from autobench.performance.store import ACTIVE, CLOSED, DELETABLE, Journal, Settings, scrub
 from autobench.storage import FileLock
 from autobench.web.files import ConflictError
@@ -160,6 +160,18 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         return Journal(files.path(state_dir), create=False)
 
     def reconcile(db, t):
+        # Older controllers kept the step results but only reported a generic error.
+        op = t["operation"]
+        if (
+            t["error"] == "配置应用或核验失败，请检查实际状态"
+            and op
+            and op["tool"] == "apply_configuration"
+            and op["status"] == "failed"
+            and t["changes"]
+            and t["changes"][-1].get("command") == op["params"]["command"]
+        ):
+            if error := configuration_error(t["changes"][-1]):
+                t["error"] = op["error"] = error
         if t["status"] in ACTIVE and t["id"] not in controllers:
             try:
                 with FileLock(db.root / t["id"] / "controller.lock"):

@@ -14,6 +14,29 @@ from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import FileLock, Store, private_dir
 
 
+def configuration_error(result):
+    for stage, label, advice in (
+        ("before", "配置应用前检查", "未执行应用命令，请核对检查命令。"),
+        ("apply", "配置应用", "配置可能已部分生效，请先核对实际状态。"),
+        ("after", "配置应用后核验", "已执行应用命令，请核对实际状态和核验条件。"),
+    ):
+        step = result.get(stage, {})
+        code = step.get("exit_code")
+        if code == 0:
+            continue
+        if code is None:
+            return f"{label}结果缺失，请核对实际状态。"
+        # Keep arbitrary command output out of the task summary.
+        reason = ""
+        output = step.get("output", "").rstrip()
+        if output.endswith(("No such file or directory", "没有那个文件或目录")):
+            reason = "文件或目录不存在。"
+        elif output.endswith(("Permission denied", "权限不够", "拒绝访问")):
+            reason = "权限不足。"
+        return f"{label}失败（退出码 {code}）。{reason}{advice}详见工作记录中的「配置变更」。"
+    return ""
+
+
 def resumable(op):
     """Only detach operations with a durable ID and a recovery path."""
     if op["tool"] == "start_benchmark":
@@ -410,9 +433,9 @@ class Controller:
                     del t["kernel_candidates"]
                 if name == "apply_configuration":
                     t["changes"].append(self.clean(dict(command=p["command"], **result)))
-                    if "after" not in result or result["after"]["exit_code"]:
+                    if error := configuration_error(result):
                         self.record("configuration", result)
-                        raise ValueError("配置应用或核验失败，请检查实际状态")
+                        raise ValueError(error)
                     t["deployed"].append("configuration")
                 if name == "get_benchmark_method" and not result["exit_code"]:
                     self.memory("环境事实", dict(system=system, **result))

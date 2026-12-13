@@ -46,7 +46,10 @@ GUIDANCE = {
     "validation": (
         "源码方案用 apply_patch 修改已关联软件的副本，再对 pending_builds 中的每项调用 build_deploy。"
         "内核构建传 kernel=true，核对内核文件与启动项，再用 switch_system 的 candidate_grub 启动并核验。"
-        "配置方案用 apply_configuration 应用并核验。完成变更和全部待构建项后，用 start_benchmark 正式复测目标。"
+        "配置方案用 apply_configuration。inspect_command 只读检查现状，默认也用于应用后核验。"
+        "首次创建文件时，预检要明确记录预期的文件缺失，另传 verify_command 严格核验文件和生效值。"
+        "任一步非零即停止，不得用 || true 掩盖错误。预检失败时未执行应用命令，继续前先修正预检。"
+        "完成变更和全部待构建项后，用 start_benchmark 正式复测目标。"
         "未达标时由 AutoBench 切回 analysis。"
     ),
 }

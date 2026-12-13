@@ -297,7 +297,11 @@ def test_closed_loop(api, config, monkeypatch):
 
     async def remote(self, name, system, args, progress):
         assert system == TARGET and name == "apply_configuration"
-        return dict(before={"output": "old"}, after={"exit_code": 0, "output": "new"})
+        return dict(
+            before={"exit_code": 0, "output": "old"},
+            apply={"exit_code": 0},
+            after={"exit_code": 0, "output": "new"},
+        )
 
     monkeypatch.setattr(Actions, "remote", remote)
 
@@ -719,12 +723,10 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, 
     assert client.post(url + "/resume", params=q, json={"authorized": True}).status_code == 409
 
 
-def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, target_home):
+@pytest.fixture
+def performance_target(config, monkeypatch, target_home):
     from test_scheduler import FakeRemote, World
 
-    from autobench.web.files import revision
-
-    client, body, q = api
     world = World(config)
     world.current["host1"] = config.machines[0].systems[1]
     monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
@@ -733,6 +735,82 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, targe
         await command(self)
 
     monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy, raising=False)
+    return target_home
+
+
+@pytest.mark.parametrize(
+    "stage, expected",
+    [
+        ("before", "配置应用前检查失败（退出码 1）。文件或目录不存在。未执行应用命令"),
+        ("apply", "配置应用失败（退出码 2）"),
+        ("after", "配置应用后核验失败（退出码 3）"),
+        ("created", "完成核验"),
+        ("existing", "完成核验"),
+    ],
+)
+def test_configuration_steps(api, config, monkeypatch, performance_target, stage, expected):
+    client, body, q = api
+    db = Journal(config.policy.state_dir)
+    key = client.post(API + "/tasks", json=body).json()["id"]
+    url = API + "/tasks/" + key
+    task = db.load(key)
+    task.update(phase="validation", status="paused")
+    db.save(task)
+    file = performance_target / "new.conf"
+    if stage == "existing":
+        file.write_text("old")
+    params = dict(command="echo new > new.conf", inspect_command="cat new.conf", restore="restore")
+    if stage not in {"before", "existing"}:
+        params.update(
+            inspect_command="if test -e new.conf; then cat new.conf; else echo absent; fi",
+            verify_command="grep -x new new.conf",
+        )
+    if stage == "apply":
+        params["command"] = "echo fixture-model-secret; exit 2"
+    if stage == "after":
+        params["verify_command"] = "grep -x wrong new.conf || exit 3"
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume):
+        async def run(prompt):
+            context = await dispatch("get_task_context", {})
+            if context["operation"]:
+                return "BLOCKED: 完成核验"
+            assert "verify_command" in context["phase_guidance"]
+            await dispatch("apply_configuration", params)
+            return "检查配置"
+
+        yield run
+
+    monkeypatch.setattr(harness, "session", session)
+    assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
+    result = wait(client, url, q, "blocked")
+    assert expected in result["error"]
+    assert "fixture-model-secret" not in client.get(url + "/events", params=q).text
+    task = db.load(key)
+    change = task["changes"][-1]
+    assert file.exists() == (stage not in {"before", "apply"})
+    assert ("apply" in change) == (stage != "before")
+    assert ("after" in change) == (stage not in {"before", "apply"})
+    if stage in {"created", "existing"}:
+        assert task["deployed"] == ["configuration"]
+        assert change["after"]["output"].strip() == "new"
+        assert change["before"]["output"].strip() == ("old" if stage == "existing" else "absent")
+    else:
+        assert not task["deployed"]
+        assert result["operation"]["error"] == result["error"]
+        assert db.records(key, "configuration")[-1]["body"][stage] == change[stage]
+        # A task blocked before the upgrade should also show the diagnosis, without replay.
+        task["error"] = task["operation"]["error"] = "配置应用或核验失败，请检查实际状态"
+        db.save(task)
+        assert client.get(url, params=q).json()["error"] == result["error"]
+        assert db.load(key)["updated"] == task["updated"]
+
+
+def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, performance_target):
+    from autobench.web.files import revision
+
+    client, body, q = api
     project = Path(body["path"])
     source = tmp_path / "source"
     source.mkdir()
@@ -788,7 +866,7 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, targe
     url = API + "/tasks/" + task["id"]
     assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
     assert wait(client, url, q, "blocked")["error"] == "完成部署"
-    assert (target_home / "installed").read_text() == "installed\n"
+    assert (performance_target / "installed").read_text() == "installed\n"
     assert (source / "file").read_text() == "hello\n"
     name = client.get(url + "/artifacts", params=q).json()[0]["body"]["file"]
     assert "+updated" in client.get(url + "/artifacts/" + name, params=q).text
