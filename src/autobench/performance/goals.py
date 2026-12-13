@@ -1,35 +1,15 @@
-"""Freeze a test method and score only complete, comparable official runs."""
+"""Freeze the test method and collect official measurements for the agent."""
 
 import math
-import operator
-from typing import Literal
 
-from pydantic import Field, FiniteFloat, model_validator
+from pydantic import Field, model_validator
 
 from autobench import history, reports
 from autobench.config import Config, Model
 from autobench.storage import RUN_ID_PATTERN, Store
 
-COMPARE = {">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt}
 
-
-class Condition(Model):
-    copies: int = Field(ge=1)
-    metric: reports.ReportMetric = "index"
-    test: str | None = Field(default=None, min_length=1, max_length=200)
-    aggregation: reports.ScoreAggregation = "mean"
-    reference: str | None = None
-    op: Literal[">=", "<=", ">", "<"] = ">="
-    threshold: FiniteFloat
-
-    @model_validator(mode="after")
-    def valid_metric(self):
-        if self.metric == "result" and self.test is None:
-            raise ValueError("RESULT 只适用于单项")
-        return self
-
-
-class Selection(Model):
+class TaskSpec(Model):
     path: str = Field(min_length=1)
     revision: str = Field(pattern=r"^[0-9a-f]{64}$")
     systems: list[str] = Field(min_length=1)
@@ -53,18 +33,6 @@ class Selection(Model):
         return self
 
 
-class TaskSpec(Selection):
-    conditions: list[Condition] = Field(min_length=1, max_length=32)
-
-    @model_validator(mode="after")
-    def references(self):
-        if any(
-            c.reference is not None and c.reference not in self.systems for c in self.conditions
-        ):
-            raise ValueError("比较基准必须是已选系统")
-        return self
-
-
 def subset(config: Config, systems: list[str], benchmark: str) -> Config:
     machines = []
     for machine in config.machines:
@@ -77,7 +45,7 @@ def subset(config: Config, systems: list[str], benchmark: str) -> Config:
     return config.model_copy(update={"machines": machines, "benchmarks": methods}, deep=True)
 
 
-def collect(config: Config, run_id: str, conditions: list[Condition]) -> dict:
+def collect(config: Config, run_id: str) -> dict:
     """Snapshot report values, never raw manifests, SSH credentials or run environments."""
     store = Store(config.policy.state_dir)
     try:
@@ -136,53 +104,8 @@ def collect(config: Config, run_id: str, conditions: list[Condition]) -> dict:
                                 mean=reports._mean_score(values),
                                 median=reports._median_score(values),
                             )
-                if all((c.metric, c.copies, c.test) in profiles for c in conditions):
+                if profiles:
                     result[system] = dict(run_id=run_id, group=key, scores=list(profiles.values()))
             return result
     finally:
         store.close()
-
-
-def score(data, c):
-    return next(
-        (
-            s
-            for s in data.get("scores", [])
-            if (s["copies"], s["metric"], s["test"]) == (c.copies, c.metric, c.test)
-        ),
-        None,
-    )
-
-
-def evaluate(spec: TaskSpec, baseline: dict, current: dict) -> list[dict]:
-    rows = []
-    for c in spec.conditions:
-        initial = score(baseline.get(spec.target, {}), c)
-        base = score(baseline.get(c.reference or spec.target, {}), c)
-        now = score(current, c)
-        if (
-            not now
-            or not base
-            or not initial
-            or any(s[k] != now[k] for s in (initial, base) for k in ("partial", "scope"))
-        ):
-            raise ValueError("正式指标缺失或测试范围不同，无法验收")
-        x, b = now[c.aggregation], base[c.aggregation]
-        delta = (x - b) / b * 100 if b > 0 else None
-        if delta is not None and not math.isfinite(delta):
-            delta = None
-        value = delta if c.reference else x
-        if value is None:
-            raise ValueError("比较基准无效，无法计算变化率")
-        rows.append(
-            dict(
-                initial=initial[c.aggregation],
-                base=b,
-                current=x,
-                change=delta,
-                samples=len(now["samples"]),
-                partial=now["partial"],
-                passed=COMPARE[c.op](value, c.threshold),
-            )
-        )
-    return rows

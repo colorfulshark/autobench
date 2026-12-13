@@ -1,4 +1,4 @@
-"""The web process owns all effects. The model requests steps but cannot award success."""
+"""AutoBench runs official tests. The agent judges the results against the user goal."""
 
 import asyncio
 import json
@@ -62,7 +62,9 @@ class Controller:
         self.gate = asyncio.Lock()
         self.lock = FileLock(actions.root / "controller.lock")
         self.progress_count = 0
+        self.read_run_id = None
         self.inbox = task["handled"]
+        self.sent_state = None
         self.output = bytearray()
         if task.get("grub"):
             actions.systems[self.spec.target][1].grub_entry = task["grub"]
@@ -80,33 +82,99 @@ class Controller:
         t = self.t
         spec = self.spec
 
-        def recent(kind, n):
-            return [r["body"] for r in self.db.records(t["id"], kind, limit=n, latest=True)]
-
         return self.clean(
             dict(
                 goal=spec.goal,
-                conditions=t["spec"]["conditions"],
                 systems=spec.systems,
                 target=spec.target,
                 software=spec.software,
                 method=method_info(self.actions.method),
                 context=spec.context,
-                **tool_policy.phase_context(t["phase"]),
+                **tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment"))),
                 iteration=t["iteration"],
                 missing=self.missing(),
                 baseline={k: v["run_id"] for k, v in t["baseline"].items()},
-                latest=t["latest"],
+                pending_assessment=t.get("pending_assessment"),
+                assessment=t.get("assessment"),
                 proposal=t["proposal"],
                 changes=t["changes"],
                 pending_builds=t["pending_builds"],
                 kernel_candidates=t.get("kernel_candidates"),
                 operation=t["operation"],
-                memory=recent("memory", 10),
-                guidance=recent("message", 10),
+                memory=self.db.recent_memory(t["id"]),
+                guidance=[
+                    r["body"]
+                    for r in self.db.records(
+                        t["id"], "message", limit=10, latest=True, before=t["handled"] + 1
+                    )
+                ],
                 rules=harness.RULES,
             )
         )
+
+    def prompt_state(self):
+        """Snapshot only state that can change outside the agent's own tool replies."""
+        t = self.t
+        op = t["operation"]
+        return dict(
+            phase=t["phase"],
+            iteration=t["iteration"],
+            missing=self.missing(),
+            baseline={k: v["run_id"] for k, v in t["baseline"].items()},
+            pending_assessment=t.get("pending_assessment"),
+            pending_builds=list(t["pending_builds"]),
+            kernel_candidates=t.get("kernel_candidates"),
+            operation=[op["id"], op["status"]] if op else None,
+        )
+
+    def prompt(self, pending):
+        t = self.t
+        previous = t.get("prompt_state")
+        state = self.prompt_state()
+        self.sent_state = state
+        if previous is None:
+            text = "已从任务记忆恢复，请继续执行。" if t.get("session") else "请开始执行优化任务。"
+            data = self.context()
+            # The complete rules already occupy the SDK's system prompt.
+            data.pop("rules")
+        else:
+            text = "继续执行。"
+            data = {k: v for k, v in state.items() if v != previous.get(k)}
+            if "phase" in data or "pending_assessment" in data:
+                data.update(
+                    tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment")))
+                )
+            if data.get("operation"):
+                # Keep patches and build logs in get_operation_status. Benchmark
+                # results and kernel candidates are already in the state delta.
+                op = t["operation"]
+                data["operation"] = {
+                    k: op[k] for k in ("id", "tool", "status", "run_id", "error") if k in op
+                }
+                if op["tool"] != "start_benchmark" and "result" in op:
+                    data["operation"]["result"] = {
+                        k: v for k, v in op["result"].items() if k != "kernel_candidates"
+                    }
+            data = self.clean(data)
+        if data:
+            text += "\n" + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+        if pending:
+            self.inbox = pending[-1]["seq"]
+            text += "\n新要求：" + json.dumps(
+                self.clean([r["body"] for r in pending]), ensure_ascii=False
+            )
+        return text
+
+    def compacted(self):
+        if self.t["status"] not in ACTIVE:
+            return
+        # Invalidate even an in-flight snapshot. A tool call can restore context
+        # immediately, otherwise the next prompt does so, including after a pause.
+        self.sent_state = None
+        self.read_run_id = None
+        self.t["session"] = True
+        self.t.pop("prompt_state", None)
+        self.db.save(self.t, "state", "会话上下文已压缩，将从任务记忆恢复。")
 
     def missing(self):
         return [s for s in self.spec.systems if s not in self.t["baseline"]]
@@ -164,16 +232,6 @@ class Controller:
             else:
                 op.update(status="unknown")
                 raise ValueError("上次操作结果未知，请人工核对后继续。不会自动重放。")
-        if (
-            t["phase"] == "validation"
-            and t.get("current")
-            and t["latest"]
-            and all(r["passed"] for r in t["latest"])
-            and op
-            and op.get("result", {}).get("passed")
-        ):
-            self.finish("succeeded")
-            return
         if t.get("kernel_candidates") == []:
             t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
             self.db.save(t)
@@ -183,20 +241,18 @@ class Controller:
             return
         if self.spec.initial and not t.get("imported"):
             t["baseline"] = await asyncio.to_thread(
-                goals.collect, self.actions.config, self.spec.initial, self.spec.conditions
+                goals.collect, self.actions.config, self.spec.initial
             )
             t["imported"] = True
             self.memory("性能基线", dict(history=self.spec.initial, missing=self.missing()))
             self.db.save(t)
         if not self.missing():
-            self.initial_scores()
+            self.begin_analysis()
             self.db.save(t)
 
-    def initial_scores(self):
-        t = self.t
-        rows = goals.evaluate(self.spec, t["baseline"], t["baseline"][self.spec.target])
-        t.update(phase="analysis", latest=rows)
-        self.memory("性能基线", rows)
+    def begin_analysis(self):
+        self.t["phase"] = "analysis"
+        self.memory("性能基线", {k: v["run_id"] for k, v in self.t["baseline"].items()})
 
     async def run(self):
         t = self.t
@@ -210,6 +266,7 @@ class Controller:
                     t["id"],
                     self.dispatch,
                     t.get("session", False),
+                    on_compact=self.compacted,
                 ) as run:
                     await self.loop(run)
         except asyncio.CancelledError:
@@ -240,12 +297,7 @@ class Controller:
         idle = 0
         while t["status"] == "running":
             pending = self.db.records(t["id"], "message", t["handled"], limit=10)
-            prompt = "根据当前状态继续执行。\n" + json.dumps(self.context(), ensure_ascii=False)
-            if pending:
-                prompt += "\n新要求：" + json.dumps(
-                    [r["body"] for r in pending], ensure_ascii=False
-                )
-                self.inbox = pending[-1]["seq"]
+            prompt = self.prompt(pending)
             previous = self.progress_count
             reply = asyncio.create_task(run(prompt))
             signal = asyncio.create_task(self.wake.wait())
@@ -254,7 +306,6 @@ class Controller:
                 if reply.done():
                     answer = reply.result()
                     self.received()
-                    t["session"] = True
                     self.db.save(t, "agent", self.clean(answer))
                 else:
                     answer = ""
@@ -278,6 +329,10 @@ class Controller:
     def received(self):
         # A new tool request or a completed turn confirms delivery. A cancelled
         # or failed model request leaves the same guidance in the durable queue.
+        if self.sent_state is not None:
+            self.t["session"] = True
+            self.t["prompt_state"] = self.sent_state
+            self.sent_state = None
         if self.inbox > self.t["handled"]:
             self.t["handled"] = self.inbox
             self.db.save(self.t, "received", self.inbox)
@@ -299,10 +354,20 @@ class Controller:
             raise ValueError("任务已暂停或结束，请结束本轮")
         self.received()
         phase = t["phase"]
-        if name not in tool_policy.phase_tools(phase):
+        pending = t.get("pending_assessment")
+        if name not in tool_policy.phase_tools(phase, bool(pending)):
+            if pending:
+                raise ValueError(tool_policy.ASSESSMENT)
             raise ValueError(f"当前阶段不允许调用 {name}。{tool_policy.phase_guide(phase)}")
         if name == "get_task_context":
-            return self.context()
+            context = self.context()
+            state = self.prompt_state()
+            if t.get("prompt_state") != state:
+                t["prompt_state"] = state
+                self.db.save(t)
+            return context
+        if "prompt_state" not in t and t.get("session"):
+            raise ValueError("上下文已压缩，请先用 get_task_context 恢复任务记忆。")
         if name == "get_operation_status":
             if not op or op["id"] != p["operation_id"]:
                 raise ValueError("未知操作")
@@ -319,7 +384,12 @@ class Controller:
             if not data:
                 raise ValueError("此系统尚无正式数据")
             start = p["offset"]
-            return dict(run_id=data["run_id"], scores=data["scores"][start : start + 30])
+            if start < 0:
+                raise ValueError("数据偏移量不能为负数")
+            scores = data["scores"][start : start + 30]
+            if p["current"] and scores:
+                self.read_run_id = data["run_id"]
+            return dict(run_id=data["run_id"], scores=scores, total=len(data["scores"]))
         if self.work or (op and op["status"] == "running"):
             raise ValueError("已有操作执行中，请结束本轮，等待操作完成")
         if self.db.records(t["id"], "message", t["handled"], 1):
@@ -335,6 +405,35 @@ class Controller:
             )
         if name == "apply_patch" and self.clean(p["patch"]) != p["patch"]:
             raise ValueError("补丁含有疑似敏感信息，请移除后重试")
+        if name == "submit_assessment":
+            if not pending or p["run_id"] != pending:
+                raise ValueError("只能评估当前待评估的正式复测记录")
+            if self.read_run_id != pending:
+                raise ValueError(
+                    "请先用 get_performance_data 读取本轮目标系统复测数据（current=true）"
+                )
+            if not isinstance(p["achieved"], bool) or not p["reason"].strip():
+                raise ValueError("请说明是否达标，并提供实测数据和判断依据")
+            result = dict(
+                run_id=pending,
+                iteration=t["iteration"],
+                achieved=p["achieved"],
+                reason=self.clean(p["reason"].strip()),
+            )
+            t.update(assessment=result, pending_assessment=None)
+            if not result["achieved"]:
+                t["phase"] = "analysis"
+            self.record("iteration", dict(**result, proposal=t["proposal"], changes=t["changes"]))
+            self.memory("目标评估", result)
+            self.progress_count += 1
+            if result["achieved"]:
+                self.finish("succeeded")
+                self.wake.set()
+                return dict(status="succeeded")
+            # The tool reply itself supplies the phase transition.
+            t["prompt_state"] = self.prompt_state()
+            self.db.save(t)
+            return tool_policy.phase_context(t["phase"])
         if name == "submit_proposal":
             if not all(v.strip() for v in p.values()):
                 raise ValueError("请完整填写方案")
@@ -345,6 +444,7 @@ class Controller:
                 changes=[],
                 deployed=[],
             )
+            t["prompt_state"] = self.prompt_state()
             self.db.save(t, "proposal", t["proposal"])
             self.memory("优化方案", t["proposal"])
             self.progress_count += 1
@@ -473,9 +573,6 @@ class Controller:
             if self.output:
                 op["output"] = self.clean(self.output.decode(errors="replace"))
             self.db.save(t, "result", self.clean(op))
-        if name == "start_benchmark" and result.get("passed") and t["status"] == "running":
-            self.finish("succeeded")
-            self.wake.set()
 
     async def benchmark(self, op):
         t = self.t
@@ -499,17 +596,13 @@ class Controller:
             )
         if status != "succeeded":
             raise ValueError(f"运行 {run_id} 未成功（{status}），请检查运行记录")
-        data = await asyncio.to_thread(goals.collect, config, run_id, spec.conditions)
+        data = await asyncio.to_thread(goals.collect, config, run_id)
         if set(data) != set(systems):
             raise ValueError("正式样本不完整或指标与测试方法不匹配，请检查运行报告")
         if first:
             t["baseline"].update(data)
-            self.initial_scores()
-            return dict(run_id=run_id, baseline=t["latest"])
+            self.begin_analysis()
+            return dict(run_id=run_id, systems=systems)
         t["current"] = data[spec.target]
-        rows = goals.evaluate(spec, t["baseline"], t["current"])
-        result = dict(run_id=run_id, scores=rows, passed=all(r["passed"] for r in rows))
-        t.update(latest=rows, phase="validation" if result["passed"] else "analysis")
-        self.record("iteration", dict(**result, proposal=t["proposal"], changes=t["changes"]))
-        self.memory("优化历史", result)
-        return result
+        t["pending_assessment"] = run_id
+        return dict(run_id=run_id, instruction=tool_policy.ASSESSMENT)

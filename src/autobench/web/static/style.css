@@ -5092,16 +5092,15 @@ main {
   max-inline-size: 100%;
   cursor: pointer;
 }
+.perf-check:has(input:disabled) {
+  color: var(--text-secondary);
+  cursor: not-allowed;
+}
 .perf-review:not(:empty), .perf-composer, .perf-history .perf-notes:not(:empty) {
   margin-block-start: var(--ui-space-4);
 }
 .perf-review .panel {
   margin-block-end: 0;
-}
-.perf-rule {
-  display: grid;
-  grid-template-columns: 5fr 7fr 13fr 7fr 12fr 6fr 8fr;
-  gap: var(--ui-space-3);
 }
 .perf-phases {
   display: flex;
@@ -5172,15 +5171,9 @@ main {
 .perf-composer .actions {
   justify-content: space-between;
 }
-@media (max-width: 1279px) {
-  .perf-rule { grid-template-columns: repeat(3,minmax(0,1fr)); }
-}
 @media (max-width: 1023px) {
   .perf-columns, .perf-work { grid-template-columns: minmax(0,1fr); gap: 0; }
   .page-tabs { flex-wrap: wrap; }
-}
-@media (max-width: 767px) {
-  .perf-rule { grid-template-columns: minmax(0,1fr); }
 }
 .perf-review:not(:empty) {
   margin-block-end: var(--ui-space-6);

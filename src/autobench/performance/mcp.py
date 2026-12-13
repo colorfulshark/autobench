@@ -47,6 +47,12 @@ async def start_benchmark() -> str:
 
 
 @tool
+async def submit_assessment(run_id: str, achieved: bool, reason: str) -> str:
+    """Judge the pending official retest against the user's goal. Cite scores and explain the decision."""
+    return await call("submit_assessment", locals())
+
+
+@tool
 async def get_operation_status(operation_id: str) -> str:
     """Check the current long operation. If running, finish the turn and wait for AutoBench."""
     return await call("get_operation_status", locals())

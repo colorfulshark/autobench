@@ -30,6 +30,7 @@ STEPS = {
         "apply_configuration",
         "switch_system",
         "start_benchmark",
+        "submit_assessment",
     ),
 }
 
@@ -50,17 +51,32 @@ GUIDANCE = {
         "首次创建文件时，预检要明确记录预期的文件缺失，另传 verify_command 严格核验文件和生效值。"
         "任一步非零即停止，不得用 || true 掩盖错误。预检失败时未执行应用命令，继续前先修正预检。"
         "完成变更和全部待构建项后，用 start_benchmark 正式复测目标。"
-        "未达标时由 AutoBench 切回 analysis。"
+        "正式复测完成后，根据 pending_assessment 评估结果。"
     ),
 }
 
+ASSESSMENT = (
+    "pending_assessment 是待评估的正式复测运行 ID。用 get_performance_data 读取目标系统的复测数据"
+    "（current=true）和所需的初始数据（current=false），根据 goal 和最新人工指导自行判断。"
+    "调用 submit_assessment，传入该 run_id、是否达标 achieved 和包含实测数据及判断依据的 reason。"
+    "达标时任务结束，未达标时回到 analysis。"
+)
 
-def phase_tools(phase):
+
+def phase_tools(phase, pending=False):
+    if phase == "validation":
+        if pending:
+            return COMMON + ("submit_assessment",)
+        return COMMON + tuple(tool for tool in STEPS[phase] if tool != "submit_assessment")
     return COMMON + STEPS[phase]
 
 
-def phase_context(phase):
-    return dict(phase=phase, phase_tools=phase_tools(phase), phase_guidance=GUIDANCE[phase])
+def phase_context(phase, pending=False):
+    return dict(
+        phase=phase,
+        phase_tools=phase_tools(phase, pending),
+        phase_guidance=ASSESSMENT if pending else GUIDANCE[phase],
+    )
 
 
 def scope(tool):
@@ -81,4 +97,6 @@ GUIDE = (
     f"通用工具有 {'、'.join(COMMON)}。"
     "可读取任务上下文、已有正式数据和最近的操作状态，读写记忆。inspect_source 仅可查看已关联软件。\n"
     + "\n".join(phase_guide(phase) for phase in PHASES)
+    + "\n"
+    + ASSESSMENT
 )

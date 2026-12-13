@@ -21,7 +21,6 @@ from autobench.web import create_app
 API = "/api/performance"
 TARGET = "host1/os2"
 SYSTEMS = ["host1/os1", TARGET]
-RULE = {"copies": 1, "reference": SYSTEMS[0], "threshold": 5}
 
 
 def complete(store, run_id, total=100):
@@ -36,51 +35,24 @@ def complete(store, run_id, total=100):
     return store.summarize(run_id)
 
 
-def test_comparable_runs_and_exact_threshold(config):
+def test_official_runs_expose_all_available_scores(config):
     config.benchmarks[0].repetitions = 2
-    spec = goals.TaskSpec(
-        path="config",
-        revision="a" * 64,
-        systems=SYSTEMS,
-        target=TARGET,
-        benchmark="ub",
-        goal="test",
-        conditions=[
-            RULE,
-            dict(
-                copies=1,
-                metric="result",
-                test=TEST_ORDER[0],
-                aggregation="median",
-                threshold=999999,
-            ),
-        ],
-    )
     with closing(Store(config.policy.state_dir)) as store:
         ids = [store.create(config) for _ in range(2)]
         for key in ids:
             complete(store, key)
         merged = history.merge(store, ids, lambda x: x)
-        baseline = goals.collect(config, merged, spec.conditions)
+        baseline = goals.collect(config, merged)
         assert set(baseline) == set(SYSTEMS)
-        data = goals.collect(config, ids[1], spec.conditions)
-        current = data[TARGET]
-        item = goals.score(current, spec.conditions[0])
-        item["mean"] = 105
-        assert all(r["passed"] for r in goals.evaluate(spec, baseline, current))
-        item["mean"] = 104.999
-        assert not goals.evaluate(spec, baseline, current)[0]["passed"]
-        item["partial"] = True
-        with pytest.raises(ValueError, match="测试范围"):
-            goals.evaluate(spec, baseline, current)
-        item["partial"] = False
-        goals.score(baseline[SYSTEMS[0]], spec.conditions[0])["mean"] = 0
-        with pytest.raises(ValueError, match="基准无效"):
-            goals.evaluate(spec, baseline, current)
+        scores = baseline[TARGET]["scores"]
+        assert any(s["metric"] == "result" and s["test"] == TEST_ORDER[0] for s in scores)
+        total = next(s for s in scores if s["test"] is None and s["copies"] == 1)
+        assert total["mean"] == total["median"] == 100
+        assert len(total["samples"]) >= 2
         store.update(store.jobs(ids[1])[0]["id"], "failed")
-        assert set(goals.collect(config, ids[1], spec.conditions)) == {TARGET}
+        assert set(goals.collect(config, ids[1])) == {TARGET}
         config.benchmarks[0].args = ["-c", "1"]
-        assert not goals.collect(config, ids[1], spec.conditions)
+        assert not goals.collect(config, ids[1])
 
 
 @pytest.mark.parametrize("git_sync", [True, False])
@@ -139,7 +111,6 @@ def api(tmp_path, config, monkeypatch):
             target=TARGET,
             benchmark="ub",
             goal="比对照提升 5%",
-            conditions=[RULE],
         )
         yield client, data, {"state_dir": str(config.policy.state_dir)}
 
@@ -163,14 +134,13 @@ def test_goal_privacy_and_authorization(api, monkeypatch):
     )
 
     async def ask(settings, prompt):
-        assert "fixture-model-secret" not in prompt
-        return json.dumps([RULE])
+        pytest.fail("creating tasks must not send prompts to the model")
 
     monkeypatch.setattr(harness, "ask", ask)
-    raw = {k: v for k, v in body.items() if k != "conditions"}
-    assert client.post(API + "/goals/parse", json=raw).json()[0]["threshold"] == 5
+    assert client.post(API + "/goals/parse", json=body).status_code == 404
     assert client.post(API + "/tasks", json={**body, "target": "another"}).status_code == 422
     task = client.post(API + "/tasks", json=body).json()
+    assert task["goal"] == body["goal"] and "conditions" not in task
     url = API + "/tasks/" + task["id"]
     assert client.post(url + "/start", params=q, json={}).status_code == 422
     assert client.post(url + "/stop", params=q, json={}).json()["status"] == "stopped"
@@ -203,7 +173,6 @@ def test_task_template_only_returns_project_inputs(api, config, tmp_path, monkey
         software=[],
         goal=body["goal"],
         context="保留的资料",
-        conditions=task["conditions"],
     )
     assert journal.load(task["id"]) == saved
     other = tmp_path / "other.yaml"
@@ -287,8 +256,11 @@ def test_delete_rejects_busy_stale_foreign_and_unsafe_tasks(api, config, tmp_pat
 
 
 def test_closed_loop(api, config, monkeypatch):
+    from threading import Event
+
     client, body, q = api
     runs = []
+    assessing = Event()
 
     async def execute(key, state_dir, **kw):
         with closing(Store(state_dir)) as store:
@@ -308,11 +280,44 @@ def test_closed_loop(api, config, monkeypatch):
     monkeypatch.setattr(Actions, "remote", remote)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def agent(prompt):
             t = await dispatch("get_task_context", {})
-            assert t["phase_guidance"] in prompt
-            assert set(t["phase_tools"]) == set(tool_policy.phase_tools(t["phase"]))
+            if resume:
+                assert prompt == "继续执行。"
+            elif t["phase"] == "collection" or t["pending_assessment"]:
+                assert t["phase_guidance"] in prompt
+            if t["phase"] != "collection":
+                assert body["goal"] not in prompt
+                assert '"method"' not in prompt
+            assert t["goal"] == body["goal"] and "conditions" not in t
+            pending = t["pending_assessment"]
+            assert set(t["phase_tools"]) == set(tool_policy.phase_tools(t["phase"], bool(pending)))
+            if pending:
+                if t["iteration"] == 2 and not resume:
+                    assessing.set()
+                    await asyncio.Event().wait()
+                assert "error" in await dispatch("start_benchmark", {})
+                assert "error" in await dispatch("apply_configuration", {})
+                achieved = t["iteration"] == 2
+                verdict = dict(run_id=pending, achieved=achieved, reason="待核对")
+                assert "error" in await dispatch("submit_assessment", verdict)
+                data = await dispatch(
+                    "get_performance_data", dict(system=TARGET, current=True, offset=0)
+                )
+                assert data["run_id"] == pending
+                score = next(s["mean"] for s in data["scores"] if s["test"] is None)
+                assert score == (105 if achieved else 101)
+                for bad in (dict(run_id="old"), dict(reason="  "), dict(achieved="false")):
+                    assert "error" in await dispatch("submit_assessment", {**verdict, **bad})
+                verdict["reason"] = f"对照 100，复测 {score}，目标提升 5%"
+                result = await dispatch("submit_assessment", verdict)
+                if achieved:
+                    assert result["status"] == "succeeded"
+                else:
+                    assert result["phase"] == "analysis"
+                return "已判断"
+            assert "error" in await dispatch("submit_assessment", dict(run_id="early"))
             if t["phase"] == "collection":
                 assert set(t["phase_tools"]) - set(tool_policy.COMMON) == {"start_benchmark"}
                 assert "method" in t["phase_guidance"]
@@ -359,8 +364,18 @@ def test_closed_loop(api, config, monkeypatch):
     task = client.post(API + "/tasks", json=body).json()
     url = API + "/tasks/" + task["id"]
     assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
+    assert assessing.wait(5)
+    assert client.post(url + "/pause", params=q, json={}).is_success
+    paused = wait(client, url, q, "paused")
+    assert paused["pending_assessment"] and paused["assessment"]["achieved"] is False
+    assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
     task = wait(client, url, q, "succeeded")
+    assert task["assessment"]["run_id"] == paused["pending_assessment"]
     assert task["iteration"] == 2
+    assert task["assessment"]["achieved"] and "105" in task["assessment"]["reason"]
+    assert not task["pending_assessment"]
+    records = client.get(url + "/iterations", params=q).json()
+    assert [r["body"]["achieved"] for r in records] == [False, True]
     assert runs == [["os1", "os2"], ["os2"], ["os2"]]
     events = client.get(url + "/events", params=q)
     assert "fixture-model-secret" not in events.text
@@ -394,7 +409,7 @@ def test_pause_during_warmup_and_again_while_reconnecting(api, config, monkeypat
     monkeypatch.setattr(FakeRemote, "status", status)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             await dispatch("start_benchmark", {})
             return "等待采集"
@@ -438,7 +453,6 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         target=TARGET,
         benchmark="ub",
         goal="test",
-        conditions=[RULE],
         software=["lib"],
         software_revision="b" * 64,
     )
@@ -459,7 +473,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         await installed.wait()
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             await dispatch("build_deploy", dict(software="lib", kernel=False))
             return "已提交"
@@ -489,11 +503,126 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         assert snapshot["status"] == "paused" and snapshot["deployed"] == ["lib"]
 
 
+def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config):
+    from autobench.performance.controller import Controller
+
+    _, body, _ = api
+    db = Journal(config.policy.state_dir)
+    task = db.new(goals.TaskSpec(**body), "test")
+    task.update(status="running")
+    actions = SimpleNamespace(root=db.root / task["id"], method=config.benchmarks[0])
+
+    def controller(snapshot):
+        return Controller(db, snapshot, actions, None, ["fixture-secret"])
+
+    c = controller(task)
+    c.prompt([])
+    c.received()
+    c.memory("分析发现", "瓶颈在文件复制")
+    for i in range(12):
+        c.memory("人工指导", str(i))
+    task["operation"] = dict(
+        id="step1",
+        status="completed",
+        tool="ssh_exec",
+        params={"command": "previous command"},
+        result={"output": "new evidence fixture-secret"},
+    )
+    prompt = c.prompt([])
+    assert "new evidence" in prompt
+    assert "previous command" not in prompt and "fixture-secret" not in prompt
+    assert "瓶颈在文件复制" not in prompt and body["goal"] not in prompt
+    c.received()
+    assert c.prompt([]) == "继续执行。"
+    c.compacted()
+    resumed = controller(db.load(task["id"]))
+    restored = resumed.prompt([])
+    assert "瓶颈在文件复制" in restored and body["goal"] in restored
+    assert "fixture-secret" not in restored
+    resumed.received()
+    assert resumed.prompt([]) == "继续执行。"
+
+
+def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
+    client, body, q = api
+    db = Journal(config.policy.state_dir)
+    body["context"] = "测试工具安装在 /opt/fixture"
+    task = client.post(API + "/tasks", json=body).json()
+    url = API + "/tasks/" + task["id"]
+    client.post(url + "/messages", params=q, json={"text": "先检查调度"})
+    prompts = []
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
+        async def run(prompt):
+            prompts.append(prompt)
+            if len(prompts) == 1:
+                await dispatch("write_memory", dict(category="分析发现", text="路径 A 较慢"))
+                db.record(task, "message", "优先排查路径 A")
+            elif len(prompts) == 2:
+                # Compaction during a turn that ends without requesting recovery.
+                on_compact()
+            elif len(prompts) == 3:
+                await dispatch("write_memory", dict(category="当前进度", text="正在对比"))
+            elif len(prompts) == 4:
+                on_compact()
+                denied = await dispatch("start_benchmark", {})
+                assert "get_task_context" in denied["error"]
+                restored = await dispatch("get_task_context", {})
+                assert restored["goal"] == body["goal"]
+                assert restored["guidance"] == ["先检查调度", "优先排查路径 A"]
+                assert restored["memory"][-1]["text"] == "正在对比"
+                assert restored["rules"] == harness.RULES
+            else:
+                return "BLOCKED: 已核验"
+            return "继续"
+
+        yield run
+
+    monkeypatch.setattr(harness, "session", session)
+    assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
+    assert wait(client, url, q, "blocked")["error"] == "已核验"
+    initial, guidance, recovery, unchanged, after_tool = prompts
+    for value in (body["goal"], body["context"], "先检查调度"):
+        assert initial.count(value) == recovery.count(value) == 1
+    assert harness.RULES not in initial
+    assert guidance == '继续执行。\n新要求：["优先排查路径 A"]'
+    assert "路径 A 较慢" in recovery and "优先排查路径 A" in recovery
+    assert unchanged == after_tool == "继续执行。"
+
+
+def test_prompt_delivery_survives_failed_turn_and_restart(api, monkeypatch):
+    client, body, q = api
+    task = client.post(API + "/tasks", json=body).json()
+    url = API + "/tasks/" + task["id"]
+    prompts = []
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
+        async def run(prompt):
+            prompts.append(prompt)
+            if len(prompts) == 2:
+                raise ValueError("未确认接收")
+            return "BLOCKED: 等待"
+
+        yield run
+
+    monkeypatch.setattr(harness, "session", session)
+    assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
+    wait(client, url, q, "blocked")
+    seq = client.post(url + "/messages", params=q, json={"text": "改用中位数"}).json()["seq"]
+    for expected in (0, seq, seq):
+        assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
+        assert wait(client, url, q, "blocked")["handled"] == expected
+    assert prompts[1] == prompts[2] == '继续执行。\n新要求：["改用中位数"]'
+    assert prompts[3] == "继续执行。"
+
+
 def test_pause_guidance_resume_and_stop(api, monkeypatch):
     client, body, q = api
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             if "测试补充" in prompt:
                 return "BLOCKED: 请核验"
@@ -614,6 +743,38 @@ def test_harness_reports_only_last_turn_safe_error(code, expected):
     with pytest.raises(ValueError, match=expected) as exc:
         harness.response_text(result)
     assert "fixture-secret" not in str(exc.value)
+
+
+async def test_harness_observes_only_root_compaction(tmp_path, monkeypatch):
+    sdk = pytest.importorskip("deepseek_harness")
+    from autobench.performance.store import Settings
+
+    observed = []
+
+    def run(prompt, *, on_notification):
+        for key, kind in (
+            ("root", "compaction/start"),
+            ("child", "compaction/end"),
+            ("root", "compaction/end"),
+            ("root", "turn/end"),
+        ):
+            on_notification(
+                SimpleNamespace(
+                    method="session.event", payload=dict(sessionId=key, event=dict(type=kind))
+                )
+            )
+        return SimpleNamespace(finish_reason="completed", final_response="OK")
+
+    runtime = SimpleNamespace(
+        start_session=lambda key: SimpleNamespace(run=run), close=lambda: None
+    )
+    monkeypatch.setattr(sdk, "DeepSeekHarness", lambda **kwargs: runtime)
+    monkeypatch.setattr(harness, "available", lambda: True)
+    async with harness.session(
+        Settings(api_key="fixture"), tmp_path, "root", on_compact=lambda: observed.append(True)
+    ) as agent:
+        assert await agent("test") == "OK"
+    assert observed == [True]
 
 
 async def test_installed_harness_stdio_and_resume(tmp_path):
@@ -747,6 +908,8 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, 
     with closing(Store(config.policy.state_dir)) as store:
         key = store.create(config)
         complete(store, key)
+    t["spec"]["conditions"] = [dict(copies=1, threshold=99)]
+    t["latest"] = []
     t.update(
         status="running",
         operation=dict(id="op", tool="start_benchmark", status="running", params={}, run_id=key),
@@ -755,7 +918,7 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, 
     assert client.get(url, params=q).json()["status"] == "paused"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             return "BLOCKED: 核对"
 
@@ -819,7 +982,7 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
         params["verify_command"] = "grep -x wrong new.conf || exit 3"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             if context["operation"]:
@@ -879,7 +1042,7 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, perfo
     body.update(software=["lib"], software_revision=revision(text), initial=key)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             if context["phase"] == "analysis":

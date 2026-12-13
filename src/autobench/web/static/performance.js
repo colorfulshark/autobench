@@ -53,9 +53,6 @@ const secondary = (label, fn, symbol) => button(label, fn, "button secondary", s
 const primary = (label, fn, symbol) => button(label, fn, "button primary", symbol);
 const row = (...items) => group("actions", ...items);
 const panel = (...items) => group("panel", ...items);
-const percent = (value) => (value == null ? "—" : (value > 0 ? "+" : "") + value.toFixed(2) + "%");
-const score = (value) =>
-  value == null ? "—" : value.toLocaleString("zh-CN", { maximumFractionDigits: 4 });
 const stringify = (v) => (typeof v === "string" ? v : JSON.stringify(v, null, 2));
 let visible,
   project,
@@ -137,11 +134,11 @@ function check(text) {
   label.append(input("checkbox"), node("span", "", text));
   return label;
 }
-function options(title, values) {
-  const list = node("fieldset", "perf-options");
-  list.append(node("legend", "field-label", title), ...values.map(check));
-  for (const [i, box] of [...list.querySelectorAll("input")].entries()) box.value = values[i];
-  return list;
+function choice(value, selected, text = value) {
+  const label = check(text);
+  label.firstChild.value = value;
+  label.firstChild.checked = selected.includes(value);
+  return label;
 }
 const checked = (list) => Array.from(list.querySelectorAll("input:checked"), (box) => box.value);
 
@@ -320,7 +317,7 @@ async function list(focusIndex) {
   const summary = heading("优化任务", reference.path, pill(settings.model, "info"), "layers");
   const content = tasks.length
     ? table(
-        ["任务名称与目标", "目标系统", "测试方法", "阶段", "迭代", "变化率", "状态", "更新时间", "操作"],
+        ["任务名称与目标", "目标系统", "测试方法", "阶段", "迭代", "状态", "更新时间", "操作"],
         tasks.map((t, index) => [
           group(
             "perf-name",
@@ -331,7 +328,6 @@ async function list(focusIndex) {
           t.benchmark,
           phases[t.phase],
           String(t.iteration),
-          percent(t.latest[0]?.change),
           badge(t.status),
           when(t.updated),
           t.can_delete ? deleteButton(t, index) : "—",
@@ -388,16 +384,17 @@ async function createForm(tasks) {
     ["", "自动采集"],
     ...project.runs.map((r) => [r.id, [r.plan_name, r.id].filter(Boolean).join(" · ")]),
   ]);
-  const systems = options("测试系统", project.systems);
+  const systems = node("fieldset", "perf-options");
   const target = select([]);
   const method = select(project.benchmarks);
-  const software = options(
-    "关联软件（可选）",
-    project.software.map((s) => s.name),
-  );
+  const software = node("fieldset", "perf-options");
   const softwareHint = hint("");
+  softwareHint.id = "performance-software-hint";
+  softwareHint.setAttribute("role", "status");
+  software.setAttribute("aria-describedby", softwareHint.id);
   const goal = input("textarea");
   goal.rows = 4;
+  goal.required = true;
   goal.placeholder = "例如，单并发 UnixBench 综合得分比目标系统初始值提升至少 5%";
   const context = input("textarea");
   context.rows = 5;
@@ -417,47 +414,57 @@ async function createForm(tasks) {
       softwareHint,
     ),
     panel(
-      heading("优化要求", "首次采集后固定基线，每轮只复测目标系统。", null, "chart"),
+      heading("优化要求", "选择测试范围并填写优化目标后，即可授权启动。", null, "chart"),
       field("优化目标", goal),
       field("补充资料（可选）", context),
-      hint("解析目标会向已配置的模型发送目标描述、所选系统标识和测试方法。"),
+      hint("首次采集后固定基线，每轮只复测目标系统。可在目标中说明对照系统、测试项和允许的误差。"),
     ),
   );
-  function filterSoftware() {
-    software.querySelectorAll("input").forEach((box, i) => {
-      box.parentElement.hidden = project.software[i].target !== target.value;
-      if (box.parentElement.hidden) box.checked = false;
-    });
-    software.hidden = !software.querySelector("label:not([hidden])");
-    softwareHint.textContent =
-      (software.hidden && target.value
-        ? "该目标暂无可关联的软件，可先在「构建部署」中配置。"
-        : "仅列出部署到目标系统且已配置构建和部署的项目。") + "纯配置调优无需关联软件。";
+  function renderSoftware(selected = checked(software)) {
+    const available = project.software.filter((s) => s.target === target.value);
+    const others = project.software.filter((s) => s.target !== target.value);
+    software.replaceChildren(
+      node("legend", "field-label", "关联软件（可选）"),
+      ...available.map((s) => choice(s.name, selected)),
+      ...others.map((s) => {
+        const label = choice(s.name, [], s.name + "（部署到 " + s.target + "）");
+        label.firstChild.disabled = true;
+        return label;
+      }),
+    );
+    let message = "";
+    if (!project.software.length) message = "可在「构建部署」中配置软件。";
+    else if (!target.value) message = "选择优化目标系统后，即可关联部署到该系统的软件。";
+    else if (others.length) {
+      if (!available.length) message = "当前没有部署到 " + target.value + " 的软件。";
+      message += "要关联暂不可选的软件，请将「优化目标系统」改为该软件的部署目标。";
+    }
+    softwareHint.textContent = message + "纯配置调优无需关联软件。";
   }
-  function sync() {
-    const previous = target.value;
+  function syncTarget(source) {
+    const preferred = source?.target ?? target.value;
     const values = checked(systems);
     target.replaceChildren(
       new Option("请选择优化目标系统", ""),
       ...values.map((v) => new Option(v, v)),
     );
-    target.value = values.includes(previous) ? previous : values.length === 1 ? values[0] : "";
-    filterSoftware();
+    // Never substitute another system when a template's target is unavailable.
+    const fallback = !source && values.length === 1 ? values[0] : "";
+    target.value = values.includes(preferred) ? preferred : fallback;
+    renderSoftware(source?.software);
   }
-  sync();
-  systems.onchange = sync;
-  target.onchange = filterSoftware;
+  systems.oninput = () => syncTarget();
+  target.oninput = () => renderSoftware();
   let revision = 0;
   let applied = "";
   function loadingTemplate(loading) {
-    parse.disabled = loading;
     review.inert = loading;
     template.setAttribute("aria-busy", String(loading));
   }
+  function readyToStart() {
+    return target.value && method.value && goal.value.trim() && history.selectedIndex >= 0;
+  }
   function selection() {
-    if (!target.value || !method.value || !goal.value.trim())
-      throw new Error("请选择测试系统、目标系统和测试方法，并填写优化目标。");
-    if (history.selectedIndex < 0) throw new Error("请重新选择初始性能数据或自动采集。");
     return {
       ...reference,
       name: name.value.trim(),
@@ -471,27 +478,24 @@ async function createForm(tasks) {
       context: context.value,
     };
   }
-  function clearReview() {
-    review.replaceChildren();
-    parse.classList.add("primary");
-    parse.classList.remove("secondary");
+  async function startTask() {
+    if (!readyToStart()) throw new Error("请核对测试范围和优化目标。");
+    const confirmedVersion = version, rev = revision;
+    const task = await api(base + "/tasks", selection());
+    if (confirmedVersion !== version || revision !== rev) return;
+    selected = task.id;
+    try {
+      await api(taskUrl("/start"), { authorized: true });
+    } finally {
+      if (confirmedVersion === version) await detail(task.id);
+    }
   }
-  function showReview(conditions) {
-    parse.classList.remove("primary");
-    parse.classList.add("secondary");
-    review.replaceChildren(
-      authorization({ ...selection(), conditions }, async (changed) => {
-        const confirmedVersion = version, rev = revision;
-        const task = await api(base + "/tasks", { ...selection(), conditions: changed });
-        if (confirmedVersion !== version || revision !== rev) return;
-        selected = task.id;
-        try {
-          await api(taskUrl("/start"), { authorized: true });
-        } finally {
-          if (confirmedVersion === version) await detail(task.id);
-        }
-      }),
-    );
+  function showReview() {
+    if (!readyToStart()) {
+      review.replaceChildren();
+      return;
+    }
+    review.replaceChildren(authorization(selection(), startTask));
   }
   fields.oninput = (event) => {
     if (event.target === template) return;
@@ -499,45 +503,21 @@ async function createForm(tasks) {
     loadingTemplate(false);
     template.value = applied;
     notice("");
-    // Name and supplemental material do not affect the parsed metrics.
-    if (event.target === name || event.target === context) {
-      const grant = review.querySelector('input[type="checkbox"]:checked');
-      if (grant) grant.click();
+    const grant = review.querySelector('input[type="checkbox"]');
+    if (grant && [name, goal, context].includes(event.target) && goal.value.trim()) {
+      if (grant.checked) grant.click();
     } else {
-      clearReview();
-      if (applied) templateNote.textContent = "配置已修改，请重新解析优化目标。";
+      showReview();
     }
   };
-  const parse = primary(
-    "解析优化目标",
-    async () => {
-      const token = version, rev = revision;
-      try {
-        const spec = selection();
-        notice("正在解析目标…");
-        const conditions = await api(base + "/goals/parse", spec);
-        if (token !== version || revision !== rev) return;
-        notice("");
-        templateNote.textContent = "";
-        showReview(conditions);
-        review.querySelector("input,select").focus();
-      } catch (e) {
-        if (token === version && revision === rev) notice(e.message, true);
-      }
-    },
-    "scan",
-  );
   function applyTemplate(source) {
-    clearReview();
+    review.replaceChildren();
     const missing = [];
-    function restore(boxes, values) {
-      for (const box of boxes.querySelectorAll("input")) box.checked = values.includes(box.value);
-    }
-    restore(systems, source?.systems || []);
-    sync();
-    target.value = source && checked(systems).includes(source.target) ? source.target : "";
-    restore(software, source?.software || []);
-    filterSoftware();
+    systems.replaceChildren(
+      node("legend", "field-label", "测试系统"),
+      ...project.systems.map((id) => choice(id, source?.systems || [])),
+    );
+    syncTarget(source);
     goal.value = source?.goal || "";
     context.value = source?.context || "";
     method.value = source?.benchmark ?? project.benchmarks[0] ?? "";
@@ -550,13 +530,13 @@ async function createForm(tasks) {
     if (history.selectedIndex < 0) missing.push("运行记录 " + source.initial);
     for (const id of source.software)
       if (!checked(software).includes(id)) missing.push("软件 " + id);
+    showReview();
     if (missing.length) {
       templateNote.textContent =
-        "以下配置已不可用：" + missing.join("、") + "。请核对当前配置并重新解析目标。";
+        "以下配置已不可用：" + missing.join("、") + "。请核对并修改当前配置。";
       return;
     }
-    showReview(source.conditions);
-    templateNote.textContent = "已载入配置和验收条件。请核对后重新授权，原任务不受影响。";
+    templateNote.textContent = "已载入配置。请核对后重新授权，原任务不受影响。";
   }
   template.onchange = async () => {
     const key = template.value;
@@ -577,92 +557,30 @@ async function createForm(tasks) {
       if (rev === revision) loadingTemplate(false);
     }
   };
-  view().replaceChildren(fields, row(parse), review);
+  applyTemplate(null);
+  view().replaceChildren(fields, review);
   if (!project.systems.length) notice("请在测试配置中启用至少一个系统。", true);
 }
 
 function authorization(t, submit, resume = false) {
-  const rows = group("perf-rules");
-  const readers = t.conditions.map((c) => {
-    const copies = input("number", c.copies);
-    copies.min = 1;
-    const metric = select(
-      [
-        ["index", "INDEX"],
-        ["result", "RESULT"],
-      ],
-      c.metric,
-    );
-    const test = input("text", c.test || "");
-    test.placeholder = "留空为综合分";
-    const aggregation = select(
-      [
-        ["mean", "均值"],
-        ["median", "中位数"],
-      ],
-      c.aggregation,
-    );
-    const reference = select(
-      [["", "绝对阈值"], ...t.systems.map((s) => [s, s + " 初始值"])],
-      c.reference || "",
-    );
-    const op = select([">=", "<=", ">", "<"], c.op);
-    const threshold = input("number", c.threshold);
-    threshold.step = "any";
-    const unit = field("变化率（%）", threshold);
-    reference.onchange = () => {
-      unit.firstChild.textContent = reference.value ? "变化率（%）" : "绝对阈值";
-    };
-    reference.onchange();
-    rows.append(
-      group(
-        "perf-rule",
-        field("并发数", copies),
-        field("指标", metric),
-        field("测试项", test),
-        field("统计方式", aggregation),
-        field("比较基准", reference),
-        field("比较符", op),
-        unit,
-      ),
-    );
-    return () => ({
-      copies: copies.valueAsNumber,
-      metric: metric.value,
-      test: test.value.trim() || null,
-      aggregation: aggregation.value,
-      reference: reference.value || null,
-      op: op.value,
-      threshold: threshold.valueAsNumber,
-    });
-  });
-  const grant = check("我已核对验收条件，并授权 Agent 在上述范围内自动执行。");
-  const start = primary(
-    resume ? "继续优化" : "开始优化",
-    () => submit(readers.map((read) => read())),
-    "play",
-  );
+  const grant = check("我已核对优化目标，并授权 Agent 在上述范围内自动执行。");
+  const start = primary(resume ? "继续优化" : "开始优化", submit, "play");
   start.disabled = true;
   grant.onchange = () => {
     start.disabled = !grant.firstChild.checked;
   };
-  rows.oninput = () => {
-    grant.firstChild.checked = false;
-    start.disabled = true;
-  };
   return panel(
-    heading("确认验收条件", "全部条件满足时达标。相对初始值提高 5% 时，变化率填写 5。"),
-    rows,
+    heading("确认执行范围", "Agent 将依据优化目标自主判断是否达标，并记录判断依据。"),
     node(
       "p",
       "callout warning",
       "已选系统 " +
         t.systems.join("、") +
-        "，优化目标 " +
+      "，目标系统 " +
         t.target +
         "，关联软件 " +
         (t.software.join("、") || "无") +
-        "。Agent 可执行通用 SSH 命令、安装工具、重启切换系统、构建部署和测试。分析资料、代码和输出可能发送到模型服务。" +
+        "。Agent 可执行通用 SSH 命令、安装工具、重启切换系统、构建部署和测试。优化目标、测试数据、分析资料、代码和输出可能发送到模型服务。" +
         "提示词和命令审计无法强制阻止 Shell 绕过限制。任务不限轮数和时长，可能产生持续费用，停止后保留现场。",
     ),
     grant,
@@ -681,45 +599,6 @@ function disclosure(title, value) {
   d.append(node("summary", "", title), node("pre", "", stringify(value)));
   return d;
 }
-function comparison(t) {
-  return table(
-    ["验收指标", "初始值", "基准值", "当前值", "变化率", "样本数", "条件"],
-    t.conditions.map((c, i) => {
-      const r = t.latest[i];
-      const label =
-        c.copies +
-        " 并发 · " +
-        (c.test || "综合分") +
-        " · " +
-        c.metric.toUpperCase() +
-        (r?.partial ? "（部分）" : "");
-      const rule =
-        (c.reference ? c.reference + " 变化率 " : "绝对值 ") +
-        c.op +
-        " " +
-        c.threshold +
-        (c.reference ? "%" : "");
-      return [
-        group(
-          "perf-name",
-          node("strong", "", label),
-          hint(c.aggregation === "mean" ? "均值" : "中位数"),
-        ),
-        score(r?.initial),
-        score(r?.base),
-        score(r?.current),
-        percent(r?.change),
-        String(r?.samples ?? "—"),
-        group(
-          "perf-name",
-          node("span", "", rule),
-          r ? pill(r.passed ? "满足" : "未满足", r.passed ? "success" : "neutral") : "待采集",
-        ),
-      ];
-    }),
-  );
-}
-
 async function detail(id) {
   clearTimeout(timer);
   const token = ++version;
@@ -734,7 +613,7 @@ async function detail(id) {
   const title = node("h2");
   const review = group("perf-review");
   const phase = group("perf-phases");
-  const comparisonBox = group("perf-comparison");
+  const assessment = group("perf-name");
   const history = group("perf-history");
   const summary = panel(
     group("section-heading", group("perf-name", title, meta), row(status, controls)),
@@ -770,6 +649,8 @@ async function detail(id) {
   const proposals = group("perf-notes");
   const runs = group("perf-notes");
   const iterations = group("perf-notes");
+  const iterationRows = new Map();
+  let featuredRun;
   const filter = select([
     ["", "全部记录"],
     ["memory", "Agent 记忆"],
@@ -817,8 +698,8 @@ async function detail(id) {
   const baselines = group("perf-notes");
   formal.append(baselines);
   history.append(
-    heading("性能对比", "变化率按各条件指定的初始基准计算。"),
-    comparisonBox,
+    heading("目标评估", "Agent 根据正式复测数据判断是否达标。"),
+    assessment,
     iterations,
   );
   view().replaceChildren(summary, review, panel(history), group("perf-work", log, side));
@@ -846,15 +727,17 @@ async function detail(id) {
       memory[position](
         disclosure(
           "第 " + iteration + " 轮 · " + body.category + " · " + when(at),
-          body.conditions ? body : body.text,
+          body.text,
         ),
       );
     } else if (kind === "iteration") {
-      const values = body.scores
-        .map((r) => score(r.current) + "（" + percent(r.change) + "）")
-        .join(" / ");
-      iterations[position](row(hint("第 " + iteration + " 轮 · " + values), runLink(body.run_id)));
-      item.append(disclosure(body.passed ? "全部条件满足" : "未达标", body));
+      const verdict = body.reason ? (body.achieved ? "已达标" : "未达标") : "历史验证结果";
+      const label = "第 " + iteration + " 轮 · " + verdict;
+      const entry = row(disclosure(label, body.reason || body), runLink(body.run_id));
+      entry.hidden = body.run_id === featuredRun;
+      iterationRows.set(body.run_id, entry);
+      iterations[position](entry);
+      item.append(disclosure(verdict, body));
     } else if (kind === "proposal") {
       item.append(disclosure(body.hypothesis, body));
       proposals[position](disclosure("第 " + iteration + " 轮 · " + body.hypothesis, body));
@@ -884,8 +767,8 @@ async function detail(id) {
     if (older) messages.prepend(item);
     else messages.append(item);
   }
-  async function command(action, conditions) {
-    await api(taskUrl("/" + action), { authorized: true, conditions });
+  async function command(action) {
+    await api(taskUrl("/" + action), { authorized: true });
     if (version === token) refresh();
   }
   function update(t) {
@@ -923,7 +806,28 @@ async function detail(id) {
         return e;
       }),
     );
-    comparisonBox.replaceChildren(comparison(t));
+    const previous = iterationRows.get(featuredRun);
+    if (previous) previous.hidden = false;
+    featuredRun = t.pending_assessment ? null : t.assessment?.run_id;
+    const featured = iterationRows.get(featuredRun);
+    if (featured) featured.hidden = true;
+    if (t.pending_assessment) {
+      assessment.replaceChildren(
+        row(hint("正式复测已完成，Agent 尚未提交评估。"), runLink(t.pending_assessment)),
+      );
+    } else if (t.assessment) {
+      const { iteration, achieved, reason } = t.assessment;
+      assessment.replaceChildren(
+        row(
+          node("strong", "", "第 " + iteration + " 轮"),
+          pill(achieved ? "已达标" : "未达标", achieved ? "success" : "neutral"),
+          runLink(featuredRun),
+        ),
+        node("p", "perf-text", reason),
+      );
+    } else {
+      assessment.replaceChildren(hint("暂无 Agent 评估结果。"));
+    }
     if (lastStatus === t.status) return;
     lastStatus = t.status;
     review.replaceChildren();
@@ -932,7 +836,7 @@ async function detail(id) {
     if (!active(t.status) && ["paused", "blocked", "pending"].includes(t.status)) {
       const resume = t.status !== "pending";
       review.append(
-        authorization(t, (conditions) => command(resume ? "resume" : "start", conditions), resume),
+        authorization(t, () => command(resume ? "resume" : "start"), resume),
       );
     }
     composer.hidden = ["stopped", "failed", "succeeded", "stopping"].includes(t.status);

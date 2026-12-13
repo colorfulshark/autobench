@@ -131,7 +131,8 @@ class Journal:
             baseline={},
             handled=0,
             operation=None,
-            latest=[],
+            pending_assessment=None,
+            assessment=None,
             proposal=None,
             changes=[],
             pending_builds=[],
@@ -144,7 +145,7 @@ class Journal:
         self.record(
             task,
             "memory",
-            dict(category="目标与约束", text=spec.goal, conditions=task["spec"]["conditions"]),
+            dict(category="目标与约束", text=spec.goal),
         )
         if spec.context:
             self.record(task, "memory", dict(category="补充资料", text=spec.context))
@@ -157,7 +158,24 @@ class Journal:
             row = db.execute("SELECT data FROM tasks WHERE id=?", (key,)).fetchone()
         if not row:
             raise FileNotFoundError("未找到优化任务")
-        return json.loads(row[0])
+        task = json.loads(row[0])
+        # Previous versions stored parsed conditions and automatically scored each run.
+        if "conditions" in task["spec"]:
+            task["spec"].pop("conditions")
+            task.pop("latest", None)
+            op = task["operation"]
+            if (
+                task["phase"] == "validation"
+                and task["status"] not in CLOSED
+                and op
+                and op["tool"] == "start_benchmark"
+                and op["status"] == "completed"
+                and op.get("result", {}).get("passed")
+                and task.get("current")
+                and op["run_id"] == task["current"]["run_id"]
+            ):
+                task["pending_assessment"] = op["run_id"]
+        return task
 
     def tasks(self, project):
         with self.connect() as db:
@@ -234,6 +252,18 @@ class Journal:
         if not cursor.rowcount:
             raise FileNotFoundError("未找到优化任务")
         return cursor.lastrowid
+
+    def recent_memory(self, key):
+        # Goal, supplemental material and human guidance have dedicated fields.
+        # Exclude them before limiting so a burst of messages cannot evict agent notes.
+        with self.connect() as db:
+            rows = db.execute(
+                """SELECT body FROM records WHERE task=? AND kind='memory'
+                   AND json_extract(body, '$.category') NOT IN ('目标与约束','补充资料','人工指导')
+                   ORDER BY seq DESC LIMIT 10""",
+                (key,),
+            )
+            return [json.loads(row[0]) for row in rows][::-1]
 
     def records(self, key, kind=None, after=0, limit=100, latest=False, before=None):
         with self.connect() as db:

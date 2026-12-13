@@ -14,7 +14,7 @@ from autobench.build_deploy import SoftwareList
 from autobench.config import Model, inspect_archive, resolve_ssh_paths
 from autobench.errors import AutoBenchError
 from autobench.performance import goals, harness
-from autobench.performance.actions import Actions, method_info
+from autobench.performance.actions import Actions
 from autobench.performance.controller import Controller, configuration_error
 from autobench.performance.store import ACTIVE, CLOSED, DELETABLE, Journal, Settings, scrub
 from autobench.storage import FileLock
@@ -27,7 +27,6 @@ class Message(Model):
 
 class Decision(Model):
     authorized: bool = False
-    conditions: list[goals.Condition] | None = None
 
 
 class Project(Model):
@@ -68,12 +67,11 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         await harness.ask(preferences().settings(body), "只回答 OK。")
         return {"ok": True}
 
-    def environment(spec, *, check=True):
+    def environment(spec):
         parsed = saved(spec, check_sources=False)
         config = goals.subset(parsed, spec.systems, spec.benchmark)
-        if check:
-            inspect_archive(config.benchmarks[0])
-            services.validate_config(config)
+        inspect_archive(config.benchmarks[0])
+        services.validate_config(config)
         project = files.path(spec.path)
         spec.path = str(project)
         state = config.policy.state_dir
@@ -151,11 +149,6 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
             ],
         )
 
-    @router.post("/goals/parse")
-    async def parse(body: goals.Selection):
-        _, config, _, _, model, secrets = await asyncio.to_thread(environment, body, check=False)
-        return await harness.parse(model, body, scrub(method_info(config.benchmarks[0]), secrets))
-
     def journal(state_dir):
         return Journal(files.path(state_dir), create=False)
 
@@ -192,7 +185,6 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 "status",
                 "phase",
                 "iteration",
-                "latest",
                 "created",
                 "updated",
                 "elapsed",
@@ -210,7 +202,6 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                     "benchmark",
                     "goal",
                     "systems",
-                    "conditions",
                     "software",
                 )
             }
@@ -225,6 +216,8 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                     if k in ("id", "tool", "status", "phase", "run_id", "error")
                 },
                 baseline={k: v["run_id"] for k, v in t["baseline"].items()},
+                pending_assessment=t.get("pending_assessment"),
+                assessment=t.get("assessment"),
                 proposal=t["proposal"],
                 changes=t["changes"],
                 context=spec["context"],
@@ -269,7 +262,6 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 "software",
                 "goal",
                 "context",
-                "conditions",
             )
         }
 
@@ -347,7 +339,7 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         if c or t["status"] not in ({"pending"} if action == "start" else {"paused", "blocked"}):
             raise ConflictError("任务状态已更改")
         if not body.authorized:
-            raise ValueError("请确认验收条件和任务授权")
+            raise ValueError("请核对优化目标并授权执行")
         spec = goals.TaskSpec.model_validate(t["spec"])
         new, config, software, protected, model, secrets = await asyncio.to_thread(
             environment, spec
@@ -358,14 +350,6 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
             raise ConflictError("任务已更新，请刷新后重试")
         if db.state != new.state or config.benchmarks[0].source_sha256 != t["digest"]:
             raise ConflictError("任务状态目录或测试源码已变化")
-        if body.conditions is not None and body.conditions != spec.conditions:
-            changes = goals.TaskSpec.model_validate({**t["spec"], "conditions": body.conditions})
-            if spec.target in t["baseline"]:
-                t["latest"] = goals.evaluate(
-                    changes, t["baseline"], t.get("current") or t["baseline"][spec.target]
-                )
-            t["spec"] = changes.model_dump()
-            db.record(t, "memory", dict(category="修订验收条件", text=t["spec"]["conditions"]))
         actions = Actions(db.root / key, config, software, protected)
         controller = Controller(db, t, actions, model, secrets)
         controller.begin()

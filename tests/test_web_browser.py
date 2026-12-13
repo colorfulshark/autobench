@@ -6085,12 +6085,11 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     monkeypatch.setattr(services, "execute_run", pending_run)
 
     async def ask(settings, prompt):
-        if "JSON" in prompt:
-            return '[{"copies":1,"reference":"server01/os1","threshold":5}]'
+        assert prompt == "只回答 OK。"
         return "OK"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def run(prompt):
             if width == 1440:
                 await dispatch("start_benchmark", {})
@@ -6131,7 +6130,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     scope.get_by_label("优化目标系统").select_option("server01/os2")
     scope.get_by_label("优化目标", exact=True).fill("单并发综合得分比 os1 提升至少 5%")
     scope.get_by_label("补充资料（可选）").fill("请结合 perf 数据分析。")
-    scope.get_by_role("button", name="解析优化目标").click()
+    expect(scope.get_by_role("button", name="解析优化目标")).to_have_count(0)
     start = scope.get_by_role("button", name="开始优化")
     start.wait_for()
     assert start.is_disabled()
@@ -6220,7 +6219,8 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
         build_command="make",
         deploy_command="echo deploy",
     )
-    Path(f"{server.existing}.build-deploy.yaml").write_text(yaml.safe_dump({"software": [item]}))
+    software = [item, dict(item, name="glibc")]
+    Path(f"{server.existing}.build-deploy.yaml").write_text(yaml.safe_dump({"software": software}))
     journal = Journal(state)
     journal.settings(Settings(api_key="fixture"), save=True)
     spec = goals.TaskSpec(
@@ -6235,11 +6235,22 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
         initial=run_id,
         goal="单并发综合得分提高 5%",
         context="请结合火焰图分析。",
-        conditions=[dict(copies=1, threshold=5, reference="server01/os1", aggregation="median")],
     )
     original = journal.new(spec, "old")
-    original.update(status="stopped", iteration=4)
-    journal.save(original)
+    assessment = dict(
+        run_id=run_id,
+        iteration=4,
+        achieved=False,
+        reason="单并发综合得分提升 3%，尚未达到 5% 的目标。",
+    )
+    original.update(status="stopped", phase="analysis", iteration=4, assessment=assessment)
+    journal.save(original, "iteration", assessment)
+    config_only = journal.new(
+        spec.model_copy(
+            update=dict(name="纯配置", target="server01/os1", software=[], software_revision=None)
+        ),
+        "old",
+    )
     obsolete = journal.new(
         spec.model_copy(
             update=dict(
@@ -6254,7 +6265,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     )
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume):
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
         async def agent(prompt):
             return "BLOCKED: 新任务"
 
@@ -6266,12 +6277,50 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     ready(page, server, server.existing)
     page.evaluate(f"document.documentElement.style.fontSize = '{zoom}%'")
     page.get_by_role("tab", name="性能工程").click()
+    page.get_by_role("button", name=spec.name, exact=True).click()
+    expect(page.get_by_text(assessment["reason"], exact=True).first).to_be_visible()
+    expect(page.get_by_role("button", name=run_id, exact=True)).to_have_count(1)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(
+            path=Path(output) / f"assessment-{width}.png", full_page=True, animations="disabled"
+        )
+    page.get_by_role("button", name="返回任务列表").click()
     page.get_by_role("button", name="新建优化任务").click()
     scope = page.get_by_role("tabpanel", name="性能工程")
     template = scope.get_by_label("配置模板（可选）")
     start = scope.get_by_role("button", name="开始优化")
     name = scope.get_by_label("任务名称")
     name.fill("第二次优化")
+    kernel = scope.get_by_role("checkbox", name="kernel", exact=True)
+    glibc = scope.get_by_role("checkbox", name="glibc", exact=True)
+    inactive = scope.get_by_role("checkbox", name="kernel（部署到 server01/os2）")
+    template.click()
+    template.locator(f'option[value="{original["id"]}"]').click()
+    expect(kernel).to_be_visible()
+    expect(kernel).to_be_checked()
+    expect(glibc).to_be_visible()
+    expect(glibc).not_to_be_checked()
+    template.select_option(config_only["id"])
+    expect(scope.get_by_label("优化目标系统")).to_have_value("server01/os1")
+    expect(inactive).to_be_visible()
+    expect(inactive).to_be_disabled()
+    expect(inactive).not_to_be_checked()
+    expect(scope.get_by_text("当前没有部署到 server01/os1 的软件。", exact=False)).to_be_visible()
+    if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
+        page.evaluate("window.scrollTo(0, 0)")
+        page.screenshot(
+            path=Path(output) / f"targets-{width}.png", full_page=True, animations="disabled"
+        )
+    scope.get_by_label("优化目标系统").select_option("server01/os2")
+    expect(kernel).to_be_visible()
+    expect(kernel).to_be_enabled()
+    expect(kernel).not_to_be_checked()
+    expect(glibc).to_be_visible()
+    glibc.check()
+    scope.get_by_label("优化目标系统").select_option("server01/os1")
+    expect(scope.get_by_role("checkbox", name="glibc（部署到 server01/os2）")).not_to_be_checked()
     template.select_option(obsolete["id"])
     expect(scope.get_by_role("status").filter(has_text="以下配置")).to_contain_text("old-method")
     expect(scope.get_by_label("优化目标系统")).to_have_value("")
@@ -6284,8 +6333,9 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     expect(scope.get_by_role("checkbox", name="server01/os2")).to_be_checked()
     expect(scope.get_by_label("优化目标系统")).to_have_value(spec.target)
     expect(scope.get_by_label("测试方法")).to_have_value("ub")
-    expect(scope.get_by_label("kernel")).to_be_checked()
-    expect(scope.get_by_label("统计方式")).to_have_value("median")
+    expect(kernel).to_be_visible()
+    expect(kernel).to_be_checked()
+    expect(scope.get_by_text("确认执行范围", exact=True)).to_be_visible()
     expect(scope.get_by_label("补充资料（可选）")).to_have_value(spec.context)
     expect(scope.get_by_label("优化目标", exact=True)).to_have_value(spec.goal)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -6293,23 +6343,28 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
         page.screenshot(path=Path(output) / f"template-{width}.png", full_page=True)
     scope.get_by_label("我已核对").check()
     scope.get_by_label("优化目标", exact=True).fill("改用新目标")
-    expect(start).to_have_count(0)
+    expect(start).to_be_disabled()
     template.select_option("")
     expect(scope.get_by_label("优化目标", exact=True)).to_have_value("")
     expect(scope.get_by_role("checkbox", name="server01/os1")).not_to_be_checked()
+    expect(inactive).to_be_disabled()
     template.select_option(original["id"])
+    expect(kernel).to_be_visible()
+    expect(kernel).to_be_checked()
     expect(start).to_be_disabled()
     scope.get_by_label("我已核对").check()
-    scope.get_by_label("变化率（%）").fill("6")
+    scope.get_by_label("优化目标", exact=True).fill("与 os1 持平，允许 1% 误差")
     expect(start).to_be_disabled()
     scope.get_by_label("我已核对").check()
     start.click()
     scope.get_by_text("受阻", exact=True).first.wait_for(timeout=8000)
     tasks = journal.tasks(str(server.existing))
-    assert len(tasks) == 3 and journal.load(original["id"]) == original
+    assert len(tasks) == 4 and journal.load(original["id"]) == original
     created = tasks[0]
     assert created["id"] != original["id"] and created["iteration"] == 0
-    assert created["spec"]["conditions"][0]["threshold"] == 6
+    assert created["spec"]["goal"] == "与 os1 持平，允许 1% 误差"
+    assert "conditions" not in created["spec"]
     assert created["spec"]["name"] == "第二次优化"
+    assert created["spec"]["software"] == ["kernel"]
     assert created["spec"]["software_revision"] != spec.software_revision
     assert created["spec"]["initial"] == run_id and not server.world.events
