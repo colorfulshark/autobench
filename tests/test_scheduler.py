@@ -199,6 +199,54 @@ async def execute(store, run_id, world, **kwargs):
     ).execute(**kwargs)
 
 
+async def test_initialize_once_per_system_across_resume_benchmarks_and_rounds(config):
+    first, second = config.machines[0].systems
+    first.init_command = "echo first\npwd"
+    second.init_command = "echo second"
+    config.benchmarks[0].repetitions = 2
+    config.benchmarks.append(config.benchmarks[0].model_copy(update={"id": "another"}))
+    store, run_id, world = setup(config)
+    try:
+        world.crash_controller = True
+        assert await execute(store, run_id, world) == "paused"
+        second.init_command = "changed"
+        assert await execute(store, run_id, world) == "succeeded"
+        assert len(world.starts) == 8
+        manifests = [world.jobs[j]["manifest"] for j in world.starts]
+        assert [(m["system"], m["init_command"]) for m in manifests if "init_command" in m] == [
+            ("os1", "echo first\npwd"),
+            ("os2", "echo second"),
+        ]
+        assert "echo first" not in json.dumps(store.jobs(run_id))
+        root = config.policy.output_dir / run_id
+        assert "echo first" not in (root / "config.json").read_text()
+        assert "echo first" not in (root / "events.json").read_text()
+    finally:
+        store.close()
+
+
+async def test_init_command_runs_again_after_a_new_boot(config, monkeypatch):
+    system = config.machines[0].systems[0]
+    system.init_command = "echo initialize"
+    config.machines[0].systems[1].init_command = " \n\t"
+    config.benchmarks.append(config.benchmarks[0].model_copy(update={"id": "another"}))
+    store, run_id, world = setup(config)
+    acknowledge = FakeRemote.acknowledge
+
+    async def reboot_after_first_job(client, job_id, directory):
+        await acknowledge(client, job_id, directory)
+        if len(world.starts) == 1:
+            world.boot[client.machine.id] = "new-boot"
+
+    monkeypatch.setattr(FakeRemote, "acknowledge", reboot_after_first_job)
+    try:
+        assert await execute(store, run_id, world) == "succeeded"
+        manifests = [world.jobs[j]["manifest"] for j in world.starts]
+        assert [m["boot_id"] for m in manifests if "init_command" in m] == ["boot-1", "new-boot"]
+    finally:
+        store.close()
+
+
 async def test_warmup_only_on_first_round_of_each_enabled_group(config):
     enabled = config.benchmarks[0]
     enabled.repetitions = 3
@@ -212,6 +260,7 @@ async def test_warmup_only_on_first_round_of_each_enabled_group(config):
         assert len(store.jobs(run_id)) == len(world.starts) == 12
         for job in world.jobs.values():
             manifest = job["manifest"]
+            assert "init_command" not in manifest
             assert manifest["warmup"] is (
                 manifest["benchmark"] == enabled.id and manifest["repetition"] == 1
             )

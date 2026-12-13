@@ -253,6 +253,16 @@ class Store:
             raise AutoBenchError(f"unknown job: {job_id}")
         return self._job(row)
 
+    def initialized(self, run_id: str, machine: str, system: str, boot_id: str) -> bool:
+        row = self.db.execute(
+            """SELECT 1 FROM jobs
+               WHERE run_id=? AND machine=? AND system=? AND status='succeeded'
+               AND json_extract(details, '$.initialize') = 1
+               AND json_extract(details, '$.remote_boot_id') = ? LIMIT 1""",
+            (run_id, machine, system, boot_id),
+        ).fetchone()
+        return row is not None
+
     @staticmethod
     def _job(row):
         job = dict(row)
@@ -329,6 +339,8 @@ class Store:
         # Keep the frozen database configuration intact for resume. Only the
         # exported copy is redacted, including explicitly set system overrides.
         for machine in config["machines"]:
+            for system in machine["systems"]:
+                system.pop("init_command", None)
             for ssh in [machine["ssh"], *(system["ssh"] for system in machine["systems"])]:
                 for settings in (ssh, ssh.get("proxy") or {}):
                     if settings.get("password") is not None:

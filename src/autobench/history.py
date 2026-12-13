@@ -234,6 +234,9 @@ def group_fingerprints(config: Config, source_key: str) -> dict[tuple[str, str, 
                     benchmark.warmup,
                     config.policy.settle_seconds,
                 ]
+                # Keep existing fingerprints stable for runs without initialization.
+                if system.init_command.strip():
+                    identity.extend([system.init_command, system.env])
                 encoded = json.dumps(identity, sort_keys=True, ensure_ascii=False).encode()
                 fingerprints[group] = hashlib.sha256(encoded).hexdigest()
     return fingerprints

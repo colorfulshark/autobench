@@ -390,12 +390,16 @@ machines:
     systems:
       - id: os
         boot_entry: "0001"
+        init_command: |-
+          work="$HOME/my files"
+          mkdir -p "$work"
         ssh: {password: null, client_keys: [], proxy: null}
         env: {EMPTY: '', NUMBER: '3', LITERAL: '$PATH $(id) `id` 雪'}
 benchmarks: [{id: ub, source_archive: ./source.tar.gz}]
 """
     parsed = client.post("/api/config/parse", json={"text": text}).json()["document"]
     rendered = client.post("/api/config/render", json={"document": parsed}).json()
+    assert "init_command: |-" in rendered["text"]
     assert yaml.safe_load(rendered["text"]) == parsed
     assert rendered["document"]["machines"][0]["systems"][0]["ssh"] == {
         "password": None,

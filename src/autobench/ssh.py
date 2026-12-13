@@ -111,10 +111,18 @@ class SSHClient:
                 sock.close()
 
     async def call(self, action: str, payload: dict | None = None, timeout: float = 60) -> dict:
-        # shlex quotes the complete Python program and JSON as data, including dollars/backticks.
-        argv = ["python3", "-c", self.source, action, json.dumps(payload or {})]
+        # Keep multi-line scripts and potentially large manifests out of process arguments.
+        argv = ["python3", "-c", self.source, action]
+        data = json.dumps(payload or {})
+        if action != "stage":
+            argv.append(data)
         async with self.connection() as connection:
-            result = await connection.run(shlex.join(argv), check=False, timeout=timeout)
+            result = await connection.run(
+                shlex.join(argv),
+                input=data if action == "stage" else None,
+                check=False,
+                timeout=timeout,
+            )
         try:
             reply = json.loads(result.stdout)
             if (

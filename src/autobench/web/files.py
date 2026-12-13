@@ -14,6 +14,17 @@ class ConflictError(ValueError):
     pass
 
 
+class ConfigDumper(yaml.SafeDumper):
+    """Keep multi-line initialization scripts readable in the YAML editor."""
+
+    def represent_mapping(self, tag, mapping, flow_style=None):
+        node = super().represent_mapping(tag, mapping, flow_style)
+        for key, value in node.value:
+            if key.value == "init_command" and isinstance(value.value, str) and "\n" in value.value:
+                value.style = "|"
+        return node
+
+
 def revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 

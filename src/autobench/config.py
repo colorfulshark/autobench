@@ -117,10 +117,18 @@ class System(Model):
     enabled: StrictBool = True
     boot_entry: StrictStr
     grub_entry: StrictStr | None = None
+    init_command: StrictStr = Field(default="", max_length=65536, repr=False)
     ssh: SSHOverride = Field(default_factory=SSHOverride)
     env: Environment = Field(default_factory=dict)
 
     _env = field_validator("env")(validate_env)
+
+    @field_validator("init_command")
+    @classmethod
+    def initialization_script(cls, value):
+        if "\x00" in value:
+            raise ValueError("初始化命令不能包含空字符")
+        return value.replace("\r\n", "\n")
 
     @field_validator("boot_entry")
     @classmethod

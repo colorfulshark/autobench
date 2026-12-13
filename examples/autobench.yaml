@@ -32,6 +32,10 @@ machines:
         boot_entry: "0001"
         # Optional one-time selection from the shared GRUB menu:
         # grub_entry: "advanced-menu-id>kernel-entry-id"
+        # Optional Bash script before the first build on this boot in each run:
+        # init_command: |
+        #   work="$HOME/bench-data"
+        #   mkdir -p "$work"
         # Applied to both build and test processes; benchmark env overrides these values.
         env:
           PATH: /usr/local/bin:/usr/bin:/bin

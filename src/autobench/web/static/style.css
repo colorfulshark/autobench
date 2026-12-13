@@ -776,7 +776,7 @@ pre {
   gap: 7px;
   align-items: center;
 }
-.input-controls > :is(input, select) {
+.input-controls > :is(input, select, textarea) {
   width: 100%;
   flex: 1;
 }
@@ -4048,6 +4048,12 @@ main {
 }
 .system-options > :not(:first-child) {
   margin-top: 10px;
+}
+.system-options > .init-command {
+  margin-bottom: 0;
+}
+.init-command textarea {
+  font-family: var(--font-mono);
 }
 .system-options > .advanced {
   margin: 0;

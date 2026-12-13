@@ -1144,7 +1144,7 @@ def cancellation_signal(signum, frame):
     raise WorkerCancelled("worker received signal %s" % signum)
 
 
-def run_process(argv, cwd, env, timeout, stdout, stderr, record):
+def run_process(argv, cwd, env, timeout, stdout, stderr, record, *, pass_fds=()):
     record.update({"argv": argv, "cwd": str(cwd), "started": now(), "timeout": timeout})
     process = None
     try:
@@ -1157,6 +1157,7 @@ def run_process(argv, cwd, env, timeout, stdout, stderr, record):
                 stderr=err,
                 stdin=subprocess.DEVNULL,
                 start_new_session=True,
+                pass_fds=pass_fds,
             )
             try:
                 record["exit_code"] = process.wait(timeout=timeout)
@@ -1174,6 +1175,29 @@ def run_process(argv, cwd, env, timeout, stdout, stderr, record):
                 pass
             record["exit_code"] = process.wait()
         record["finished"] = now()
+
+
+def initialize_system(manifest, state):
+    # As for deployment, read the whole script from a private file. Commands
+    # cannot consume later lines via stdin, and output stays out of artifacts.
+    with tempfile.TemporaryFile() as script:
+        script.write(manifest["init_command"].encode())
+        script.seek(0)
+        fd = script.fileno()
+        record = state["commands"]["initialize"] = {}
+        try:
+            run_process(
+                ["bash", "-e", "-o", "pipefail", "/dev/fd/%d" % fd],
+                Path.home(),
+                {**os.environ, **manifest["system_env"]},
+                manifest["execution"]["build_timeout"],
+                Path(os.devnull),
+                Path(os.devnull),
+                record,
+                pass_fds=(fd,),
+            )
+        except (RuntimeError, OSError) as exc:
+            raise RuntimeError("系统初始化失败：%s" % exc) from exc
 
 
 def build_identity(manifest):
@@ -1400,6 +1424,8 @@ def worker(manifest_path):
         if state["boot_id"] != manifest["boot_id"]:
             raise RuntimeError("boot ID changed before worker startup")
         atomic_json(directory / "state.json", state)
+        if manifest.get("init_command", "").strip():
+            initialize_system(manifest, state)
         build, source = prepare_build(directory, manifest, state)
         verified_build = build
         if manifest.get("warmup", False):
@@ -1491,7 +1517,7 @@ def main():
             raise RuntimeError("building during a benchmark is disabled")
         verify_build(Path(sys.argv[2]))
         return 0
-    payload = json.loads(sys.argv[2])
+    payload = json.load(sys.stdin) if action == "stage" else json.loads(sys.argv[2])
     if action == "deployment-lock":
         try:
             hold_deployment_lock(payload)

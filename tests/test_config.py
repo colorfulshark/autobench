@@ -21,6 +21,18 @@ from autobench.config import (
 from autobench.storage import Store
 
 
+def test_system_init_command_is_optional_multiline_text():
+    values = {"id": "os", "boot_entry": "0001"}
+    assert System(**values).init_command == ""
+    command = "if true; then\r\n  echo '内容'\r\nfi\r\n"
+    system = System(**values, init_command=command)
+    assert system.init_command == command.replace("\r\n", "\n")
+    assert "内容" not in repr(system)
+    for invalid in (False, ["echo"], "a\0b", "a" * 65537):
+        with pytest.raises(ValidationError, match="init_command"):
+            System(**values, init_command=invalid)
+
+
 @pytest.mark.parametrize(
     "value,expected",
     [(None, None), ("", None), (" \t ", None), ("  内核测试 A/B  ", "内核测试 A/B")],

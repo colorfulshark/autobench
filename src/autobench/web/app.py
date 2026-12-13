@@ -41,7 +41,7 @@ from autobench.reports import ReportMetric, ScoreAggregation, build_report, repo
 from autobench.source_sync import SyncMethod
 from autobench.storage import RUN_ID_PATTERN, Store
 from autobench.web import build_log
-from autobench.web.files import ConfigFiles, ConflictError, parse_document
+from autobench.web.files import ConfigDumper, ConfigFiles, ConflictError, parse_document
 
 STATIC = Path(__file__).with_name("static")
 RunID = Annotated[str, Field(pattern=RUN_ID_PATTERN)]
@@ -554,7 +554,7 @@ def create_app(
 
     @app.post("/api/config/render")
     def render(body: RenderBody):
-        text = yaml.safe_dump(body.document, allow_unicode=True, sort_keys=False)
+        text = yaml.dump(body.document, Dumper=ConfigDumper, allow_unicode=True, sort_keys=False)
         return {"text": text, "document": parse_document(text)}
 
     @app.post("/api/config/save")

@@ -217,6 +217,21 @@ def test_delete_recovers_before_and_after_database_commit(client, config, monkey
     store.close()
 
 
+def test_initialization_affects_only_the_configured_system_fingerprint(config):
+    previous = history.group_fingerprints(config, "source")
+    system = config.machines[0].systems[0]
+    system.init_command = " \n"
+    assert history.group_fingerprints(config, "source") == previous
+    system.init_command = 'echo "$SHARED"'
+    current = history.group_fingerprints(config, "source")
+    assert [group for group in previous if previous[group] != current[group]] == [
+        ("host1", "os1", "ub")
+    ]
+    # Initialization sees system variables even if the benchmark overrides them.
+    system.env["SHARED"] = "changed"
+    assert history.group_fingerprints(config, "source") != current
+
+
 def test_merge_deduplicates_origins_and_reports_original_rounds(client, config):
     config.machines[0].ssh.password = "secret-history-password"
     config.benchmarks[0].source_sha256 = "a" * 64

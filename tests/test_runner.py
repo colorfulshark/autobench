@@ -17,7 +17,7 @@ from autobench.adapters import get_adapter
 from autobench.config import inspect_archive
 
 
-def manifest_for(config, tmp_path, job_id="a" * 32, build_id=None, *, warmup=None):
+def manifest_for(config, tmp_path, job_id="a" * 32, build_id=None, *, warmup=None, init=None):
     benchmark = config.benchmarks[0]
     directory = tmp_path / "remote" / "jobs" / job_id
     manifest = {
@@ -34,6 +34,8 @@ def manifest_for(config, tmp_path, job_id="a" * 32, build_id=None, *, warmup=Non
     }
     if warmup is not None:
         manifest["warmup"] = warmup
+    if init is not None:
+        manifest["init_command"] = init
     payload = {"job_id": job_id, "job_dir": str(directory), "manifest": manifest}
     rr.stage(payload)
     return directory, manifest, payload
@@ -842,6 +844,39 @@ def completed_worker(directory, expected=0, **kwargs):
     assert process.returncode == expected, (stdout, stderr, rr.read_json(directory / "state.json"))
     assert_no_removed_outputs(directory.parent.parent)
     return rr.read_json(directory / "state.json")
+
+
+def test_multiline_initialization_precedes_build_and_warmup(config, tmp_path):
+    benchmark = config.benchmarks[0]
+    source_archive(benchmark.source_archive, make='all:\n\t@test -f "$$HOME/initialized"\n')
+    benchmark.source_sha256 = None
+    inspect_archive(benchmark)
+    script = """value="初始化 $SHARED"
+if [ "$SYSTEM_ONLY" = yes ]; then
+  echo "$value" >> initialized
+fi
+"""
+    directory, _, _ = manifest_for(config, tmp_path, warmup=True, init=script)
+    state = completed_worker(directory, env={**os.environ, "HOME": str(tmp_path)})
+    assert (tmp_path / "initialized").read_text() == "初始化 system\n"
+    assert state["commands"]["initialize"]["exit_code"] == 0
+    assert "初始化" not in str(state)
+
+
+@pytest.mark.parametrize("command", ["false", "false | true", "sleep 10"])
+def test_init_failure_stops_before_build(config, tmp_path, command):
+    if command == "sleep 10":
+        config.benchmarks[0].build_timeout = 0.1
+    script = f"echo private-output >&2\n{command}\ntouch unexpected"
+    directory, manifest, _ = manifest_for(config, tmp_path, warmup=True, init=script)
+    state = completed_worker(directory, expected=1, env={**os.environ, "HOME": str(tmp_path)})
+    assert state["status"] == "failed"
+    assert "系统初始化失败" in state["reason"]
+    assert "private-output" not in str(state)
+    assert not (tmp_path / "unexpected").exists()
+    assert not (rr.build_path(directory, manifest) / "source").exists()
+    assert (rr.build_path(directory, manifest) / "artifacts.json").exists()
+    assert "warmup" not in state
 
 
 @pytest.mark.parametrize("warmup", [True, False, None])

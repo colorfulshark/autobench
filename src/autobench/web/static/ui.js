@@ -186,6 +186,7 @@ export function inputField(
     fallback = "",
     placeholder = "",
     type = "text",
+    rows = 0,
     help = "",
     reset = false,
     nullable = false,
@@ -219,9 +220,10 @@ export function inputField(
     );
   const controls = node("div", "input-controls");
   const raw = at(state.document, path);
-  const input = node("input");
+  const input = node(rows ? "textarea" : "input");
   input.id = id;
-  input.type = type;
+  if (rows) input.rows = rows;
+  else input.type = type;
   input.value =
     raw === undefined || raw === null ? String(fallback) : String(raw);
   input.placeholder = placeholder;

@@ -696,6 +696,12 @@ function systemEditor(machine, mi, system, si) {
       },
       "system-advanced-" + mi + "-" + si,
     ),
+    field("启动后初始化命令", [...path, "init_command"], {
+      rows: 4,
+      width: "init-command",
+      placeholder: "可选，支持多行 Bash 命令",
+      help: "每次运行在首次编译前以 SSH 用户执行一次。失败后停止该机器的测试。请勿填写凭据。",
+    }),
   );
 
   const env = system.env || {};
@@ -1072,6 +1078,8 @@ export function review() {
         if (s.boot_entry)
           scope.append(node("span", "secondary review-boot-target",
             `Boot${s.boot_entry}${s.grub_entry ? ` / GRUB ${s.grub_entry}` : ""}`));
+        if (typeof s.init_command === "string" && s.init_command.trim())
+          scope.append(node("span", "secondary", "已配置启动后初始化命令"));
         rows.push([
           scope,
           b.id,
@@ -1513,6 +1521,14 @@ function stepProblems(step) {
             path: ["machines", i, "systems", j, "grub_entry"],
             message: "请填写有效的 GRUB 菜单项，或清除该字段。",
           });
+        if (s?.init_command !== undefined && (
+          typeof s.init_command !== "string" || s.init_command.includes("\0") ||
+          Array.from(s.init_command).length > 65536
+        ))
+          problems.push({
+            path: ["machines", i, "systems", j, "init_command"],
+            message: "初始化命令须为不超过 65536 个字符的文本，不能包含空字符。",
+          });
       });
     });
     if (!problems.length && !hasEnabledSystem)
@@ -1552,6 +1568,7 @@ const fieldNames = {
   id: "标识",
   boot_entry: "UEFI 启动项",
   grub_entry: "GRUB 启动项",
+  init_command: "启动后初始化命令",
   source_archive: "源码包",
   tests: "测试项",
   repetitions: "正式轮数",

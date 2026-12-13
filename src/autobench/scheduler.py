@@ -400,6 +400,10 @@ class Scheduler(SystemSwitcher):
                 "settle_seconds": self.config.policy.settle_seconds,
             }
             boot_details = {}
+            if system.init_command.strip() and not self.store.initialized(
+                self.run_id, machine.id, system.id, probe["boot_id"]
+            ):
+                boot_details["initialize"] = True
             if grub is not None:
                 manifest["grub_entry"] = grub["id"]
                 boot_details["grub_boot"] = {"boot_id": probe["boot_id"], "target": grub}
@@ -431,10 +435,12 @@ class Scheduler(SystemSwitcher):
             if probe["boot_id"] != details["manifest"]["boot_id"]:
                 raise RemoteError("boot ID changed before submission; job will not be replayed")
             self.store.update(job["id"], "preparing", reason=None)
+            manifest = details["manifest"]
+            if details.get("initialize"):
+                # Only the private remote manifest needs the frozen script.
+                manifest = {**manifest, "init_command": system.init_command}
             await self.retry(
-                lambda: client.stage(
-                    job["id"], directory, details["manifest"], benchmark.source_archive
-                )
+                lambda: client.stage(job["id"], directory, manifest, benchmark.source_archive)
             )
             if self.cancelled():
                 status = await self.retry(lambda: client.cancel(job["id"], directory))

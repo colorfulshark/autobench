@@ -246,16 +246,17 @@ async def ssh_server(tmp_path, config, socks_server, request):
                 await asyncio.gather(writer, return_exceptions=True)
             return
         deployment_lock = " deployment-lock " in process.command
+        staging = process.command.endswith(" stage")
         child = await asyncio.create_subprocess_shell(
             process.command,
-            stdin=asyncio.subprocess.PIPE if deployment_lock else None,
+            stdin=asyncio.subprocess.PIPE if deployment_lock or staging else None,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         if deployment_lock:
             process.stdout.write(await child.stdout.readline())
             await process.stdin.read()
-        stdout, stderr = await child.communicate()
+        stdout, stderr = await child.communicate(await process.stdin.read() if staging else None)
         process.stdout.write(stdout)
         process.stderr.write(stderr)
         process.exit(child.returncode)
@@ -407,6 +408,7 @@ async def test_remote_payload_is_shell_literal(ssh_server, tmp_path):
     source.write_bytes(b"source")
     manifest = {
         "value": "$(touch %s)\n'\"$HOME`id`" % marker,
+        "init_command": "echo '多行'\n" * 6000,
         "source_path": str(source),
         "source_sha256": hashlib.sha256(b"source").hexdigest(),
     }

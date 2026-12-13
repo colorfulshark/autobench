@@ -4262,6 +4262,50 @@ def test_imported_yaml_enters_guided_steps_without_changing_content(browser_page
     assert (server.root / "autobench.yaml").read_text() == text
 
 
+@pytest.mark.parametrize("width", [1440, 320])
+def test_system_init_commands_roundtrip(browser_page, ui_server, width):
+    from playwright.sync_api import expect
+
+    page, server = browser_page, ui_server
+    page.set_viewport_size({"width": width, "height": 900})
+    ready(page, server, server.existing)
+    open_system(page, "编辑系统配置 os1")
+    command = page.get_by_role("textbox", name="启动后初始化命令")
+    expect(command).to_have_value("")
+    command.fill('name="测试系统"')
+    command.press("End")
+    command.press("Enter")
+    command.press_sequentially('echo "$name"')
+    script = 'name="测试系统"\necho "$name"'
+    expect(command).to_have_value(script)
+    expect(command).to_be_focused()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    page.get_by_role("button", name="返回系统列表").click()
+    page.get_by_role("button", name="编辑系统配置 os2").click()
+    expect(command).to_have_value("")
+    command.fill("pwd\nuname -r")
+    page.get_by_role("button", name="返回系统列表").click()
+    page.get_by_role("button", name="上移系统 os2").click()
+    open_step(page, "检查运行")
+    expect(page.get_by_text("已配置启动后初始化命令")).to_have_count(2)
+    save_draft(page)
+    expect(page.locator("#save-state")).to_have_text("已保存")
+    systems = yaml.safe_load(server.existing.read_text())["machines"][0]["systems"]
+    assert [(s["id"], s["init_command"]) for s in systems] == [
+        ("os2", "pwd\nuname -r"),
+        ("os1", script),
+    ]
+    page.reload()
+    page.locator(".review-plan-table").wait_for()
+    open_system(page, "编辑系统配置 os1")
+    expect(command).to_have_value(script)
+    command.clear()
+    set_editor_mode(page, "yaml")
+    systems = yaml.safe_load(page.locator("#yaml-editor").input_value())["machines"][0]["systems"]
+    assert systems[1]["init_command"] == ""
+    assert not server.world.starts
+
+
 @pytest.mark.parametrize("width", [1440, 390, 320])
 def test_toggle_system_participation(browser_page, ui_server, width):
     from playwright.sync_api import expect
