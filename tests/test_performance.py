@@ -1036,6 +1036,100 @@ def performance_target(config, monkeypatch, target_home):
     return target_home
 
 
+@pytest.mark.parametrize("case", ["comparison", "configuration", "timeout", "legacy"])
+async def test_system_mismatch_recovery(api, config, monkeypatch, performance_target, case):
+    from test_scheduler import FakeRemote, World
+
+    from autobench.build_deploy import SoftwareList
+    from autobench.performance.controller import Controller
+
+    _, body, _ = api
+    db = Journal(config.policy.state_dir)
+    task = db.new(goals.TaskSpec(**body), config.benchmarks[0].source_sha256)
+    task.update(phase="analysis", status="paused", session=True)
+    actions = Actions(db.root / task["id"], config, SoftwareList(software=[]), set())
+    world = World(config)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    system = TARGET
+    tool = "ssh_exec"
+    params = dict(command="echo once >> calls")
+    if case == "configuration":
+        task.update(phase="validation")
+        tool = "apply_configuration"
+        params.update(inspect_command="true", restore="restore")
+    else:
+        if case == "comparison":
+            world.current["host1"] = config.machines[0].systems[1]
+            system = SYSTEMS[0]
+        params["system"] = system
+    if case == "legacy":
+        task.update(
+            status="blocked",
+            operation=dict(
+                id="old",
+                tool=tool,
+                params=params,
+                status="failed",
+                phase="checking",
+                error="当前系统与目标系统不匹配，请切换系统或启用自动重启",
+            ),
+        )
+    if case == "timeout":
+
+        async def no_reboot(self, *args, **kwargs):
+            self.world.events.append(("host1", "switch"))
+
+        monkeypatch.setattr(FakeRemote, "switch", no_reboot)
+
+    controller = Controller(db, task, actions, None, [])
+    task["prompt_state"] = controller.prompt_state()
+    calls = performance_target / "calls"
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, *, on_compact):
+        async def run(prompt):
+            op = task["operation"]
+            if not op:
+                assert "switch_system" in prompt
+                assert (await dispatch(tool, params))["status"] == "running"
+                return "BLOCKED: 尚未收到系统检查结果"
+            if op["status"] == "failed":
+                assert not calls.exists() and not task["changes"]
+                assert "system_recovery" in prompt and "启用自动重启" not in prompt
+                on_compact()
+                request = (await dispatch("get_task_context", {}))["system_recovery"]
+                assert request["system"] == system and request["tool"] == tool
+                assert "switch_system" in (await dispatch(tool, params))["error"]
+                other = next(s for s in SYSTEMS if s != system)
+                assert "error" in await dispatch("switch_system", dict(system=other))
+                assert (await dispatch("switch_system", dict(system=system)))["status"] == "running"
+                return "等待核验"
+            if op["tool"] == "switch_system":
+                assert not calls.exists() and '"retry"' in prompt
+                retry = op["result"]["retry"]
+                assert retry == dict(tool=tool, params=params, system=system)
+                assert (await dispatch(retry["tool"], retry["params"]))["status"] == "running"
+                return "重试"
+            assert op["tool"] == tool and op["status"] == "completed"
+            controller.request("pause")
+            return "完成"
+
+        yield run
+
+    monkeypatch.setattr(harness, "session", session)
+    controller.begin()
+    await asyncio.wait_for(controller.job, 5)
+    saved = db.load(task["id"])
+    assert world.events == [("host1", "switch")], saved["error"]
+    if case == "timeout":
+        assert saved["status"] == "blocked" and "超时" in saved["error"]
+        assert saved["system_recovery"]["tool"] == tool and not calls.exists()
+    else:
+        assert saved["status"] == "paused" and "system_recovery" not in saved
+        assert calls.read_text() == "once\n"
+        assert len(saved["changes"]) == (case == "configuration")
+
+
 @pytest.mark.parametrize(
     "stage, expected",
     [
@@ -1105,10 +1199,18 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
         assert db.load(key)["updated"] == task["updated"]
 
 
-def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, performance_target):
+@pytest.mark.parametrize("mismatch", [False, True])
+def test_build_candidate_and_artifacts(
+    api, config, monkeypatch, tmp_path, performance_target, mismatch
+):
+    from test_scheduler import World
+
     from autobench.web.files import revision
 
     client, body, q = api
+    if mismatch:
+        world = World(config)
+        monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
     project = Path(body["path"])
     source = tmp_path / "source"
     source.mkdir()
@@ -1118,7 +1220,7 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, perfo
         name="lib",
         machine="host1",
         system="os2",
-        build_command="grep updated file",
+        build_command="grep updated file && mkdir built",
         deploy_command="echo installed >installed",
     )
     text = json.dumps(dict(software=[software]))
@@ -1151,6 +1253,9 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, perfo
                         patch="--- a/file\n+++ b/file\n@@ -1 +1 @@\n-hello\n+updated\n",
                     ),
                 )
+            elif recovery := context.get("system_recovery"):
+                assert recovery["tool"] == "build_deploy" and recovery["system"] == TARGET
+                await dispatch("switch_system", dict(system=TARGET))
             elif context["pending_builds"]:
                 await dispatch("build_deploy", dict(software="lib", kernel=False))
             else:
@@ -1164,6 +1269,8 @@ def test_build_candidate_and_artifacts(api, config, monkeypatch, tmp_path, perfo
     url = API + "/tasks/" + task["id"]
     assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
     assert wait(client, url, q, "blocked")["error"] == "完成部署"
+    if mismatch:
+        assert world.events == [("host1", "switch")]
     assert (performance_target / "installed").read_text() == "installed\n"
     assert (source / "file").read_text() == "hello\n"
     name = client.get(url + "/artifacts", params=q).json()[0]["body"]["file"]

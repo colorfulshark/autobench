@@ -15,7 +15,7 @@ from pydantic import Field, field_validator, model_validator
 
 from autobench.config import Config, Machine, Model, System
 from autobench.deploy_files import DeployFile, transfer_files
-from autobench.errors import ConnectionLost, Paused, RemoteError
+from autobench.errors import ConnectionLost, Paused, RemoteError, TargetMismatch
 from autobench.remote_build import COMMAND_TIMEOUT, Builder, RemoteBuild
 from autobench.scheduler import SystemSwitcher
 from autobench.source_sync import SyncMethod
@@ -162,7 +162,7 @@ async def prepare_target(
     grub = None
     if force_reboot or not switcher.is_target(probe, system):
         if not auto_switch:
-            raise RemoteError("当前系统与目标系统不匹配，请切换系统或启用自动重启")
+            raise TargetMismatch()
         if system.grub_entry and firmware["current"] != system.boot_entry:
             current, probe = await reboot(current, probe, efi_only=True)
         if force_reboot or not switcher.is_target(probe, system):

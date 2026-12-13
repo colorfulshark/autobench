@@ -7,11 +7,19 @@ from contextlib import closing
 from uuid import uuid4
 
 from autobench import services
-from autobench.errors import AutoBenchError
+from autobench.errors import AutoBenchError, TargetMismatch
 from autobench.performance import goals, harness, tool_policy, workspace
 from autobench.performance.actions import method_info
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import FileLock, Store, private_dir
+
+SYSTEM_OPERATIONS = {
+    "ssh_exec",
+    "get_benchmark_method",
+    "run_quick_check",
+    "apply_configuration",
+    "build_deploy",
+}
 
 
 def configuration_error(result):
@@ -65,6 +73,7 @@ class Controller:
         self.read_run_id = None
         self.inbox = task["handled"]
         self.sent_state = None
+        self.resuming = task["status"] in {"paused", "blocked"}
         self.output = bytearray()
         if task.get("grub"):
             actions.systems[self.spec.target][1].grub_entry = task["grub"]
@@ -77,6 +86,24 @@ class Controller:
 
     def memory(self, category, text):
         self.record("memory", dict(category=category, text=text))
+
+    def require_switch(self, op):
+        # Keep only the already sanitized arguments. The agent submits a new
+        # MCP call after verification, subject to current guidance and policy.
+        system = op["params"].get("system", self.spec.target)
+        self.t["system_recovery"] = dict(system=system, tool=op["tool"], params=op["params"])
+        op.update(
+            status="failed", error=f"当前系统与 {system} 不匹配，等待 Agent 调用 switch_system。"
+        )
+
+    def switch_request(self):
+        if recovery := self.t.get("system_recovery"):
+            return dict(
+                system=recovery["system"],
+                tool=recovery["tool"],
+                instruction=f"请立即调用 switch_system(system={recovery['system']!r})，"
+                "无需人工介入。核验成功后重试原操作。",
+            )
 
     def context(self):
         t = self.t
@@ -100,6 +127,7 @@ class Controller:
                 changes=t["changes"],
                 pending_builds=t["pending_builds"],
                 kernel_candidates=t.get("kernel_candidates"),
+                system_recovery=self.switch_request(),
                 operation=t["operation"],
                 memory=self.db.recent_memory(t["id"]),
                 guidance=[
@@ -124,6 +152,7 @@ class Controller:
             pending_assessment=t.get("pending_assessment"),
             pending_builds=list(t["pending_builds"]),
             kernel_candidates=t.get("kernel_candidates"),
+            system_recovery=self.switch_request(),
             operation=[op["id"], op["status"]] if op else None,
         )
 
@@ -156,6 +185,11 @@ class Controller:
                         k: v for k, v in op["result"].items() if k != "kernel_candidates"
                     }
             data = self.clean(data)
+        if self.resuming and t["phase"] != "collection" and not t.get("pending_assessment"):
+            if state["system_recovery"]:
+                data["system_recovery"] = self.clean(state["system_recovery"])
+            else:
+                text += "任务已恢复，上次系统状态可能已变化。访问测试机前先用 switch_system 核验所需系统。"
         if data:
             text += "\n" + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         if pending:
@@ -222,6 +256,17 @@ class Controller:
         op = t["operation"]
         if t["status"] != "running":
             return
+        # Older controllers blocked on this exact preflight error. Never infer
+        # retryability from arbitrary remote output or an interrupted operation.
+        if (
+            op
+            and op["tool"] in SYSTEM_OPERATIONS
+            and op["status"] == "failed"
+            and op.get("phase") == "checking"
+            and op.get("error") == str(TargetMismatch())
+        ):
+            self.require_switch(op)
+            self.db.save(t, "state", self.switch_request())
         if op and op["status"] == "failed" and op["tool"] == "start_benchmark" and op.get("run_id"):
             # The run may have succeeded before local sample collection failed.
             result = await self.benchmark(op, collect_only=True)
@@ -325,6 +370,11 @@ class Controller:
             if self.work:
                 await self.work
                 self.work = None
+                # A turn ending in BLOCKED can predate the asynchronous result.
+                # Give the agent the recovery instruction before interpreting it.
+                if t.get("system_recovery") or "retry" in t["operation"].get("result", {}):
+                    idle = 0
+                    continue
             if t["status"] != "running":
                 break
             if self.db.records(t["id"], "message", t["handled"], 1):
@@ -338,6 +388,7 @@ class Controller:
     def received(self):
         # A new tool request or a completed turn confirms delivery. A cancelled
         # or failed model request leaves the same guidance in the durable queue.
+        self.resuming = False
         if self.sent_state is not None:
             self.t["session"] = True
             self.t["prompt_state"] = self.sent_state
@@ -412,6 +463,13 @@ class Controller:
             return await asyncio.to_thread(
                 workspace.inspect, tree, p["path"], p["offset"], p["query"]
             )
+        if request := self.switch_request():
+            if (
+                name != "switch_system"
+                or p.get("system") != request["system"]
+                or p.get("candidate_grub")
+            ):
+                raise ValueError(request["instruction"])
         if name == "apply_patch" and self.clean(p["patch"]) != p["patch"]:
             raise ValueError("补丁含有疑似敏感信息，请移除后重试")
         if name == "submit_assessment":
@@ -527,6 +585,12 @@ class Controller:
             else:
                 system = p.get("system", self.spec.target)
                 result = await self.actions.remote(name, system, p, self.progress)
+                if name == "switch_system" and t.get("system_recovery"):
+                    result.update(
+                        retry=t.pop("system_recovery"),
+                        instruction="系统已核验，请按 retry 中的工具和原参数重新调用 MCP，"
+                        "遵守最新人工指导，不得将脱敏占位符作为实参。",
+                    )
                 if p.get("save_as") and not result["exit_code"] and not result["truncated"]:
                     ext = {"text": "txt", "svg": "svg", "folded": "folded"}[p["save_as"]]
                     file = f"iteration-{t['iteration']}-{uuid4().hex}.{ext}"
@@ -555,6 +619,9 @@ class Controller:
             op["status"] = "tracking_paused"
             return
         except Exception as exc:
+            if isinstance(exc, TargetMismatch) and name in SYSTEM_OPERATIONS:
+                self.require_switch(op)
+                return
             if name == "start_benchmark" and op.get("run_id"):
                 with closing(Store(self.db.state)) as store:
                     if store.run(op["run_id"])["status"] not in {

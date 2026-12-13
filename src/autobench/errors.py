@@ -23,6 +23,13 @@ class RemoteError(AutoBenchError):
     pass
 
 
+class TargetMismatch(RemoteError):
+    """The target check failed before any command or deployment on the test system."""
+
+    def __init__(self):
+        super().__init__("当前系统与目标系统不匹配，请切换系统或启用自动重启")
+
+
 class UncertainSubmission(AutoBenchError):
     pass
 

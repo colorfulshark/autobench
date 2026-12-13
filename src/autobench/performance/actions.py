@@ -47,6 +47,18 @@ class Actions:
 
     async def build(self, name, op, progress, resume=False):
         software = self.packages[name]
+        if not resume and not software.auto_switch:
+            # Catch a mismatch before spending time on a build. Deployment still
+            # rechecks the EFI installation under the machine lock after building.
+            machine, system = software.target(self.config)
+            with machine_lock(self.config.policy.state_dir, machine.id):
+                await build_deploy.prepare_target(
+                    self.config,
+                    machine,
+                    system.model_copy(update={"grub_entry": None}),
+                    False,
+                    progress,
+                )
         tree = await asyncio.to_thread(self.tree, name)
         builder = self.builders.get(software.builder)
         remote = None

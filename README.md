@@ -391,6 +391,8 @@ autobench web --config my-bench.yaml --open-browser
 | 性能分析（`analysis`） | 先用 `switch_system` 核验或切换系统，再用 `get_benchmark_method` 准备诊断环境并获取实际路径和命令。通过 `ssh_exec` 分析瓶颈、`run_quick_check` 快速验证。用 `submit_proposal` 提交方案后进入验证。 |
 | 性能优化验证（`validation`） | 源码方案依次使用 `apply_patch` 和 `build_deploy`，配置方案使用 `apply_configuration`。通过 `switch_system` 切换系统或启动并核验候选内核。完成变更后调用 `start_benchmark` 正式复测目标。用 `get_performance_data` 读取本轮复测数据和所需基线，调用 `submit_assessment` 提交本轮运行 ID、达标结论和依据。达标后结束，未达标则返回分析阶段。 |
 
+任务恢复后，Agent 应先用 `switch_system` 核验即将访问的系统。分析、配置应用或构建部署前若发现系统不匹配，AutoBench 会通知 Agent 调用 `switch_system` 切换到该操作指定的系统。核验成功后，Agent 通过 MCP 重试原操作，无需手动切换或修改自动重启设置。切换失败、启动超时或无法核验系统身份时，任务才会因此受阻。
+
 `apply_configuration` 先执行只读预检 `inspect_command`，再执行应用命令 `command`，最后用 `verify_command` 核验。省略 `verify_command` 时复用预检命令。首次创建配置文件时，预检应记录文件尚不存在，核验则应检查文件内容和实际生效值。恢复说明 `restore` 只记录，不自动执行。
 
 任一步返回非零退出码，任务都会受阻。可在「工作记录」中展开「配置变更」查看各步输出。预检失败时尚未执行应用命令，可发送指导修正预检后继续优化。应用或核验失败时，配置可能已生效，继续前请先核对目标系统的实际状态。
