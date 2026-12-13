@@ -232,7 +232,8 @@ def group_fingerprints(config: Config, source_key: str) -> dict[tuple[str, str, 
                     benchmark.args,
                     benchmark.tests,
                     benchmark.warmup,
-                    config.policy.settle_seconds,
+                    # The default may be an int, but frozen runs reload it as a float.
+                    float(config.policy.settle_seconds),
                 ]
                 # Keep existing fingerprints stable for runs without initialization.
                 if system.init_command.strip():

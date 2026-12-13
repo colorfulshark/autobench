@@ -12,6 +12,7 @@ from test_reports import TEST_ORDER, unixbench_text, write_round
 
 from autobench import history, services
 from autobench.build_deploy import Software
+from autobench.config import Policy
 from autobench.performance import goals, harness, tool_policy, workspace
 from autobench.performance.actions import Actions
 from autobench.performance.store import Journal, scrub
@@ -33,6 +34,27 @@ def complete(store, run_id, total=100):
         )
         store.update(job["id"], "succeeded")
     return store.summarize(run_id)
+
+
+def test_default_settle_time_matches_frozen_partial_runs(config):
+    config.policy = Policy(state_dir=config.policy.state_dir, output_dir=config.policy.output_dir)
+    with closing(Store(config.policy.state_dir)) as store:
+        ids = [store.create(config) for _ in range(2)]
+        for key in ids:
+            for job in store.jobs(key):
+                write_round(
+                    store.result_directory(key), job["system"], 1, unixbench_text(partial=True)
+                )
+                store.update(job["id"], "succeeded")
+            store.summarize(key)
+        merged = history.merge(store, ids, lambda x: x)
+        for key in [ids[0], merged]:
+            baseline = goals.collect(config, key)
+            assert set(baseline) == set(SYSTEMS)
+            assert all(s["partial"] for s in baseline[TARGET]["scores"])
+        config.policy.settle_seconds += 0.5
+        assert not goals.collect(config, ids[0])
+        assert not goals.collect(config, merged)
 
 
 def test_official_runs_expose_all_available_scores(config):
@@ -899,7 +921,10 @@ async def test_reboot_kernel_even_if_grub_id_unchanged(tmp_path, config, monkeyp
     assert world.events == [("host1", "switch")]
 
 
-def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, monkeypatch):
+@pytest.mark.parametrize("collection_failed", [False, True])
+def test_interrupted_task_reuses_run_and_requires_unchanged_config(
+    api, config, monkeypatch, collection_failed
+):
     client, body, q = api
     db = Journal(config.policy.state_dir)
     task = client.post(API + "/tasks", json=body).json()
@@ -910,12 +935,20 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, 
         complete(store, key)
     t["spec"]["conditions"] = [dict(copies=1, threshold=99)]
     t["latest"] = []
-    t.update(
-        status="running",
-        operation=dict(id="op", tool="start_benchmark", status="running", params={}, run_id=key),
-    )
+    op = dict(id="op", tool="start_benchmark", status="running", params={}, run_id=key)
+    t.update(status="running", operation=op)
+    if collection_failed:
+        op.update(status="failed", error="正式样本不完整或指标与测试方法不匹配，请检查运行报告")
+        t.update(status="blocked", error=op["error"])
     db.save(t)
-    assert client.get(url, params=q).json()["status"] == "paused"
+    assert client.get(url, params=q).json()["status"] == (
+        "blocked" if collection_failed else "paused"
+    )
+
+    async def no_execute(*args, **kwargs):
+        pytest.fail("a completed run must never be submitted again")
+
+    monkeypatch.setattr(services, "execute_run", no_execute)
 
     @asynccontextmanager
     async def session(settings, root, key, dispatch, resume, *, on_compact):
@@ -926,12 +959,66 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(api, config, 
 
     monkeypatch.setattr(harness, "session", session)
     assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
-    assert wait(client, url, q, "blocked")["baseline"] == {s: key for s in SYSTEMS}
+    resumed = wait(client, url, q, "blocked")
+    assert resumed["baseline"] == {s: key for s in SYSTEMS}
+    assert resumed["phase"] == "analysis"
+    assert resumed["operation"]["status"] == "completed"
+    assert "error" not in resumed["operation"]
     with closing(Store(config.policy.state_dir)) as store:
         assert len(store.runs()) == 1
     path = Path(body["path"])
     path.write_text(path.read_text() + "\n")
     assert client.post(url + "/resume", params=q, json={"authorized": True}).status_code == 409
+
+
+@pytest.mark.parametrize("status", ["succeeded", "failed", "cancelled", "paused", "missing_report"])
+async def test_retry_validation_only_reads_successful_complete_run(
+    config, tmp_path, monkeypatch, status
+):
+    from autobench.build_deploy import SoftwareList
+    from autobench.performance.controller import Controller
+
+    db = Journal(config.policy.state_dir)
+    spec = goals.TaskSpec(
+        path="config",
+        revision="a" * 64,
+        systems=SYSTEMS,
+        target=TARGET,
+        benchmark="ub",
+        goal="test",
+    )
+    task = db.new(spec, config.benchmarks[0].source_sha256)
+    with closing(Store(config.policy.state_dir)) as store:
+        key = store.create(goals.subset(config, [TARGET], spec.benchmark))
+        complete(store, key)
+        if status == "missing_report":
+            (store.result_directory(key) / TARGET / "ub/round-001/results/report").unlink()
+        else:
+            store.set_run_status(key, status)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("retrying local collection must not submit or execute a run")
+
+    monkeypatch.setattr(services, "create_run", unexpected)
+    monkeypatch.setattr(services, "execute_run", unexpected)
+    task.update(
+        phase="validation",
+        status="running",
+        operation=dict(id="op", tool="start_benchmark", status="failed", run_id=key, params={}),
+    )
+    actions = Actions(tmp_path / "private", config, SoftwareList(software=[]), set())
+    controller = Controller(db, task, actions, None, [])
+    if status == "missing_report":
+        with pytest.raises(ValueError, match="正式样本不完整"):
+            await controller.initialize()
+    else:
+        await controller.initialize()
+    if status == "succeeded":
+        assert task["pending_assessment"] == task["current"]["run_id"] == key
+        assert task["operation"]["status"] == "completed"
+    else:
+        assert task["pending_assessment"] is None and "current" not in task
+        assert task["operation"]["status"] == "failed"
 
 
 @pytest.fixture

@@ -222,6 +222,15 @@ class Controller:
         op = t["operation"]
         if t["status"] != "running":
             return
+        if op and op["status"] == "failed" and op["tool"] == "start_benchmark" and op.get("run_id"):
+            # The run may have succeeded before local sample collection failed.
+            result = await self.benchmark(op, collect_only=True)
+            if result is not None:
+                op.pop("error", None)
+                op.update(status="completed", result=self.clean(result))
+                self.db.save(t, "result", self.clean(op))
+            if t["status"] != "running":
+                return
         if op and op["status"] in {"running", "tracking_paused"}:
             if resumable(op):
                 self.work = asyncio.create_task(self.operate(op, recover=True))
@@ -574,22 +583,21 @@ class Controller:
                 op["output"] = self.clean(self.output.decode(errors="replace"))
             self.db.save(t, "result", self.clean(op))
 
-    async def benchmark(self, op):
+    async def benchmark(self, op, *, collect_only=False):
         t = self.t
         spec = self.spec
         first = t["phase"] == "collection"
         systems = self.missing() if first else [spec.target]
         config = goals.subset(self.actions.config, systems, spec.benchmark)
-        if not op.get("run_id"):
+        if not collect_only and not op.get("run_id"):
             config.policy.plan_name = f"性能工程 · {spec.name} · {t['iteration']}"
             op["run_id"] = services.create_run(config)
             self.db.save(t, "run", op["run_id"])
         run_id = op["run_id"]
-        store = Store(self.db.state)
-        try:
+        with closing(Store(self.db.state)) as store:
             status = store.run(run_id)["status"]
-        finally:
-            store.close()
+        if collect_only and status != "succeeded":
+            return None
         if status not in {"succeeded", "failed", "cancelled"}:
             status = await services.execute_run(
                 run_id, self.db.state, report=lambda line: self.record("log", line)
