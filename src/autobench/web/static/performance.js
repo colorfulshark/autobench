@@ -43,6 +43,16 @@ const kinds = {
   rejected: "操作被拒绝",
 };
 const active = (status) => ["running", "pausing", "stopping"].includes(status);
+const operationPhases = {
+  connecting: "连接机器",
+  checking: "核验系统",
+  switching: "切换系统",
+  executing: "执行命令",
+  syncing: "同步源码",
+  building: "构建软件",
+  deploying: "部署软件",
+  reconnecting: "重新连接",
+};
 function operationNotice({ status, operation }) {
   if (operation.status === "tracking_paused") {
     const action = operation.run_id ? "测试调度" : "远程构建跟踪";
@@ -51,7 +61,13 @@ function operationNotice({ status, operation }) {
     return action + state + "，已提交的远端作业可能仍在运行。" + resume;
   }
   if (operation.status !== "running") return "";
-  const label = operation.tool + (operation.phase ? " · " + operation.phase : "");
+  const label = [
+    operation.tool,
+    operationPhases[operation.phase] || operation.phase,
+    operation.description,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   if (status === "pausing" || status === "stopping")
     return "已停止安排新操作，正在等待 " + label + " 安全结束。";
   return "正在执行 " + label;
@@ -706,12 +722,23 @@ async function detail(id) {
   const questions = group("perf-review");
   let questionId;
   const phase = group("perf-phases");
+  const progress = node("section", "perf-progress");
+  progress.setAttribute("aria-label", "Agent 最新进展");
+  const replyTime = hint("");
+  const reply = node("p", "perf-text");
+  reply.setAttribute("role", "status");
+  const operationStatus = hint("");
+  progress.append(row(node("h2", "", "Agent 最新进展"), replyTime), reply, operationStatus);
+  progress.hidden = true;
+  let latestSeq = 0,
+    latestLog;
   const assessment = group("perf-name");
   const history = group("perf-history");
   const summary = panel(
     group("section-heading", group("perf-name", title, meta), row(status, controls)),
     goal,
     phase,
+    progress,
   );
   const messages = group("perf-stream");
   messages.tabIndex = 0;
@@ -872,12 +899,9 @@ async function detail(id) {
     } else if (typeof body === "string") {
       item.append(node("p", "perf-text", body.replace(/^BLOCKED:\s*/, "")));
     } else {
-      item.append(
-        disclosure(
-          body.tool || body.error || statuses[body.status] || body.phase || "查看详情",
-          body,
-        ),
-      );
+      const purpose = kind === "tool" && body.params?.description;
+      const label = body.tool || body.error || statuses[body.status] || body.phase || "查看详情";
+      item.append(disclosure(purpose ? label + " · " + purpose : label, body));
       if (body.tool === "apply_configuration" && kind === "result")
         proposals[position](disclosure("第 " + iteration + " 轮 · 配置变更与恢复", body));
     }
@@ -887,6 +911,34 @@ async function detail(id) {
   async function command(action) {
     await api(taskUrl("/" + action), { authorized: true });
     if (version === token) refresh();
+  }
+  function updateProgress(t, events) {
+    // The detail snapshot and timeline page are fetched concurrently.
+    let latest = t.latest_agent;
+    for (const event of events) {
+      if (event.kind === "agent" && (!latest || event.seq > latest.seq)) latest = event;
+      if (event.kind === "log") latestLog = event;
+    }
+    const op = t.operation;
+    const running = t.status === "running" && op.status === "running";
+    progress.hidden = !latest && !latestSeq && !running;
+    reply.hidden = !latest && !latestSeq;
+    if (latest && latest.seq > latestSeq) {
+      latestSeq = latest.seq;
+      replyTime.textContent = when(latest.at) + " · 第 " + latest.iteration + " 轮";
+      reply.textContent = latest.body.replace(/^BLOCKED:\s*/, "");
+      reply.scrollTop = 0;
+      reply.tabIndex = reply.scrollHeight > reply.clientHeight ? 0 : -1;
+    }
+    operationStatus.hidden = !running;
+    if (running) {
+      const log =
+        op.tool === "start_benchmark" && latestLog?.at >= op.started ? latestLog.body : "";
+      const info = [operationNotice(t), op.started && when(op.started) + " 开始", log]
+        .filter(Boolean)
+        .join(" · ");
+      if (operationStatus.textContent !== info) operationStatus.textContent = info;
+    }
   }
   function update(t) {
     title.textContent = t.name;
@@ -1015,8 +1067,11 @@ async function detail(id) {
       }
       changes.hidden = !proposals.childElementCount && !artifacts.childElementCount;
       formal.hidden = !runs.childElementCount && !baselines.childElementCount;
+      updateProgress(t, events);
       update(t);
-      notice(t.error || operationNotice(t), !!t.error);
+      const waiting = ["pausing", "stopping"].includes(t.status);
+      const trackingPaused = t.operation.status === "tracking_paused";
+      notice(t.error || (waiting || trackingPaused ? operationNotice(t) : ""), !!t.error);
       again =
         active(t.status) ||
         events.length === 100 ||

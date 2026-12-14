@@ -230,7 +230,7 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 operation={
                     k: v
                     for k, v in (op or {}).items()
-                    if k in ("id", "tool", "status", "phase", "run_id", "error")
+                    if k in ("id", "tool", "status", "phase", "run_id", "error", "started")
                 },
                 baseline={k: v["run_id"] for k, v in t["baseline"].items()},
                 pending_assessment=t.get("pending_assessment"),
@@ -239,6 +239,8 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 changes=t["changes"],
                 context=spec["context"],
             )
+            if op and op.get("params", {}).get("description"):
+                item["operation"]["description"] = op["params"]["description"]
         return item
 
     @router.get("/tasks")
@@ -259,7 +261,11 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
     @router.get("/tasks/{key}")
     async def detail(key: str, state_dir: str):
         db = journal(state_dir)
-        return public(reconcile(db, db.load(key)))
+        item = public(reconcile(db, db.load(key)))
+        # A long tool sequence can push the last message outside the timeline page.
+        latest = db.records(key, "agent", latest=True, limit=1)
+        item["latest_agent"] = latest[0] if latest else None
+        return item
 
     @router.post("/tasks/{key}/template")
     def template(key: str, body: Project):

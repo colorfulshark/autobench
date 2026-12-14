@@ -67,9 +67,13 @@ async def switch_system(system: str, candidate_grub: str = "") -> str:
 
 @server.tool()
 async def ssh_exec(
-    system: str, command: str, save_as: Literal["text", "svg", "folded"] | None = None
+    system: str,
+    command: str,
+    save_as: Literal["text", "svg", "folded"] | None = None,
+    description: str = "",
 ) -> str:
-    """Profile, trace or install tools. No boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact."""
+    """Profile, trace or install tools. Briefly explain the purpose in Chinese in description.
+    No boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact."""
     return await call("ssh_exec", locals())
 
 

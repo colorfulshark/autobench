@@ -97,6 +97,7 @@ class Journal:
                       seq INTEGER PRIMARY KEY AUTOINCREMENT, task TEXT, at REAL, kind TEXT,
                       body TEXT, iteration INTEGER);
                     CREATE INDEX IF NOT EXISTS by_task ON records(task,seq);
+                    CREATE INDEX IF NOT EXISTS by_kind ON records(task,kind,seq);
                 """)
             self.path.chmod(0o600)
 
@@ -300,13 +301,14 @@ class Journal:
             if prompt_summary
             else "body"
         )
+        kind_filter = " AND kind=:kind" if kind is not None else ""
         with self.connect() as db:
             rows = db.execute(
                 f"SELECT seq,task,at,kind,{body},iteration FROM records "
-                "WHERE task=? AND seq>? AND seq<? AND (? IS NULL OR kind=?) ORDER BY seq "
+                f"WHERE task=:task AND seq>:after AND seq<:before{kind_filter} ORDER BY seq "
                 + ("DESC" if latest else "ASC")
-                + " LIMIT ?",
-                (key, after, before or 2**63 - 1, kind, kind, limit),
+                + " LIMIT :count",
+                dict(task=key, after=after, before=before or 2**63 - 1, kind=kind, count=limit),
             )
             result = [{**dict(row), "body": json.loads(row["body"])} for row in rows]
         return result[::-1] if latest else result

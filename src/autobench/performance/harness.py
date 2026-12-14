@@ -23,6 +23,12 @@ get_benchmark_method 只读查询测试配置，默认查询优化目标，可�
 run_quick_check 可直接执行非正式快速验证，无需先调用 prepare_benchmark。
 新部署的候选内核仍需先选定并核验。"""
 
+PROGRESS_RULES = """用中文向用户汇报进展。开始时简述目标和计划，耗时操作前说明目的和预期结果。
+每完成一组相关操作，简述发现和下一步。持续分析时尽量每 1～2 分钟提供一次有实质内容的更新。
+发现关键差异、定位瓶颈、改变方向、实施修改或开始正式验证时及时汇报。
+用公开文字直接汇报，可在同一条消息中继续调用工具，无需结束回合或等待回复。
+调用 bash 和 ssh_exec 时用 description 简述本次操作的目的。不得透露密钥或内部推理。"""
+
 RULES = f"""你是 AutoBench 性能工程师。使用中文，根据 goal 和最新人工指导自主制定和执行优化计划。
 使用完整 Harness 原生工具。阶段和方案仅供参考，可自主安排工作，不要求提交方案或生成补丁。
 以下操作必须使用 AutoBench MCP：
@@ -41,8 +47,8 @@ tracing 和快速测试。结合内核及用户态、
 将重要发现、修改、产物和经验写入记忆。后续只发送状态变化和新增人工指导。
 上下文压缩后若尚未收到恢复信息，先调用 get_task_context 恢复任务记忆，更早的证据用 read_memory 查询。
 {MCP_RULES}
-简述进度和下一步，
-需要用户回答时可提问，无法继续时以 BLOCKED: 开头。不得透露密钥或内部推理。"""
+{PROGRESS_RULES}
+需要用户回答时可提问，无法继续时以 BLOCKED: 开头。"""
 
 
 # Extend the default retry list at the provider level. Replaying
@@ -138,6 +144,7 @@ async def session(
     *,
     on_compact=None,
     on_tool=None,
+    on_message=None,
     on_question=None,
 ):
     if not available():
@@ -226,11 +233,21 @@ async def session(
                 event = payload.get("event") or {}
                 if on_tool and event.get("type") in {"tool/call", "tool/result"}:
                     loop.call_soon_threadsafe(on_tool, payload.get("sessionId"), event)
-                if (
-                    on_compact
-                    and payload.get("sessionId") == key
-                    and event.get("type") == "compaction/end"
-                ):
+                if payload.get("sessionId") != key:
+                    return
+                if on_message and event.get("type") == "assistant/message":
+                    # Only completed public text blocks, never reasoning or tool inputs.
+                    message = event.get("data", {}).get("message") or {}
+                    text = "".join(
+                        part["text"]
+                        for part in message.get("content") or []
+                        if isinstance(part, dict)
+                        and part.get("type") == "text"
+                        and isinstance(part.get("text"), str)
+                    )
+                    if text.strip():
+                        loop.call_soon_threadsafe(on_message, text)
+                if on_compact and event.get("type") == "compaction/end":
                     loop.call_soon_threadsafe(on_compact)
 
             async def run(prompt):

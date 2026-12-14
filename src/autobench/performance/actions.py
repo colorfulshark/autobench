@@ -167,6 +167,7 @@ class Actions:
                 if candidate:
                     self.systems[system][1].grub_entry = candidate
                 return dict(system=system, boot_id=probe["boot_id"], grub=target.grub_entry)
+            progress(phase="executing")
             root = client.root(probe)
             method = self.method
             work = PurePosixPath(root) / "performance" / self.root.name

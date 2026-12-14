@@ -267,7 +267,7 @@ def test_closed_loop(api, config, monkeypatch):
     monkeypatch.setattr(Actions, "remote", remote)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def agent(prompt):
             t = await dispatch("get_task_context", {})
             if resume:
@@ -406,7 +406,7 @@ def test_pause_during_warmup_and_again_while_reconnecting(api, config, monkeypat
     monkeypatch.setattr(FakeRemote, "status", status)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             await dispatch("start_benchmark", dict(request_id="baseline"))
             return "等待采集"
@@ -470,7 +470,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         await installed.wait()
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             await dispatch("build_deploy", dict(software="lib", kernel=False, request_id="build"))
             return "已提交"
@@ -512,6 +512,23 @@ def mcp_controller(api, config):
     task.update(status="running")
     actions = Actions(db.root / task["id"], config, SoftwareList(software=[]), set())
     return Controller(db, task, actions, None, ["fixture-secret"])
+
+
+async def test_ssh_description_is_optional_and_scrubbed(mcp_controller, monkeypatch):
+    c = mcp_controller
+
+    async def remote(tool, system, args, progress):
+        assert tool == "ssh_exec" and args["command"] == "true"
+        return dict(exit_code=0, output="", truncated=False)
+
+    monkeypatch.setattr(c.actions, "remote", remote)
+    for description in ("", "检查环境 fixture-secret"):
+        reply = await c.dispatch(
+            "ssh_exec", dict(system=TARGET, command="true", description=description)
+        )
+        assert reply["status"] == "completed"
+    calls = c.db.records(c.t["id"], "tool")
+    assert calls[-1]["body"]["params"]["description"] == "检查环境 [已隐藏]"
 
 
 async def test_benchmark_method_is_offline_and_read_only(mcp_controller, config, monkeypatch):
@@ -756,7 +773,9 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c.prompt([])
     c.received()
     task["prompt_state"]["mcp_rules_version"] = 1
-    assert "updated_mcp_rules" in c.prompt([])
+    task["prompt_state"].pop("progress_rules_version")
+    upgrade = c.prompt([])
+    assert "updated_mcp_rules" in upgrade and "updated_progress_rules" in upgrade
     c.received()
     assert c.prompt([]) == "继续执行。"
     c.memory("分析发现", "瓶颈在文件复制")
@@ -794,7 +813,7 @@ def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
     prompts = []
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, **kwargs):
         async def run(prompt):
             prompts.append(prompt)
             if len(prompts) == 1:
@@ -860,7 +879,7 @@ def test_prompt_delivery_survives_failed_turn_and_restart(api, monkeypatch):
     prompts = []
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             prompts.append(prompt)
             if len(prompts) == 2:
@@ -887,7 +906,7 @@ def test_pause_guidance_resume_and_stop(api, monkeypatch):
     client, body, q = api
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             if "测试补充" in prompt:
                 return "BLOCKED: 请核验"
@@ -1023,13 +1042,33 @@ def test_harness_reports_only_last_turn_safe_error(code, expected):
     assert "fixture-secret" not in str(exc.value)
 
 
-async def test_harness_observes_only_root_compaction(tmp_path, monkeypatch):
+async def test_harness_observes_only_root_compaction_and_public_text(tmp_path, monkeypatch):
     sdk = pytest.importorskip("deepseek_harness")
     from autobench.performance.store import Settings
 
     observed = []
+    messages = []
 
     def run(prompt, *, on_notification):
+        for key, content in (
+            ("child", [dict(type="text", text="child")]),
+            ("root", [dict(type="reasoning", text="private")]),
+            ("root", [dict(type="tool-call", name="bash")]),
+            ("root", [dict(type="text", text="  ")]),
+            (
+                "root",
+                [
+                    dict(type="reasoning", text="private"),
+                    dict(type="text", text="正在"),
+                    dict(type="text", text="采集"),
+                    dict(type="tool-call", name="bash"),
+                ],
+            ),
+        ):
+            event = dict(type="assistant/message", data=dict(message=dict(content=content)))
+            on_notification(
+                SimpleNamespace(method="session.event", payload=dict(sessionId=key, event=event))
+            )
         for key, kind in (
             ("root", "compaction/start"),
             ("child", "compaction/end"),
@@ -1049,10 +1088,15 @@ async def test_harness_observes_only_root_compaction(tmp_path, monkeypatch):
     monkeypatch.setattr(sdk, "DeepSeekHarness", lambda **kwargs: runtime)
     monkeypatch.setattr(harness, "available", lambda: True)
     async with harness.session(
-        Settings(api_key="fixture"), tmp_path, "root", on_compact=lambda: observed.append(True)
+        Settings(api_key="fixture"),
+        tmp_path,
+        "root",
+        on_compact=lambda: observed.append(True),
+        on_message=messages.append,
     ) as agent:
         assert await agent("test") == "OK"
     assert observed == [True]
+    assert messages == ["正在采集"]
 
 
 async def test_installed_harness_stdio_and_resume(tmp_path):
@@ -1064,6 +1108,7 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
     requests = []
     calls = []
     events_seen = []
+    messages = []
 
     async def ask(request, cancelled):
         assert request.questions[0]["id"] == "q1"
@@ -1125,6 +1170,19 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
             ),
             dict(type="message_stop"),
         ]
+        if len(requests) == 1:
+            # The same model step can contain a progress message and a tool call.
+            for event in events[1:4]:
+                event["index"] = 1
+            events[1:1] = [
+                dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
+                dict(
+                    type="content_block_delta",
+                    index=0,
+                    delta=dict(type="text_delta", text="准备采集"),
+                ),
+                dict(type="content_block_stop", index=0),
+            ]
         if len(requests) == 6:
             # Drop the resumed session's stream after the tool ran, before message_stop.
             events = events[:3]
@@ -1139,6 +1197,7 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
         writer.close()
 
     async def dispatch(name, args):
+        assert messages and messages[0] == "准备采集"
         calls.append((name, args))
         return {"goal": "fixture-goal"}
 
@@ -1156,11 +1215,13 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
                     resume,
                     on_question=ask,
                     on_tool=lambda key, event: events_seen.append(event),
+                    on_message=messages.append,
                 ) as agent:
                     assert await agent("hello") == "OK"
             # Model settings test is independent and cannot execute local tools.
             assert await harness.ask(settings, "test connection") == "OK"
     assert calls == [("get_task_context", {})] * 2
+    assert messages == ["准备采集", "OK", "OK"]
     assert (tmp_path / "probe").read_text() == "native"
     assert any(e["type"] == "tool/call" and e["data"]["name"] == "bash" for e in events_seen)
     assert "native-answer" in json.dumps(requests[3]["messages"])
@@ -1228,7 +1289,7 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(
     monkeypatch.setattr(services, "execute_run", no_execute)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             return "BLOCKED: 核对"
 
@@ -1363,7 +1424,7 @@ async def test_system_mismatch_recovery(api, config, monkeypatch, performance_ta
     calls = performance_target / "calls"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, **kwargs):
         async def run(prompt):
             if not task["operation"]:
                 assert "switch_system" in prompt
@@ -1440,7 +1501,7 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
         params["verify_command"] = "grep -x wrong new.conf || exit 3"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             if context["operation"]:
@@ -1508,7 +1569,7 @@ def test_build_original_source_and_legacy_artifacts(
     body.update(software=["lib"], software_revision=revision(text), initial=key)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             assert context["sources"]["lib"]["source_dir"] == str(source)
@@ -1683,7 +1744,7 @@ def test_git_sync_requires_commit_only_for_included_sources(tmp_path):
         inventory()
 
 
-def test_native_activity_and_question_bridge(api, monkeypatch):
+def test_native_activity_and_question_bridge(api, config, monkeypatch):
     from threading import Event
 
     client, body, q = api
@@ -1693,7 +1754,9 @@ def test_native_activity_and_question_bridge(api, monkeypatch):
     answered = Event()
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(
+        settings, root, key, dispatch, resume, *, on_tool, on_message, on_question, **kwargs
+    ):
         async def run(prompt):
             prompts.append(prompt)
             if len(prompts) <= 4:
@@ -1705,7 +1768,12 @@ def test_native_activity_and_question_bridge(api, monkeypatch):
                         data=dict(
                             callId=call,
                             name="bash",
-                            arguments='{"command":"echo fixture-model-secret"}',
+                            arguments=json.dumps(
+                                dict(
+                                    command="echo fixture-model-secret",
+                                    description="查看配置 fixture-model-secret",
+                                )
+                            ),
                         ),
                     ),
                 )
@@ -1716,7 +1784,9 @@ def test_native_activity_and_question_bridge(api, monkeypatch):
                         type="tool/call", data=dict(callId=call, name="mcp__autobench__read_memory")
                     ),
                 )
+                on_message("分析")
                 return "分析"
+            on_message("查看基线 fixture-model-secret")
             request = SimpleNamespace(
                 request_id="r",
                 questions=[
@@ -1754,6 +1824,17 @@ def test_native_activity_and_question_bridge(api, monkeypatch):
     assert "fixture-model-secret" not in events.text
     tools = [r["body"] for r in events.json() if r["kind"] == "tool"]
     assert len(tools) == 4 and all(t["tool"] == "bash" for t in tools)
+    assert tools[0]["params"]["description"] == "查看配置 [已隐藏]"
+    replies = [r["body"] for r in events.json() if r["kind"] == "agent"]
+    assert replies == ["分析"] * 4 + ["查看基线 [已隐藏]"]
+    db = Journal(config.policy.state_dir)
+    with db.connect() as conn:
+        task = db.load(key)
+        for i in range(101):
+            db.record(task, "log", str(i), conn)
+    page = client.get(url + "/events", params=dict(**q, latest=True)).json()
+    assert all(r["kind"] == "log" for r in page)
+    assert client.get(url, params=q).json()["latest_agent"]["body"] == replies[-1]
 
     def send(request, selected):
         return client.post(
@@ -1770,7 +1851,9 @@ def test_native_activity_and_question_bridge(api, monkeypatch):
     question("second")
     assert not send("r", ["time"]).is_success
     assert client.post(url + "/pause", params=q, json={}).is_success
-    assert wait(client, url, q, "paused")["question"] is None
+    paused = wait(client, url, q, "paused")
+    assert paused["question"] is None
+    assert paused["latest_agent"]["body"] == replies[-1]
     assert not send("second", ["cycles"]).is_success
 
 
@@ -1813,7 +1896,7 @@ async def test_migrate_legacy_source_and_restart_after_git_rejection(
         progress(git_commit="d" * 40)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         assert not resume
 
         async def run(prompt):

@@ -5119,6 +5119,18 @@ main {
   font-weight: var(--weight-semibold);
   box-shadow: inset 0 -2px var(--ui-primary);
 }
+.perf-progress {
+  margin-block-start: var(--ui-space-4);
+  padding-block-start: var(--ui-space-4);
+  border-block-start: 1px solid var(--ui-border-subtle);
+}
+.perf-progress .actions {
+  flex-wrap: wrap;
+}
+.perf-progress .perf-text {
+  max-block-size: 14rem;
+  overflow: auto;
+}
 .perf-side, .perf-notes, .perf-log {
   min-width: 0;
   max-inline-size: 100%;

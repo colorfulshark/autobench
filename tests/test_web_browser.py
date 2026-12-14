@@ -6080,6 +6080,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     from autobench.performance import harness
 
     async def pending_run(*args, **kwargs):
+        kwargs["report"]("正在采集第 1 轮样本")
         await asyncio.Event().wait()
 
     monkeypatch.setattr(services, "execute_run", pending_run)
@@ -6089,8 +6090,20 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         return "OK"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(
+        settings, root, key, dispatch, resume, *, on_question, on_message, on_tool, **kwargs
+    ):
         async def run(prompt):
+            on_message("先检查测试环境，随后采集基线。")
+            on_tool(
+                key,
+                dict(
+                    type="tool/call",
+                    data=dict(
+                        callId="check", name="bash", arguments=dict(description="检查测试环境")
+                    ),
+                ),
+            )
             if width == 1440:
                 await dispatch("start_benchmark", dict(request_id="baseline"))
                 return "等待采集"
@@ -6163,7 +6176,15 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     remove = scope.get_by_role("button", name="删除优化任务 对比优化")
     expect(remove).to_have_count(0)
     record_filter = scope.get_by_label("筛选工作记录")
+    progress = scope.get_by_role("region", name="Agent 最新进展")
+    expect(progress).to_contain_text("先检查测试环境，随后采集基线。")
+    expect(scope.get_by_text("bash · 检查测试环境", exact=True)).to_be_visible()
+    record_filter.select_option("agent")
+    expect(scope.locator('article[data-kind="agent"]')).to_have_count(1)
     record_filter.select_option(label="注入提示词")
+    expect(progress).to_be_visible()
+    if output:
+        progress.screenshot(path=Path(output) / f"progress-{width}.png", animations="disabled")
     first_prompt = scope.locator('article[data-kind="prompt"]').filter(has_text="初始上下文")
     expect(first_prompt).to_be_visible()
     expect(first_prompt.locator("pre")).to_have_count(0)
@@ -6174,7 +6195,8 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     record_filter.select_option("")
     if width == 1440:
-        scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
+        expect(progress).to_contain_text("正在执行 start_benchmark")
+        expect(progress).to_contain_text("正在采集第 1 轮样本")
     else:
         submit = scope.get_by_role("button", name="提交回答")
         submit.click()
@@ -6193,9 +6215,10 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     scope.get_by_label("我已核对").check()
     scope.get_by_role("button", name="继续优化").click()
     if width == 1440:
-        scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
+        expect(progress).to_contain_text("正在执行 start_benchmark")
     else:
         scope.get_by_text("受阻", exact=True).first.wait_for(timeout=9000)
+        expect(progress).to_contain_text("等待补充")
         record_filter.select_option("prompt")
         latest_prompt = scope.locator('article[data-kind="prompt"]').last
         latest_prompt.locator("summary").click()
@@ -6311,7 +6334,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     )
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+    async def session(settings, root, key, dispatch, resume, **kwargs):
         async def agent(prompt):
             return "BLOCKED: 新任务"
 

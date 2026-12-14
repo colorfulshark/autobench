@@ -74,6 +74,7 @@ class Controller:
         self.gate = asyncio.Lock()
         self.lock = FileLock(actions.root / "controller.lock")
         self.native_calls = {}
+        self.last_reply = None
         self.question_lock = asyncio.Lock()
         self.question = None
         self.answer = None
@@ -94,6 +95,12 @@ class Controller:
     def memory(self, category, text):
         self.record("memory", dict(category=category, text=text))
 
+    def agent_message(self, text):
+        if self.t["status"] in ACTIVE:
+            self.received()
+            self.last_reply = self.clean(text)
+            self.db.save(self.t, "agent", self.last_reply)
+
     def native_tool(self, session_id, event):
         """Audit the SDK's native tools without storing source files or raw output."""
         if self.t["status"] not in ACTIVE:
@@ -112,7 +119,7 @@ class Controller:
                     args = json.loads(args)
                 except ValueError:
                     args = {}
-            keys = ("command", "workdir", "path", "file_path", "filePath")
+            keys = ("description", "command", "workdir", "path", "file_path", "filePath")
             params = {
                 k: self.clean(args[k])[:4096]
                 for k in keys
@@ -248,6 +255,7 @@ class Controller:
         op = t["operation"]
         return dict(
             mcp_rules_version=4,
+            progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
             missing=self.missing(),
@@ -272,6 +280,8 @@ class Controller:
             if data.pop("mcp_rules_version", None):
                 # Refresh the MCP rules once for sessions created before the upgrade.
                 data["updated_mcp_rules"] = harness.MCP_RULES
+            if data.pop("progress_rules_version", None):
+                data["updated_progress_rules"] = harness.PROGRESS_RULES
             if "phase" in data or "pending_assessment" in data:
                 data.update(
                     tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment")))
@@ -479,6 +489,7 @@ class Controller:
                     t.get("session", False),
                     on_compact=self.compacted,
                     on_tool=self.native_tool,
+                    on_message=self.agent_message,
                     on_question=self.ask_user,
                 ) as run:
                     await self.loop(run)
@@ -509,6 +520,7 @@ class Controller:
         t = self.t
         while t["status"] == "running":
             pending = self.db.records(t["id"], "message", t["handled"], limit=10)
+            self.last_reply = None
             reply = asyncio.create_task(self.send_prompt(run, pending))
             signal = asyncio.create_task(self.wake.wait())
             try:
@@ -516,7 +528,9 @@ class Controller:
                 if reply.done():
                     answer = reply.result()
                     self.received()
-                    self.db.save(t, "agent", self.clean(answer))
+                    # Harness normally emits the final text as a message before returning.
+                    if answer.strip() and self.clean(answer) != self.last_reply:
+                        self.agent_message(answer)
                 else:
                     answer = ""
             finally:
@@ -535,8 +549,8 @@ class Controller:
                 raise ValueError(answer.removeprefix("BLOCKED:").strip() or "等待人工处理")
 
     def received(self):
-        # A new tool request or a completed turn confirms delivery. A cancelled
-        # or failed model request leaves the same guidance in the durable queue.
+        # A tool request or public reply confirms delivery. Until then, keep
+        # guidance in the durable queue even if the model request is cancelled.
         self.resuming = False
         if self.sent_state is not None:
             self.t["session"] = True
@@ -733,9 +747,15 @@ class Controller:
             or p["candidate_grub"] not in {e["id"] for e in t.get("kernel_candidates", [])}
         ):
             raise ValueError("只能核验已部署的目标内核")
-        if any(not v.strip() for k, v in p.items() if k != "candidate_grub" and isinstance(v, str)):
+        if any(
+            not v.strip()
+            for k, v in p.items()
+            if k not in {"candidate_grub", "description"} and isinstance(v, str)
+        ):
             raise ValueError("操作内容不能为空")
-        op = dict(id=uuid4().hex, tool=name, status="running", params=self.clean(p))
+        op = dict(
+            id=uuid4().hex, tool=name, status="running", params=self.clean(p), started=time.time()
+        )
         t["operation"] = op
         self.db.save(t, "tool", op)
         self.work = asyncio.create_task(self.execute(op, p))
