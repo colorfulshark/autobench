@@ -181,6 +181,7 @@ export function initPerformance(navigate) {
     const body = {
       base_url: $("model-base").value.trim(),
       model: $("model-name").value.trim(),
+      reasoning_effort: $("model-effort").value || null,
       api_key: $("model-key").value,
     };
     return perform($(save ? "model-save" : "model-test"), async () => {
@@ -217,6 +218,7 @@ function modelButton() {
       settings = await api(base + "/settings");
       $("model-base").value = settings.base_url;
       $("model-name").value = settings.model;
+      $("model-effort").value = settings.reasoning_effort ?? "";
       $("model-key-hint").textContent = settings.configured
         ? "已配置。留空沿用原密钥。"
         : "尚未配置。";

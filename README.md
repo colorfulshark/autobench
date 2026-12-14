@@ -360,6 +360,8 @@ autobench web --config my-bench.yaml --open-browser
 
 保存项目后，在「构建部署」右侧打开「性能工程」。进入「模型设置」，填写 API Key，测试连接并保存。当前集成 [DeepSeek Harness SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/)，默认模型为 `deepseek-v4-flash`，服务地址使用 [Anthropic Messages 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) `https://api.deepseek.com/anthropic`。更换服务地址时需要重新输入密钥。
 
+「推理等级」可选「模型默认」、关闭（`off`）、低（`low`）、高（`high`）或最高（`max`）。已有配置沿用模型默认值。测试连接使用当前选择，不会保存修改。保存后，任务在下次启动或恢复时使用新设置，正在运行的任务保持原有等级。
+
 ### 创建任务和评估目标
 
 当前项目已有优化任务时，可在「新建优化任务」的「配置模板」中选择历史任务。切换模板会替换表单配置，保留新任务名称。选择「不使用模板（空白配置）」可恢复默认配置。

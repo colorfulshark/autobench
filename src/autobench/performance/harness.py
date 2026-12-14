@@ -79,7 +79,7 @@ MODEL_ERRORS = {
     "TIMEOUT": "模型请求超时，请稍后重试。",
     "TRANSPORT": "模型服务连接失败，请检查网络和服务地址。",
     "SERVER": "模型服务返回错误，请检查服务地址和服务状态。",
-    "INVALID_REQUEST": "模型服务拒绝了请求，请检查模型名称和接口兼容性。",
+    "INVALID_REQUEST": "模型服务拒绝了请求，请检查模型名称、推理等级和接口兼容性。",
     "EMPTY_RESPONSE": "模型返回空回复，请稍后重试。",
 }
 
@@ -204,7 +204,7 @@ async def session(
             runtime_cwd=str(cwd),
             env={} if dispatch else {"DSH_SYSTEM_PROMPT": "你是 AutoBench 的结构化数据助手。"},
             on_user_question=ask_user if on_question and dispatch else None,
-            **settings.model_dump(),
+            **settings.model_dump(exclude_none=True),
         )
         server = (
             await asyncio.start_unix_server(serve, sock, limit=4 * 1024 * 1024) if sock else None

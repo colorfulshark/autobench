@@ -5036,7 +5036,7 @@ main {
 #performance-content .field {
   display: block;
 }
-#performance-content .field > :is(input,textarea,select), #model-editor input {
+#performance-content .field > :is(input,textarea,select), #model-editor :is(input, select) {
   inline-size: 100%;
   font: inherit;
 }

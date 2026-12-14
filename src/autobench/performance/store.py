@@ -7,6 +7,7 @@ import sqlite3
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -25,6 +26,7 @@ DELETABLE = CLOSED | {"pending", "paused", "blocked"}
 class Settings(Model):
     base_url: str = "https://api.deepseek.com/anthropic"
     model: str = Field(default="deepseek-v4-flash", min_length=1, max_length=128)
+    reasoning_effort: Literal["off", "low", "high", "max"] | None = None
     api_key: str = Field(default="", repr=False, max_length=4096)
 
     @field_validator("base_url")
@@ -42,7 +44,12 @@ class Settings(Model):
         return value.rstrip("/")
 
     def public(self):
-        return dict(base_url=self.base_url, model=self.model, configured=bool(self.api_key))
+        return dict(
+            base_url=self.base_url,
+            model=self.model,
+            reasoning_effort=self.reasoning_effort,
+            configured=bool(self.api_key),
+        )
 
 
 def scrub(value, secrets=()):

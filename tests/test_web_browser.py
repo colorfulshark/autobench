@@ -6099,12 +6099,15 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
 
     async def ask(settings, prompt):
         assert prompt == "只回答 OK。"
+        assert settings.reasoning_effort == "max"
         return "OK"
 
     @asynccontextmanager
     async def session(
         settings, root, key, dispatch, resume, *, on_question, on_message, on_tool, **kwargs
     ):
+        assert settings.reasoning_effort == "max"
+
         async def run(prompt):
             on_message("先检查测试环境，随后采集基线。")
             on_tool(
@@ -6154,10 +6157,18 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     page.get_by_text("暂无优化任务", exact=True).wait_for()
     page.get_by_role("button", name="模型设置").click()
     dialog = page.get_by_role("dialog", name="模型设置")
+    effort = dialog.get_by_role("combobox", name="推理等级")
+    expect(effort).to_have_value("")
+    effort.select_option("max")
     dialog.get_by_label("API Key", exact=True).fill("fixture")
     dialog.get_by_role("button", name="测试连接").click()
     dialog.get_by_text("模型连接成功。").wait_for()
     dialog.get_by_role("button", name="保存设置").click()
+    dialog.wait_for(state="hidden")
+    page.get_by_role("button", name="模型设置").click()
+    expect(effort).to_have_value("max")
+    expect(dialog.get_by_label("API Key", exact=True)).to_have_value("")
+    dialog.get_by_role("button", name="取消").click()
     dialog.wait_for(state="hidden")
     page.get_by_role("button", name="新建优化任务").click()
     scope = page.get_by_role("tabpanel", name="性能工程")

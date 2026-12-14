@@ -112,6 +112,28 @@ def wait(client, url, query, status):
     pytest.fail(str(task))
 
 
+def test_model_reasoning_effort(api, monkeypatch):
+    client, _, _ = api
+    url = API + "/settings"
+    assert client.get(url).json()["reasoning_effort"] is None
+
+    async def ask(settings, prompt):
+        assert settings.reasoning_effort == "max"
+        assert settings.api_key == "fixture-model-secret"
+        return "OK"
+
+    monkeypatch.setattr(harness, "ask", ask)
+    assert client.post(url + "/test", json={"reasoning_effort": "max"}).json() == {"ok": True}
+    assert client.get(url).json()["reasoning_effort"] is None
+    for effort in ("off", "low", "high", "max", None):
+        saved = client.put(url, json={"reasoning_effort": effort}).json()
+        assert saved["reasoning_effort"] == effort
+        assert saved["configured"] and "api_key" not in saved
+        assert client.get(url).json()["reasoning_effort"] == effort
+    assert client.put(url, json={"reasoning_effort": "medium"}).status_code == 422
+    assert client.post(url + "/test", json={"reasoning_effort": "invalid"}).status_code == 422
+
+
 def test_goal_privacy_and_authorization(api, monkeypatch):
     assert scrub("password=secret\nBearer abc\nprivate", ["private"]).count("已隐藏") == 3
     client, body, q = api
@@ -1491,9 +1513,9 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
             api_key="example", base_url=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
         )
         async with asyncio.timeout(35):
-            for resume in (False, True):
+            for resume, effort in ((False, "max"), (True, "low")):
                 async with harness.session(
-                    settings,
+                    settings.model_copy(update={"reasoning_effort": effort}),
                     tmp_path,
                     "test",
                     dispatch,
@@ -1504,6 +1526,7 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
                 ) as agent:
                     assert await agent("hello") == "OK"
             # Model settings test is independent and cannot execute local tools.
+            settings.reasoning_effort = "off"
             assert await harness.ask(settings, "test connection") == "OK"
     assert calls == [("get_task_context", {})] * 2
     assert messages == ["准备采集", "OK", "OK"]
@@ -1511,6 +1534,9 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
     assert any(e["type"] == "tool/call" and e["data"]["name"] == "bash" for e in events_seen)
     assert "native-answer" in json.dumps(requests[3]["messages"])
     assert len(requests) == 8
+    assert requests[0]["output_config"]["effort"] == "max"
+    assert requests[4]["output_config"]["effort"] == "low"
+    assert requests[-1]["thinking"]["type"] == "disabled"
     assert not requests[-1].get("tools")
     assert requests[6]["messages"] == requests[5]["messages"]
     assert "fixture-goal" in json.dumps(requests[2]["messages"])

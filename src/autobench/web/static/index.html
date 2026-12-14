@@ -494,6 +494,17 @@
           <input id="model-name" required maxlength="128" spellcheck="false" />
         </div>
         <div class="field">
+          <label class="field-label" for="model-effort">推理等级</label>
+          <select id="model-effort" aria-describedby="model-effort-hint">
+            <option value="">模型默认</option>
+            <option value="off">关闭（off）</option>
+            <option value="low">低（low）</option>
+            <option value="high">高（high）</option>
+            <option value="max">最高（max）</option>
+          </select>
+          <p id="model-effort-hint" class="hint">测试连接使用当前选择。保存后，任务在下次启动或恢复时使用新设置。</p>
+        </div>
+        <div class="field">
           <label class="field-label" for="model-key">API Key</label>
           <input id="model-key" type="password" autocomplete="new-password" />
           <p id="model-key-hint" class="hint"></p>
