@@ -15,7 +15,12 @@ async def call(tool, params):
     try:
         writer.write(json.dumps([tool, params]).encode() + b"\n")
         await writer.drain()
-        return (await reader.readline()).decode()
+        reply = await reader.readline()
+        if not reply:
+            raise ConnectionError(
+                "AutoBench 连接中断，操作可能已提交。请核对任务并用原请求 ID 重试。"
+            )
+        return reply.decode()
     finally:
         writer.close()
         await writer.wait_closed()
@@ -34,9 +39,9 @@ async def get_performance_data(system: str, offset: int = 0, current: bool = Fal
 
 
 @server.tool()
-async def start_benchmark() -> str:
-    """Start missing baseline runs during collection or official target retest."""
-    return await call("start_benchmark", {})
+async def start_benchmark(request_id: str) -> str:
+    """Wait for missing baselines or one official retest. Use a new unique request_id per run. On timeout or disconnect retry with the SAME request_id."""
+    return await call("start_benchmark", locals())
 
 
 @server.tool()
@@ -47,7 +52,7 @@ async def submit_assessment(run_id: str, achieved: bool, reason: str) -> str:
 
 @server.tool()
 async def get_operation_status(operation_id: str) -> str:
-    """Check the current long operation. If running, finish the turn and wait for AutoBench."""
+    """Read the status, result and logs of an operation by ID without starting it."""
     return await call("get_operation_status", locals())
 
 
@@ -78,8 +83,8 @@ async def run_quick_check(system: str, profile_prefix: list[str] | None = None) 
 
 
 @server.tool()
-async def build_deploy(software: str, kernel: bool) -> str:
-    """Build and deploy linked software from source_dir. Commit changes before remote Git sync. Set kernel=true for a kernel image; then switch to its verified GRUB entry."""
+async def build_deploy(software: str, kernel: bool, request_id: str) -> str:
+    """Wait for build and deployment of linked software from source_dir. Use a new unique request_id per build. On timeout or disconnect retry with the SAME request_id. Commit changes before remote Git sync. Set kernel=true for a kernel image; then switch to its verified GRUB entry."""
     return await call("build_deploy", locals())
 
 

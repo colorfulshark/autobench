@@ -272,9 +272,10 @@ def test_closed_loop(api, config, monkeypatch):
             t = await dispatch("get_task_context", {})
             if resume:
                 assert prompt == "继续执行。"
-            elif t["phase"] == "collection" or t["pending_assessment"]:
+            elif t["phase"] == "collection":
                 assert t["phase_guidance"] in prompt
             if t["phase"] != "collection":
+                assert prompt == "继续执行。"
                 assert body["goal"] not in prompt
                 assert '"method"' not in prompt
             assert t["goal"] == body["goal"] and "conditions" not in t
@@ -284,7 +285,7 @@ def test_closed_loop(api, config, monkeypatch):
                 if t["iteration"] == 2 and not resume:
                     assessing.set()
                     await asyncio.Event().wait()
-                assert "error" in await dispatch("start_benchmark", {})
+                assert "error" in await dispatch("start_benchmark", dict(request_id="premature"))
                 achieved = t["iteration"] == 2
                 verdict = dict(run_id=pending, achieved=achieved, reason="待核对")
                 assert "error" in await dispatch("submit_assessment", verdict)
@@ -315,7 +316,8 @@ def test_closed_loop(api, config, monkeypatch):
                 )
                 if t["iteration"] == 1:
                     # No proposal, managed configuration or build is required.
-                    await dispatch("start_benchmark", {})
+                    result = await dispatch("start_benchmark", dict(request_id="second"))
+                    assert result["pending_assessment"] == result["run_id"]
                     return "直接复测"
                 await dispatch(
                     "write_memory", dict(category="分析发现", text="fixture-model-secret")
@@ -340,7 +342,13 @@ def test_closed_loop(api, config, monkeypatch):
                     dict(command="test", inspect_command="check", restore="old"),
                 )
             else:
-                await dispatch("start_benchmark", {})
+                params = dict(request_id=t["phase"])
+                result, retry = await asyncio.gather(
+                    dispatch("start_benchmark", params), dispatch("start_benchmark", params)
+                )
+                assert result["status"] == "completed" and result["phase_guidance"]
+                assert retry["reused"] and retry["run_id"] == result["run_id"]
+                assert retry["operation_id"] == result["operation_id"]
             return "执行中"
 
         yield agent
@@ -365,7 +373,7 @@ def test_closed_loop(api, config, monkeypatch):
     events = client.get(url + "/events", params=q)
     assert "fixture-model-secret" not in events.text
     prompts = client.get(url + "/prompts", params=q).json()
-    assert any("state" in row["body"]["reasons"] for row in prompts)
+    assert all("state" not in row["body"]["reasons"] for row in prompts)
     assert {row["iteration"] for row in prompts} == {0, 1, 2}
     assert {row["body"]["phase"] for row in prompts} == {"collection", "analysis", "validation"}
     params = dict(**q, latest=True, limit=3)
@@ -400,7 +408,7 @@ def test_pause_during_warmup_and_again_while_reconnecting(api, config, monkeypat
     @asynccontextmanager
     async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
-            await dispatch("start_benchmark", {})
+            await dispatch("start_benchmark", dict(request_id="baseline"))
             return "等待采集"
 
         yield run
@@ -464,7 +472,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
     @asynccontextmanager
     async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
-            await dispatch("build_deploy", dict(software="lib", kernel=False))
+            await dispatch("build_deploy", dict(software="lib", kernel=False, request_id="build"))
             return "已提交"
 
         yield run
@@ -492,6 +500,135 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         assert snapshot["status"] == "paused" and snapshot["deployed"] == ["lib"]
 
 
+@pytest.fixture
+def mcp_controller(api, config):
+    from autobench.performance.controller import Controller
+
+    _, body, _ = api
+    db = Journal(config.policy.state_dir)
+    spec = goals.TaskSpec(**body, software=["lib"], software_revision="b" * 64)
+    task = db.new(spec, config.benchmarks[0].source_sha256)
+    task.update(status="running")
+    actions = SimpleNamespace(
+        root=db.root / task["id"],
+        method=config.benchmarks[0],
+        config=config,
+        sources=dict,
+        connections=dict,
+    )
+    return Controller(db, task, actions, None, ["fixture-secret"])
+
+
+@pytest.mark.parametrize("interrupt", ["none", "pause", "guidance"])
+async def test_mcp_queue_rechecks_state(mcp_controller, interrupt):
+    c = mcp_controller
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def remote(name, system, params, progress):
+        calls.append((name, system))
+        started.set()
+        await release.wait()
+        return dict(exit_code=0, cwd=f"/{system}", output="fixture-secret")
+
+    c.actions.remote = remote
+    async with asyncio.timeout(3):
+        first = asyncio.create_task(c.dispatch("get_benchmark_method", dict(system=TARGET)))
+        await started.wait()
+        op_id = c.t["operation"]["id"]
+        second = asyncio.create_task(c.dispatch("get_benchmark_method", dict(system=SYSTEMS[0])))
+        third = asyncio.create_task(c.dispatch("switch_system", dict(system=TARGET)))
+        await asyncio.sleep(0)
+        assert not any(t.done() for t in (first, second, third))
+        status = await c.dispatch("get_operation_status", dict(operation_id=op_id))
+        assert status["status"] == "running"
+        assert calls == [("get_benchmark_method", TARGET)]
+        if interrupt == "pause":
+            c.request("pause")
+        if interrupt == "guidance":
+            c.db.record(c.t, "message", "暂停切换")
+        release.set()
+        a, b, d = await asyncio.gather(first, second, third)
+        assert a["status"] == "completed" and a["result"]["output"] == "[已隐藏]"
+        assert c.work is None
+        if interrupt == "none":
+            assert calls[1:] == [("get_benchmark_method", SYSTEMS[0]), ("switch_system", TARGET)]
+            assert b["result"]["cwd"] == f"/{SYSTEMS[0]}" and d["status"] == "completed"
+            old = await c.dispatch("get_operation_status", dict(operation_id=op_id))
+            assert old["status"] == "completed"
+            assert not c.db.records(c.t["id"], "rejected")
+        else:
+            assert "error" in b and "error" in d and len(calls) == 1
+            if interrupt == "guidance":
+                assert "get_task_context" in b["error"]
+                assert (await c.dispatch("get_task_context", {}))["new_guidance"] == ["暂停切换"]
+
+
+@pytest.mark.parametrize("tool", ["build_deploy", "start_benchmark"])
+async def test_lost_mcp_waiter_rejoins_job_and_replays_result(mcp_controller, monkeypatch, tool):
+    from autobench.performance.controller import Controller
+
+    c = mcp_controller
+    started, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def execute(key, state_dir, **kwargs):
+        calls.append(key)
+        started.set()
+        await release.wait()
+        with closing(Store(state_dir)) as store:
+            return complete(store, key)
+
+    async def build(name, op, progress, resume):
+        calls.append(op["id"])
+        progress(phase="building", submitted=True, work_dir="/build/src")
+        started.set()
+        await release.wait()
+
+    monkeypatch.setattr(services, "execute_run", execute)
+    c.actions.build = build
+    params = dict(request_id="job-1")
+    if tool == "build_deploy":
+        params.update(software="lib", kernel=False)
+    async with asyncio.timeout(3):
+        first = asyncio.create_task(c.dispatch(tool, params))
+        await started.wait()
+        op_id = c.t["operation"]["id"]
+        first.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await first
+        assert not c.work.done()
+        retry = asyncio.create_task(c.dispatch(tool, params))
+        another = asyncio.create_task(c.dispatch(tool, dict(params, request_id="cancelled")))
+        await asyncio.sleep(0)
+        assert not retry.done()
+        another.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await another
+        release.set()
+        result = await retry
+        assert result["status"] == "completed" and result["reused"]
+        assert result["operation_id"] == op_id and result["request_id"] == "job-1"
+        if tool == "start_benchmark":
+            assert result["run_id"] == calls[0] and c.t["phase"] == "analysis"
+        else:
+            assert result["result"]["deployed"] == "lib"
+            assert "error" in await c.dispatch(tool, dict(params, kernel=True))
+
+        # A later operation replaces the current snapshot. Retries after
+        # restart must still find the original receipt, even for a baseline
+        # which would now otherwise be interpreted as a new official retest.
+        async def remote(*args):
+            return dict(system=TARGET)
+
+        c.actions.remote = remote
+        await c.dispatch("switch_system", dict(system=TARGET))
+        restored = Controller(c.db, c.db.load(c.t["id"]), c.actions, None, [])
+        assert (await restored.dispatch(tool, params)) == result
+        assert len(calls) == 1
+        assert not c.db.operation(c.t["id"], request_id="cancelled")
+
+
 def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config):
     from autobench.performance.controller import Controller
 
@@ -509,6 +646,10 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c = controller(task)
     c.prompt([])
     c.received()
+    del task["prompt_state"]["synchronous_mcp"]
+    assert "updated_mcp_rules" in c.prompt([])
+    c.received()
+    assert c.prompt([]) == "继续执行。"
     c.memory("分析发现", "瓶颈在文件复制")
     for i in range(12):
         c.memory("人工指导", str(i))
@@ -557,7 +698,7 @@ def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
                 await dispatch("write_memory", dict(category="当前进度", text="正在对比"))
             elif len(prompts) == 4:
                 on_compact()
-                denied = await dispatch("start_benchmark", {})
+                denied = await dispatch("start_benchmark", dict(request_id="baseline"))
                 assert "get_task_context" in denied["error"]
                 restored = await dispatch("get_task_context", {})
                 assert restored["goal"] == body["goal"]
@@ -723,6 +864,9 @@ def test_harness_stream_retry_policy(tmp_path):
     patch = tmp_path / "profile.yml"
     harness.profile(patch)
     provider = next(row for row in yaml.safe_load(patch.read_text()) if row["id"] == "llm-deepseek")
+    harness.profile(patch, tmp_path / "agent.sock")
+    mcp = next(row["insert"][0] for row in yaml.safe_load(patch.read_text()) if "insert" in row)
+    assert 24 * 3600 * 1000 <= mcp["config"]["toolCallTimeoutMs"] <= 2**31 - 1
     policy = provider["config"]["retryPolicy"]
     assert policy["mode"] == "normal"
     assert set(policy["retryableCodes"]) == {
@@ -911,6 +1055,9 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
         assert {
             n.removeprefix("mcp__autobench__") for n in names if n.startswith("mcp__autobench__")
         } == set(tool_policy.TOOLS)
+        for tool in request["tools"]:
+            if tool["name"] in {"mcp__autobench__start_benchmark", "mcp__autobench__build_deploy"}:
+                assert "request_id" in tool["input_schema"]["required"]
         assert "mcp__autobench__apply_patch" not in names
         assert "mcp__autobench__inspect_source" not in names
 
@@ -1099,29 +1246,29 @@ async def test_system_mismatch_recovery(api, config, monkeypatch, performance_ta
     @asynccontextmanager
     async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
-            op = task["operation"]
-            if not op:
+            if not task["operation"]:
                 assert "switch_system" in prompt
-                assert (await dispatch(tool, params))["status"] == "running"
-                return "BLOCKED: 尚未收到系统检查结果"
-            if op["status"] == "failed":
-                assert not calls.exists() and not task["changes"]
-                assert "system_recovery" in prompt and "启用自动重启" not in prompt
-                on_compact()
-                request = (await dispatch("get_task_context", {}))["system_recovery"]
-                assert request["system"] == system and request["tool"] == tool
-                assert "switch_system" in (await dispatch(tool, params))["error"]
-                other = next(s for s in SYSTEMS if s != system)
-                assert "error" in await dispatch("switch_system", dict(system=other))
-                assert (await dispatch("switch_system", dict(system=system)))["status"] == "running"
-                return "等待核验"
-            if op["tool"] == "switch_system":
-                assert not calls.exists() and '"retry"' in prompt
-                retry = op["result"]["retry"]
-                assert retry == dict(tool=tool, params=params, system=system)
-                assert (await dispatch(retry["tool"], retry["params"]))["status"] == "running"
-                return "重试"
-            assert op["tool"] == tool and op["status"] == "completed"
+                failed = await dispatch(tool, params)
+                assert failed["status"] == "failed"
+                assert failed["system_recovery"]["system"] == system
+                assert "启用自动重启" not in failed["error"]
+            else:
+                assert case == "legacy" and "system_recovery" in prompt
+            assert not calls.exists() and not task["changes"]
+            on_compact()
+            request = (await dispatch("get_task_context", {}))["system_recovery"]
+            assert request["system"] == system and request["tool"] == tool
+            assert "switch_system" in (await dispatch(tool, params))["error"]
+            other = next(s for s in SYSTEMS if s != system)
+            assert "error" in await dispatch("switch_system", dict(system=other))
+            switched = await dispatch("switch_system", dict(system=system))
+            if case == "timeout":
+                return "切换失败"
+            assert switched["status"] == "completed" and not calls.exists()
+            retry = switched["result"]["retry"]
+            assert retry == dict(tool=tool, params=params, system=system)
+            assert (await dispatch(retry["tool"], retry["params"]))["status"] == "completed"
+            assert controller.work is None
             controller.request("pause")
             return "完成"
 
@@ -1249,15 +1396,19 @@ def test_build_original_source_and_legacy_artifacts(
             if not context["operation"]:
                 assert "error" in await dispatch("apply_patch", {})
                 assert "error" in await dispatch(
-                    "build_deploy", dict(software="other", kernel=False)
+                    "build_deploy", dict(software="other", kernel=False, request_id="other")
                 )
                 (source / "file").write_text("updated\n")
-                await dispatch("build_deploy", dict(software="lib", kernel=False))
+                await dispatch(
+                    "build_deploy", dict(software="lib", kernel=False, request_id="build")
+                )
             elif recovery := context.get("system_recovery"):
                 assert recovery["tool"] == "build_deploy" and recovery["system"] == TARGET
                 await dispatch("switch_system", dict(system=TARGET))
             elif context["operation"]["tool"] == "switch_system":
-                await dispatch("build_deploy", dict(software="lib", kernel=False))
+                await dispatch(
+                    "build_deploy", dict(software="lib", kernel=False, request_id="build")
+                )
             else:
                 return "BLOCKED: 完成部署"
             return "处理候选版本"
@@ -1488,16 +1639,17 @@ async def test_migrate_legacy_source_and_restart_after_git_rejection(
                 ctx = await dispatch("get_task_context", {})
                 assert ctx["sources"]["lib"]["source_dir"] == str(source)
                 assert ctx["sources"]["lib"]["legacy_copy"] == str(legacy)
-            elif len(attempts) > 4:
-                assert "d" * 40 in prompt
+            result = await dispatch(
+                "build_deploy",
+                dict(software="lib", kernel=False, request_id=f"build-{len(attempts)}"),
+            )
+            assert result["operation_id"]
+            if len(attempts) > 4:
+                assert result["result"]["git_commit"] == "d" * 40
                 controller.request("pause")
                 return "完成"
-            else:
-                assert "请先提交修改" in prompt
-            assert "operation_id" in await dispatch(
-                "build_deploy", dict(software="lib", kernel=False)
-            )
-            return "等待"
+            assert "请先提交修改" in result["error"]
+            return "处理工作区"
 
         yield run
 

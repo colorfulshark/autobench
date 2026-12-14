@@ -12,7 +12,11 @@ import yaml
 
 from autobench.storage import private_dir
 
-RULES = """你是 AutoBench 性能工程师。使用中文，根据 goal 和最新人工指导自主制定和执行优化计划。
+MCP_RULES = """AutoBench MCP 同步返回操作结果，冲突操作自动排队。收到结果后可在同一轮继续调用工具。
+start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id，超时或断线重试必须
+复用原 request_id 和参数，勿换 ID 重复提交。结果不明时先用 get_task_context 核对操作。"""
+
+RULES = f"""你是 AutoBench 性能工程师。使用中文，根据 goal 和最新人工指导自主制定和执行优化计划。
 使用完整 Harness 原生工具。阶段和方案仅供参考，可自主安排工作，不要求提交方案或生成补丁。
 以下操作必须使用 AutoBench MCP：
 1. 正式采集和验收用 start_benchmark。先补齐缺失基线，其后每次调用复测目标系统。
@@ -29,7 +33,8 @@ tracing 和快速测试。可用 get_benchmark_method 获取实际测试方法�
 和所需基线，按用户指定的范围和误差要求对照，用 submit_assessment 提交结论和依据。
 将重要发现、修改、产物和经验写入记忆。后续只发送状态变化和新增人工指导。
 上下文压缩后若尚未收到恢复信息，先调用 get_task_context 恢复任务记忆，更早的证据用 read_memory 查询。
-AutoBench 长操作返回 running 后结束本轮，完成后系统会继续。简述进度和下一步，
+{MCP_RULES}
+简述进度和下一步，
 需要用户回答时可提问，无法继续时以 BLOCKED: 开头。不得透露密钥或内部推理。"""
 
 
@@ -104,6 +109,9 @@ def profile(path, socket=None):
                             transport="stdio",
                             command=sys.executable,
                             args=["-m", "autobench.performance.mcp", str(socket)],
+                            # Include queue time and multi-day runs. Node timers
+                            # overflow to 1 ms above the signed 32-bit limit.
+                            toolCallTimeoutMs=2_147_483_647,
                             failOnStartupError=True,
                         ),
                     )
@@ -131,16 +139,32 @@ async def session(
         raise ValueError("请先在模型设置中保存 API Key")
     from deepseek_harness import DeepSeekHarness
 
+    clients = set()
+
     async def serve(reader, writer):
+        clients.add(asyncio.current_task())
+        jobs = []
         try:
             name, params = json.loads(await reader.readline())
-            reply = await dispatch(name, params)
+            # One socket per invocation. Drop abandoned queue entries on MCP
+            # cancellation. The controller owns any operation already started.
+            call = asyncio.create_task(dispatch(name, params))
+            closed = asyncio.create_task(reader.read(1))
+            jobs = [call, closed]
+            await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
+            if not call.done():
+                return
+            reply = call.result()
             writer.write(json.dumps(reply, ensure_ascii=False).encode() + b"\n")
             await writer.drain()
         except (ValueError, ConnectionError):
             pass
         finally:
             writer.close()
+            for job in jobs:
+                job.cancel()
+            await asyncio.gather(*jobs, return_exceptions=True)
+            clients.discard(asyncio.current_task())
 
     with tempfile.TemporaryDirectory(prefix="ab-mcp-") as temporary:
         sock = Path(temporary) / "agent.sock" if dispatch else None
@@ -213,6 +237,9 @@ async def session(
         finally:
             if server:
                 server.close()
+                for client in clients:
+                    client.cancel()
+                await asyncio.gather(*clients, return_exceptions=True)
                 await server.wait_closed()
             await asyncio.to_thread(runtime.close)
 

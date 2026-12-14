@@ -253,6 +253,23 @@ class Journal:
             raise FileNotFoundError("未找到优化任务")
         return cursor.lastrowid
 
+    def operation(self, key, *, request_id=None, operation_id=None):
+        """Find the last snapshot, including the intent saved before submission."""
+        if request_id is not None:
+            match = "json_extract(body, '$.params.request_id')"
+            value = request_id
+        else:
+            match = "json_extract(body, '$.id')"
+            value = operation_id
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT body FROM records WHERE task=? AND kind IN ('tool','result') "
+                f"AND {match}=? AND json_extract(body, '$.origin') IS NULL "
+                "ORDER BY seq DESC LIMIT 1",
+                (key, value),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
     def recent_memory(self, key):
         # Goal, supplemental material and human guidance have dedicated fields.
         # Exclude them before limiting so a burst of messages cannot evict agent notes.

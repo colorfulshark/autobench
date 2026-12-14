@@ -13,6 +13,16 @@ from autobench.performance.actions import method_info
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import FileLock, Store, private_dir
 
+# These handlers never suspend or change the active machine operation.
+CONCURRENT_TOOLS = {
+    "get_task_context",
+    "get_operation_status",
+    "get_performance_data",
+    "read_memory",
+    "write_memory",
+}
+JOB_TOOLS = {"start_benchmark", "build_deploy"}
+
 SYSTEM_OPERATIONS = {
     "ssh_exec",
     "get_benchmark_method",
@@ -66,6 +76,7 @@ class Controller:
         self.settings = settings
         self.secrets = secrets
         self.work = None
+        self.failure = ""
         self.wake = asyncio.Event()
         self.gate = asyncio.Lock()
         self.lock = FileLock(actions.root / "controller.lock")
@@ -187,7 +198,9 @@ class Controller:
         system = op["params"].get("system", self.spec.target)
         self.t["system_recovery"] = dict(system=system, tool=op["tool"], params=op["params"])
         op.update(
-            status="failed", error=f"当前系统与 {system} 不匹配，等待 Agent 调用 switch_system。"
+            needs_switch=True,
+            status="failed",
+            error=f"当前系统与 {system} 不匹配，等待 Agent 调用 switch_system。",
         )
 
     def switch_request(self):
@@ -241,6 +254,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
+            synchronous_mcp=True,
             phase=t["phase"],
             iteration=t["iteration"],
             missing=self.missing(),
@@ -262,6 +276,9 @@ class Controller:
         else:
             text = "继续执行。"
             data = {k: v for k, v in state.items() if v != previous.get(k)}
+            if data.pop("synchronous_mcp", False):
+                # Existing SDK sessions still contain the old turn-ending rule.
+                data["updated_mcp_rules"] = harness.MCP_RULES
             if "phase" in data or "pending_assessment" in data:
                 data.update(
                     tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment")))
@@ -273,6 +290,8 @@ class Controller:
                 data["operation"] = {
                     k: op[k] for k in ("id", "tool", "status", "run_id", "error") if k in op
                 }
+                if request_id := op.get("params", {}).get("request_id"):
+                    data["operation"]["request_id"] = request_id
                 if op["tool"] != "start_benchmark" and "result" in op:
                     data["operation"]["result"] = {
                         k: v for k, v in op["result"].items() if k != "kernel_candidates"
@@ -410,13 +429,18 @@ class Controller:
         if op and op["status"] in {"running", "tracking_paused"}:
             if resumable(op):
                 self.work = asyncio.create_task(self.operate(op, recover=True))
-                await self.work
-                self.work = None
+                try:
+                    await self.work
+                finally:
+                    self.work = None
                 if t["status"] != "running":
                     return
             else:
-                op.update(status="unknown")
-                raise ValueError("上次操作结果未知，请人工核对后继续。不会自动重放。")
+                op.update(
+                    status="unknown", error="上次操作结果未知，请人工核对后继续。不会自动重放。"
+                )
+                self.db.save(t, "result", self.clean(op))
+                raise ValueError(op["error"])
         if t.get("kernel_candidates") == []:
             t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
             self.db.save(t)
@@ -469,7 +493,7 @@ class Controller:
             try:
                 if t["status"] in ACTIVE:
                     state = {"pausing": "paused", "stopping": "stopped"}.get(t["status"], "blocked")
-                    self.finish(state, failure)
+                    self.finish(state, self.failure or failure)
             finally:
                 self.lock.__exit__()
 
@@ -497,14 +521,11 @@ class Controller:
                 signal.cancel()
                 reply.cancel()
                 await asyncio.gather(signal, reply, return_exceptions=True)
+            # A disconnected MCP client can leave a real job behind. Never
+            # issue a new prompt or release the task lock while it is running.
             if self.work:
-                await self.work
-                self.work = None
-                # A turn ending in BLOCKED can predate the asynchronous result.
-                # Give the agent the recovery instruction before interpreting it.
-                if t.get("system_recovery") or "retry" in t["operation"].get("result", {}):
-                    continue
-            if t["status"] != "running":
+                await asyncio.shield(self.work)
+            if self.failure or t["status"] != "running":
                 break
             if self.db.records(t["id"], "message", t["handled"], 1):
                 continue
@@ -524,26 +545,70 @@ class Controller:
             self.db.save(self.t, "received", self.inbox)
 
     async def dispatch(self, name, params):
-        async with self.gate:
-            try:
+        try:
+            if name in CONCURRENT_TOOLS:
                 return self.clean(await self.tool(name, params))
-            except Exception as exc:
-                message = self.clean(self.error(exc))
-                self.record("rejected", dict(tool=name, error=message))
-                return {"error": message}
+            # asyncio.Lock is FIFO. Check policy and the current task state
+            # *after* waiting, since an earlier call may have changed both.
+            async with self.gate:
+                if self.work:
+                    # The previous waiter disconnected, but its job still owns
+                    # the machine. Cancelling another waiter must not cancel it.
+                    await asyncio.shield(self.work)
+                return self.clean(await self.tool(name, params))
+        except Exception as exc:
+            message = self.clean(self.error(exc))
+            self.record("rejected", dict(tool=name, error=message))
+            return {"error": message}
+
+    def operation_reply(self, op):
+        reply = dict(operation_id=op["id"], status=op["status"])
+        if request_id := op["params"].get("request_id"):
+            reply["request_id"] = request_id
+        for key in ("result", "error", "run_id", "exit_code"):
+            if key in op:
+                reply[key] = op[key]
+        if op.get("output") and op["status"] == "failed":
+            reply["output"] = op["output"][-4096:]
+        if op.get("needs_switch"):
+            reply["system_recovery"] = self.switch_request()
+        if op["tool"] == "start_benchmark" and op["status"] == "completed":
+            reply.update(
+                pending_assessment=self.t.get("pending_assessment"),
+                iteration=self.t["iteration"],
+                **tool_policy.phase_context(
+                    self.t["phase"], bool(self.t.get("pending_assessment"))
+                ),
+            )
+        return reply
+
+    async def execute(self, op, params):
+        try:
+            await self.operate(op, params=params)
+        except Exception as exc:
+            # Fatal or uncertain operations still require human intervention.
+            # Stop new submissions before the next waiter acquires the gate.
+            self.failure = self.clean(self.error(exc))
+            self.wake.set()
+        finally:
+            self.work = None
 
     async def tool(self, name, p):
         t = self.t
         spec = self.spec
         op = t["operation"]
-        if t["status"] != "running":
-            raise ValueError("任务已暂停或结束，请结束本轮")
+        if self.failure or t["status"] != "running":
+            raise ValueError(self.failure or "任务已暂停或结束")
         self.received()
         pending = t.get("pending_assessment")
         if name not in tool_policy.TOOLS:
             raise ValueError("未知的 AutoBench MCP 工具")
         if name == "get_task_context":
+            messages = self.db.records(t["id"], "message", t["handled"], limit=10)
             context = self.context()
+            if messages:
+                context["new_guidance"] = [r["body"] for r in messages]
+                self.inbox = messages[-1]["seq"]
             state = self.prompt_state()
             if t.get("prompt_state") != state:
                 t["prompt_state"] = state
@@ -553,6 +618,8 @@ class Controller:
             raise ValueError("上下文已压缩，请先用 get_task_context 恢复任务记忆。")
         if name == "get_operation_status":
             if not op or op["id"] != p["operation_id"]:
+                op = self.db.operation(t["id"], operation_id=p["operation_id"])
+            if not op:
                 raise ValueError("未知操作")
             return op
         if name == "read_memory":
@@ -573,14 +640,26 @@ class Controller:
             if p["current"] and scores:
                 self.read_run_id = data["run_id"]
             return dict(run_id=data["run_id"], scores=scores, total=len(data["scores"]))
-        if self.work or (op and op["status"] == "running"):
-            raise ValueError("已有操作执行中，请结束本轮，等待操作完成")
-        if self.db.records(t["id"], "message", t["handled"], 1):
-            raise ValueError("有新人工要求，请结束本轮并等待更新")
         if "system" in p and p["system"] not in spec.systems:
             raise ValueError("系统未获授权")
         if "software" in p and p["software"] not in spec.software:
             raise ValueError("软件未获授权")
+        if name in JOB_TOOLS:
+            request_id = p.get("request_id")
+            if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
+                raise ValueError("请为本次作业指定 1 至 128 字符的唯一 request_id")
+            if request_id != self.clean(request_id):
+                raise ValueError("请勿在 request_id 中使用敏感信息")
+            previous = self.db.operation(t["id"], request_id=request_id)
+            if previous:
+                if previous["tool"] != name or previous["params"] != self.clean(p):
+                    raise ValueError("request_id 已用于其他操作，请核对原请求参数")
+                # A preflight mismatch did not submit a job. The instructed
+                # retry is valid only after the requested switch succeeded.
+                if not previous.get("needs_switch") or self.switch_request():
+                    return dict(self.operation_reply(previous), reused=True)
+        if self.db.records(t["id"], "message", t["handled"], 1):
+            raise ValueError("有新人工要求，请先调用 get_task_context 读取 new_guidance")
         if request := self.switch_request():
             if (
                 name != "switch_system"
@@ -640,14 +719,16 @@ class Controller:
             raise ValueError("只能核验已部署的目标内核")
         if any(not v.strip() for k, v in p.items() if k != "candidate_grub" and isinstance(v, str)):
             raise ValueError("操作内容不能为空")
-        t["operation"] = dict(id=uuid4().hex, tool=name, status="running", params=self.clean(p))
-        self.db.save(t, "tool", t["operation"])
-        self.work = asyncio.create_task(self.operate(t["operation"], params=p))
-        return dict(
-            operation_id=t["operation"]["id"],
-            status="running",
-            instruction="结束本轮，等待操作完成",
-        )
+        op = dict(id=uuid4().hex, tool=name, status="running", params=self.clean(p))
+        t["operation"] = op
+        self.db.save(t, "tool", op)
+        self.work = asyncio.create_task(self.execute(op, p))
+        await asyncio.shield(self.work)
+        # As with a prompt, acknowledge the delivered state on the next
+        # agent action. A dropped response must still be recoverable.
+        if "prompt_state" in t:
+            self.sent_state = self.prompt_state()
+        return self.operation_reply(op)
 
     async def operate(self, op, recover=False, params=None):
         t = self.t
