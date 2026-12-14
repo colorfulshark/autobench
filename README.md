@@ -401,19 +401,23 @@ autobench web --config my-bench.yaml --open-browser
 
 - 等待超时或连接中断时，使用相同的 `request_id` 和原参数重试。已开始的操作会继续执行，重试会等待并复用原结果。即使中间执行了其他操作或重启过服务，也能按请求 ID 查找原记录。更换 ID 表示提交新作业。
 - 连接中断时尚在排队的请求会退出队列。执行结果不确定时先用 `get_task_context` 核对，可用 `get_operation_status` 按 `operation_id` 查看历史结果及日志。无法安全恢复的操作需要人工核对。
-- 系统预检未通过时，根据 `system_recovery` 调用 `switch_system`，再按返回的 `retry` 使用原参数重试。
+- 诊断或配置操作的系统预检未通过时，重试该操作前根据 `system_recovery` 调用 `switch_system`，再按返回的 `retry` 使用原参数重试。若接下来要跑预设测试，直接调用 `start_benchmark` 即可。AutoBench 按测试配置自动切换并核验系统，无需提前调用 `get_benchmark_method` 或 `switch_system`。
 
 | 操作 | 使用方式 |
 | --- | --- |
 | 正式测试与评估 | 必须用 `start_benchmark` 采集缺失的基线，基线齐全后每次调用正式复测目标系统。用 `get_performance_data` 读取本轮数据，再用 `submit_assessment` 提交运行 ID、结论和依据。达标后结束，未达标则继续优化。 |
-| 切换或重启测试系统 | 必须用 `switch_system`。正式测试内部由 AutoBench 自动调度各系统。 |
-| 构建部署任务已关联的软件 | 必须用 `build_deploy`。构建内核时传入 `kernel=true`，随后通过 `switch_system` 启动并核验候选内核。 |
+| 主动切换或重启测试系统 | Agent 使用 `switch_system`。正式测试和构建部署由 AutoBench 按需切换系统。 |
+| 构建部署任务已关联的软件 | 直接调用 `build_deploy`。构建成功后，AutoBench 在部署前核对目标 EFI 启动项，不匹配时自动重启切换并重新核验。 |
 | 调试和快速验证 | 可以使用原生工具，也可用 `ssh_exec`、`get_benchmark_method` 和 `run_quick_check`。快速测试不作为达标依据。 |
 | 工作记录 | 可用 `submit_proposal` 记录方案，`apply_configuration` 执行配置变更，以及 `get_operation_status` 查询最近的 MCP 操作。用 `write_memory` 和 `read_memory` 保存或查看关键记录。 |
 
 Harness 提问时，在任务详情中逐项选择或填写回答，点击「提交回答」后继续。也可以随时使用「向 Agent 补充信息」发送指导。工作记录中可查看原生工具名称、命令或文件路径和执行状态，原生工具输出不全文保存到工作记录。
 
-任务恢复后，Agent 应先用 `switch_system` 核验即将访问的系统。分析、配置应用或构建部署前若发现系统不匹配，AutoBench 会通知 Agent 调用 `switch_system` 切换到该操作指定的系统。核验成功后，Agent 通过 MCP 重试原操作，无需手动切换或修改自动重启设置。切换失败、启动超时或无法核验系统身份时，任务才会因此受阻。
+任务恢复后，Agent 在直接诊断或应用配置前应先用 `switch_system` 核验所需系统。切换失败、启动超时或无法核验系统身份时，任务会受阻。
+
+**部署和内核复测**  性能工程复用「构建部署」的执行流程，在任务内始终启用部署前自动切换，不修改软件保存的自动重启选项。单独使用「构建部署」时仍以该选项为准。两种入口都只在部署前核对 EFI 启动项，不要求当前运行的内核与测试配置中的 GRUB 启动项一致。
+
+安装新内核后，机器通常仍在运行旧内核。性能工程调用 `build_deploy(kernel=true)` 时，AutoBench 会列出目标系统可选的 GRUB 启动项，其中可能包含旧内核。Agent 根据部署结果选择要测试的启动项，调用 `switch_system(candidate_grub=...)`。即使启动项 ID 没有变化，AutoBench 也会重启并核验启动项，再允许正式复测。此核验不比对构建产物的二进制哈希。普通软件部署无需此步骤。
 
 `apply_configuration` 先执行只读预检 `inspect_command`，再执行应用命令 `command`，最后用 `verify_command` 核验。省略 `verify_command` 时复用预检命令。首次创建配置文件时，预检应记录文件尚不存在，核验则应检查文件内容和实际生效值。恢复说明 `restore` 只记录，不自动执行。
 

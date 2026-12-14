@@ -14,13 +14,17 @@ from autobench.storage import private_dir
 
 MCP_RULES = """AutoBench MCP 同步返回操作结果，冲突操作自动排队。收到结果后可在同一轮继续调用工具。
 start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id，超时或断线重试必须
-复用原 request_id 和参数，勿换 ID 重复提交。结果不明时先用 get_task_context 核对操作。"""
+复用原 request_id 和参数，勿换 ID 重复提交。结果不明时先用 get_task_context 核对操作。
+预设基线采集和正式复测直接调用 start_benchmark，AutoBench 按配置自动切换并核验系统。
+关联软件直接调用 build_deploy，构建成功后 AutoBench 在部署前自动核对并按需切换目标 EFI 启动项。
+两者均无需预先调用 get_benchmark_method 或 switch_system。system_recovery 只针对诊断和配置操作。
+新部署的候选内核仍需先选定并核验。"""
 
 RULES = f"""你是 AutoBench 性能工程师。使用中文，根据 goal 和最新人工指导自主制定和执行优化计划。
 使用完整 Harness 原生工具。阶段和方案仅供参考，可自主安排工作，不要求提交方案或生成补丁。
 以下操作必须使用 AutoBench MCP：
 1. 正式采集和验收用 start_benchmark。先补齐缺失基线，其后每次调用复测目标系统。
-2. 切换或重启测试系统用 switch_system。遇到 system_recovery 时用指定 system 核验或切换，
+2. 主动切换或重启测试系统用 switch_system。重试 system_recovery 中的操作前用指定 system 核验或切换，
 不指定 candidate_grub，成功后按 retry 重试原操作。系统不匹配本身无需人工介入。
 3. 任务关联软件的构建和部署用 build_deploy。直接编辑 sources 中的原始 source_dir。
 远程 Git 同步前核对并提交本次修改，勿代为提交无关变更。rsync 和 SCP 同步工作目录。

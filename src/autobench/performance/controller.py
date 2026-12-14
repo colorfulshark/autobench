@@ -28,7 +28,6 @@ SYSTEM_OPERATIONS = {
     "get_benchmark_method",
     "run_quick_check",
     "apply_configuration",
-    "build_deploy",
 }
 
 
@@ -200,7 +199,7 @@ class Controller:
         op.update(
             needs_switch=True,
             status="failed",
-            error=f"当前系统与 {system} 不匹配，等待 Agent 调用 switch_system。",
+            error=f"当前系统与 {system} 不匹配，重试此操作前请调用 switch_system。",
         )
 
     def switch_request(self):
@@ -208,8 +207,8 @@ class Controller:
             return dict(
                 system=recovery["system"],
                 tool=recovery["tool"],
-                instruction=f"请立即调用 switch_system(system={recovery['system']!r})，"
-                "无需人工介入。核验成功后重试原操作。",
+                instruction=f"重试 {recovery['tool']} 前请调用 switch_system(system={recovery['system']!r})，"
+                "核验成功后重试原操作。start_benchmark 和 build_deploy 由 AutoBench 自动切换系统。",
             )
 
     def context(self):
@@ -254,7 +253,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            synchronous_mcp=True,
+            mcp_rules_version=3,
             phase=t["phase"],
             iteration=t["iteration"],
             missing=self.missing(),
@@ -276,8 +275,8 @@ class Controller:
         else:
             text = "继续执行。"
             data = {k: v for k, v in state.items() if v != previous.get(k)}
-            if data.pop("synchronous_mcp", False):
-                # Existing SDK sessions still contain the old turn-ending rule.
+            if data.pop("mcp_rules_version", None):
+                # Refresh the MCP rules once for sessions created before the upgrade.
                 data["updated_mcp_rules"] = harness.MCP_RULES
             if "phase" in data or "pending_assessment" in data:
                 data.update(
@@ -301,7 +300,7 @@ class Controller:
             if state["system_recovery"]:
                 data["system_recovery"] = self.clean(state["system_recovery"])
             else:
-                text += "任务已恢复，上次系统状态可能已变化。访问测试机前先用 switch_system 核验所需系统。"
+                text += "任务已恢复。诊断或应用配置前先用 switch_system 核验所需系统。正式测试和构建部署由 AutoBench 自动切换系统。"
         if data:
             text += "\n" + json.dumps(data, ensure_ascii=False, separators=(",", ":"))
         if pending:
@@ -406,6 +405,10 @@ class Controller:
         op = t["operation"]
         if t["status"] != "running":
             return
+        # Previous versions required a separate agent switch before building.
+        if (t.get("system_recovery") or {}).get("tool") == "build_deploy":
+            del t["system_recovery"]
+            self.db.save(t, "state", "构建部署将由 AutoBench 自动切换目标系统。")
         # Older controllers blocked on this exact preflight error. Never infer
         # retryability from arbitrary remote output or an interrupted operation.
         if (
@@ -654,13 +657,22 @@ class Controller:
             if previous:
                 if previous["tool"] != name or previous["params"] != self.clean(p):
                     raise ValueError("request_id 已用于其他操作，请核对原请求参数")
-                # A preflight mismatch did not submit a job. The instructed
-                # retry is valid only after the requested switch succeeded.
-                if not previous.get("needs_switch") or self.switch_request():
+                # Legacy builds could fail a system check before submission.
+                # Never replay a build that reached submission or completion.
+                if not (
+                    name == "build_deploy"
+                    and previous.get("needs_switch")
+                    and not previous.get("submitted")
+                    and "exit_code" not in previous
+                ):
                     return dict(self.operation_reply(previous), reused=True)
         if self.db.records(t["id"], "message", t["handled"], 1):
             raise ValueError("有新人工要求，请先调用 get_task_context 读取 new_guidance")
-        if request := self.switch_request():
+        # Only direct machine operations depend on the diagnostic preflight.
+        # Official runs and deployments handle their own boot verification.
+        if (name in SYSTEM_OPERATIONS or name == "switch_system") and (
+            request := self.switch_request()
+        ):
             if (
                 name != "switch_system"
                 or p.get("system") != request["system"]
@@ -747,6 +759,8 @@ class Controller:
                 result = await self.benchmark(op)
             elif name == "build_deploy":
                 await self.actions.build(p["software"], op, self.progress, recover)
+                # Deployment has verified the target EFI and may have rebooted.
+                t.pop("system_recovery", None)
                 t["deployed"].append(p["software"])
                 result = dict(deployed=p["software"])
                 if op.get("git_commit"):
@@ -835,6 +849,9 @@ class Controller:
             iteration = t["iteration"] if first else t["iteration"] + 1
             config.policy.plan_name = f"性能工程 · {spec.name} · {iteration}"
             op["run_id"] = services.create_run(config)
+            # The scheduler now owns the boot state. A later direct operation
+            # will preflight again instead of replaying the old diagnostic.
+            t.pop("system_recovery", None)
             if not first:
                 t.update(phase="validation", iteration=iteration)
             self.db.save(t, "run", op["run_id"])

@@ -519,6 +519,55 @@ def mcp_controller(api, config):
     return Controller(db, task, actions, None, ["fixture-secret"])
 
 
+@pytest.mark.parametrize("baseline", [True, False])
+async def test_official_scheduler_switches_after_diagnostic_mismatch(
+    mcp_controller, config, monkeypatch, baseline
+):
+    from test_scheduler import FakeRemote, World
+
+    from autobench.build_deploy import SoftwareList
+
+    c = mcp_controller
+    c.actions = Actions(c.actions.root, config, SoftwareList(software=[]), set())
+    world = World(config)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    download = FakeRemote.download
+
+    async def with_report(self, directory, inventory, destination):
+        await download(self, directory, inventory, destination)
+        if destination.name.startswith("round-"):
+            (destination / "results").mkdir()
+            (destination / "results" / "report").write_text(unixbench_text())
+
+    monkeypatch.setattr(FakeRemote, "download", with_report)
+    if not baseline:
+        c.t.update(
+            phase="analysis", baseline={system: dict(run_id="initial") for system in SYSTEMS}
+        )
+
+    # The diagnostic asks for os2 while os1 is booted. A queued official
+    # test should run in configured order, with no separate MCP switch.
+    failed, result = await asyncio.gather(
+        c.dispatch("get_benchmark_method", dict(system=TARGET)),
+        c.dispatch("start_benchmark", dict(request_id="official")),
+    )
+    assert failed["system_recovery"]["system"] == TARGET
+    assert result.get("status") == "completed", result
+    expected = ["os1", "os2"] if baseline else ["os2"]
+    assert [world.jobs[j]["manifest"]["system"] for j in world.starts] == expected
+    assert [event for _, event in world.events if event in {"start", "switch"}] == (
+        ["start", "switch", "start"] if baseline else ["switch", "start"]
+    )
+    assert "system_recovery" not in c.db.load(c.t["id"])
+    assert (await c.dispatch("get_task_context", {}))["system_recovery"] is None
+    assert [r["body"]["tool"] for r in c.db.records(c.t["id"], "tool")] == [
+        "get_benchmark_method",
+        "start_benchmark",
+    ]
+    if not baseline:
+        assert c.t["pending_assessment"] == result["run_id"]
+
+
 @pytest.mark.parametrize("interrupt", ["none", "pause", "guidance"])
 async def test_mcp_queue_rechecks_state(mcp_controller, interrupt):
     c = mcp_controller
@@ -646,7 +695,7 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c = controller(task)
     c.prompt([])
     c.received()
-    del task["prompt_state"]["synchronous_mcp"]
+    task["prompt_state"]["mcp_rules_version"] = 1
     assert "updated_mcp_rules" in c.prompt([])
     c.received()
     assert c.prompt([]) == "继续执行。"
@@ -1393,25 +1442,20 @@ def test_build_original_source_and_legacy_artifacts(
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             assert context["sources"]["lib"]["source_dir"] == str(source)
-            if not context["operation"]:
-                assert "error" in await dispatch("apply_patch", {})
-                assert "error" in await dispatch(
-                    "build_deploy", dict(software="other", kernel=False, request_id="other")
-                )
-                (source / "file").write_text("updated\n")
-                await dispatch(
-                    "build_deploy", dict(software="lib", kernel=False, request_id="build")
-                )
-            elif recovery := context.get("system_recovery"):
-                assert recovery["tool"] == "build_deploy" and recovery["system"] == TARGET
-                await dispatch("switch_system", dict(system=TARGET))
-            elif context["operation"]["tool"] == "switch_system":
-                await dispatch(
-                    "build_deploy", dict(software="lib", kernel=False, request_id="build")
-                )
-            else:
-                return "BLOCKED: 完成部署"
-            return "处理候选版本"
+            assert "error" in await dispatch("apply_patch", {})
+            assert "error" in await dispatch(
+                "build_deploy", dict(software="other", kernel=False, request_id="other")
+            )
+            if mismatch:
+                failed = await dispatch("get_benchmark_method", dict(system=TARGET))
+                assert failed["system_recovery"]["system"] == TARGET
+            (source / "file").write_text("updated\n")
+            params = dict(software="lib", kernel=False, request_id="build")
+            result = await dispatch("build_deploy", params)
+            assert result["status"] == "completed"
+            assert not (await dispatch("get_task_context", {}))["system_recovery"]
+            assert (await dispatch("build_deploy", params))["reused"]
+            return "BLOCKED: 完成部署"
 
         yield run
 
@@ -1422,6 +1466,7 @@ def test_build_original_source_and_legacy_artifacts(
     assert wait(client, url, q, "blocked")["error"] == "完成部署"
     if mismatch:
         assert world.events == [("host1", "switch")]
+    assert project.with_name(project.name + ".build-deploy.yaml").read_text() == text
     assert (performance_target / "installed").read_text() == "installed\n"
     assert (source / "file").read_text() == "updated\n"
     assert (source / "built").is_dir()
@@ -1433,6 +1478,74 @@ def test_build_original_source_and_legacy_artifacts(
     (artifacts / name).write_text("old patch")
     assert client.get(url + "/artifacts/" + name, params=q).text == "old patch"
     assert client.get(url + "/artifacts/config.yaml", params=q).status_code == 404
+
+
+@pytest.mark.parametrize("case", ["build_failure", "wrong_boot", "legacy"])
+async def test_performance_deployment_switches_only_after_build(
+    mcp_controller, config, tmp_path, monkeypatch, performance_target, case
+):
+    from test_scheduler import FakeRemote, World
+
+    from autobench.build_deploy import SoftwareList
+
+    c = mcp_controller
+    source = tmp_path / "source"
+    source.mkdir()
+    software = Software(
+        name="lib",
+        source_dir=str(source),
+        machine="host1",
+        system="os2",
+        build_command="exit 1" if case == "build_failure" else "mkdir built",
+        deploy_command="echo installed >> installed",
+        auto_switch=False,
+    )
+    c.actions = Actions(c.actions.root, config, SoftwareList(software=[software]), set())
+    world = World(config)
+    switch = FakeRemote.switch
+
+    async def reboot(self, *args, **kwargs):
+        assert (source / "built").is_dir()
+        assert kwargs.get("grub") is None
+        try:
+            await switch(self, *args, **kwargs)
+        finally:
+            if case == "wrong_boot":
+                world.current["host1"] = self.machine.systems[0]
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    monkeypatch.setattr(FakeRemote, "switch", reboot)
+    params = dict(software="lib", kernel=False, request_id="build")
+    if case == "legacy":
+        op = dict(
+            id="old",
+            tool="build_deploy",
+            status="failed",
+            params=params,
+            phase="checking",
+            needs_switch=True,
+            error="旧版本要求先切换系统",
+        )
+        c.t.update(
+            operation=op, system_recovery=dict(system=TARGET, tool="build_deploy", params=params)
+        )
+        c.db.save(c.t, "result", op)
+        await c.initialize()
+        assert "system_recovery" not in c.t
+        assert not world.events and not (source / "built").exists()
+
+    result = await c.dispatch("build_deploy", params)
+    assert not c.actions.packages["lib"].auto_switch
+    assert not c.t.get("system_recovery")
+    assert world.events == ([] if case == "build_failure" else [("host1", "switch")])
+    installed = performance_target / "installed"
+    if case == "legacy":
+        assert result["status"] == "completed" and result["operation_id"] != "old"
+        assert installed.read_text() == "installed\n"
+    else:
+        assert result["status"] == "failed"
+        assert not installed.exists()
+        assert bool(c.failure) == (case == "wrong_boot")
 
 
 def test_git_sync_requires_commit_only_for_included_sources(tmp_path):

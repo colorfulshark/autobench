@@ -30,7 +30,7 @@ GUIDANCE = {
     "validation": (
         "可直接修改源码或系统配置。apply_configuration 可选，inspect_command 用于预检，"
         "verify_command 用于应用后核验，任一步失败时请核对实际状态。"
-        "已关联软件用 build_deploy，构建内核时传 kernel=true，"
+        "已关联软件直接用 build_deploy，AutoBench 在部署前自动切换系统。构建内核时传 kernel=true，"
         "再通过 switch_system 的 candidate_grub 启动并核验候选内核。用 start_benchmark 正式复测。"
     ),
 }

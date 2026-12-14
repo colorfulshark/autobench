@@ -59,20 +59,9 @@ class Actions:
         return result
 
     async def build(self, name, op, progress, resume=False):
-        # Only switch_system may initiate an agent-requested reboot.
-        software = self.packages[name].model_copy(update={"auto_switch": False})
-        if not resume:
-            # Catch a mismatch before spending time on a build. Deployment still
-            # rechecks the EFI installation under the machine lock after building.
-            machine, system = software.target(self.config)
-            with machine_lock(self.config.policy.state_dir, machine.id):
-                await build_deploy.prepare_target(
-                    self.config,
-                    machine,
-                    system.model_copy(update={"grub_entry": None}),
-                    False,
-                    progress,
-                )
+        # Let the shared deployment path check and switch EFI under the
+        # machine lock after a successful build. Keep the saved setting intact.
+        software = self.packages[name].model_copy(update={"auto_switch": True})
         builder = self.builders.get(software.builder)
         remote = None
         if builder:

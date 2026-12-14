@@ -6092,7 +6092,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             if width == 1440:
-                await dispatch("start_benchmark", {})
+                await dispatch("start_benchmark", dict(request_id="baseline"))
                 return "等待采集"
             if "仅分析调度" in prompt:
                 return "BLOCKED: 等待补充"
@@ -6391,6 +6391,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     expect(kernel).to_be_visible()
     expect(kernel).to_be_checked()
     expect(scope.get_by_text("确认执行权限", exact=True)).to_be_visible()
+    expect(scope.get_by_text("AutoBench 会自动重启并切换系统", exact=False)).to_be_visible()
     expect(scope.get_by_label("补充资料（可选）")).to_have_value(spec.context)
     expect(scope.get_by_label("优化目标", exact=True)).to_have_value(spec.goal)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

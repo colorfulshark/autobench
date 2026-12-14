@@ -40,7 +40,10 @@ async def get_performance_data(system: str, offset: int = 0, current: bool = Fal
 
 @server.tool()
 async def start_benchmark(request_id: str) -> str:
-    """Wait for missing baselines or one official retest. Use a new unique request_id per run. On timeout or disconnect retry with the SAME request_id."""
+    """Wait for missing baselines or one official retest. AutoBench switches systems automatically.
+    No diagnostic preparation or manual OS switch is required, even after a diagnostic mismatch.
+    Use a new unique request_id per run. On timeout or disconnect retry with the SAME request_id.
+    """
     return await call("start_benchmark", locals())
 
 
@@ -72,7 +75,7 @@ async def ssh_exec(
 
 @server.tool()
 async def get_benchmark_method(system: str) -> str:
-    """Prepare diagnostics and return exact commands and working paths."""
+    """Prepare diagnostics and return exact commands and working paths. Not needed for official tests."""
     return await call("get_benchmark_method", locals())
 
 
@@ -84,7 +87,11 @@ async def run_quick_check(system: str, profile_prefix: list[str] | None = None) 
 
 @server.tool()
 async def build_deploy(software: str, kernel: bool, request_id: str) -> str:
-    """Wait for build and deployment of linked software from source_dir. Use a new unique request_id per build. On timeout or disconnect retry with the SAME request_id. Commit changes before remote Git sync. Set kernel=true for a kernel image; then switch to its verified GRUB entry."""
+    """Build linked software from source_dir and deploy it. AutoBench switches to the
+    target EFI automatically before deployment. Use a new unique request_id per build.
+    On timeout or disconnect retry with the SAME request_id. Commit changes before remote Git sync.
+    Set kernel=true for a kernel image, then use switch_system to boot the intended GRUB entry.
+    """
     return await call("build_deploy", locals())
 
 
