@@ -95,12 +95,15 @@ async def probe(builder, policy):
 
 
 class RemoteBuild:
-    def __init__(self, builder, policy, project, software, run_id, progress):
+    def __init__(
+        self, builder, policy, project, software, run_id, progress, *, require_clean_git=False
+    ):
         self.client = SSHClient(builder.ssh, policy, builder.name)
         self.root = PurePosixPath(builder.root) / key(project) / key(software.name)
         self.software = software
         self.run_id = run_id
         self.progress = progress
+        self.require_clean_git = require_clean_git
         self.offset = 0
         self.submitted = False
         self.disconnected_at = None
@@ -167,6 +170,7 @@ class RemoteBuild:
                         protected,
                         info,
                         self.progress,
+                        require_clean_git=self.require_clean_git,
                     )
             except OSError as exc:
                 raise RemoteError(f"{self.software.sync_method} 同步源码失败：{exc}") from exc

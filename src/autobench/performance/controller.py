@@ -6,9 +6,9 @@ import time
 from contextlib import closing
 from uuid import uuid4
 
-from autobench import services
+from autobench import services, source_sync
 from autobench.errors import AutoBenchError, TargetMismatch
-from autobench.performance import goals, harness, tool_policy, workspace
+from autobench.performance import goals, harness, tool_policy
 from autobench.performance.actions import method_info
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import FileLock, Store, private_dir
@@ -69,7 +69,10 @@ class Controller:
         self.wake = asyncio.Event()
         self.gate = asyncio.Lock()
         self.lock = FileLock(actions.root / "controller.lock")
-        self.progress_count = 0
+        self.native_calls = {}
+        self.question_lock = asyncio.Lock()
+        self.question = None
+        self.answer = None
         self.read_run_id = None
         self.inbox = task["handled"]
         self.sent_state = None
@@ -86,6 +89,97 @@ class Controller:
 
     def memory(self, category, text):
         self.record("memory", dict(category=category, text=text))
+
+    def native_tool(self, session_id, event):
+        """Audit the SDK's native tools without storing source files or raw output."""
+        if self.t["status"] not in ACTIVE:
+            return
+        data = event["data"]
+        if event["type"] == "tool/call":
+            name = data["name"]
+            if name.startswith("mcp__autobench__"):
+                return  # Already audited by dispatch.
+            self.received()
+            call_id = data["callId"]
+            self.native_calls[session_id, call_id] = name
+            args = data.get("arguments", {})
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    args = {}
+            keys = ("command", "workdir", "path", "file_path", "filePath")
+            params = {
+                k: self.clean(args[k])[:4096]
+                for k in keys
+                if isinstance(args, dict) and isinstance(args.get(k), str)
+            }
+            self.record("tool", dict(tool=name, origin="Harness", id=call_id, params=params))
+        else:
+            message = data.get("message") or {}
+            call_id = message.get("toolCallId")
+            name = self.native_calls.pop((session_id, call_id), None)
+            if name:
+                failed = data.get("error") or message.get("isError")
+                self.record(
+                    "result",
+                    dict(
+                        tool=name,
+                        origin="Harness",
+                        id=call_id,
+                        status="failed" if failed else "completed",
+                        error_code=(data.get("error") or {}).get("code"),
+                        output_chars=sum(
+                            len(block.get("text", ""))
+                            for block in message.get("content", [])
+                            if isinstance(block, dict) and isinstance(block.get("text"), str)
+                        ),
+                    ),
+                )
+
+    async def ask_user(self, request, cancelled):
+        # The SDK can issue concurrent questions from different sessions.
+        async with self.question_lock:
+            if self.t["status"] != "running" or cancelled.is_set():
+                raise ValueError("提问已取消")
+            self.received()
+            self.question = self.clean(dict(id=request.request_id, questions=request.questions))
+            self.answer = asyncio.get_running_loop().create_future()
+            self.db.save(self.t, "question", self.question)
+            try:
+                while not cancelled.is_set() and self.t["status"] == "running":
+                    done, _ = await asyncio.wait([self.answer], timeout=0.5)
+                    if done and not self.answer.cancelled():
+                        return self.answer.result()
+                raise ValueError("提问已取消")
+            finally:
+                self.question = self.answer = None
+                if self.t["status"] in ACTIVE:
+                    self.db.save(self.t)
+
+    def respond(self, request_id, answers):
+        if (
+            not self.question
+            or request_id != self.question["id"]
+            or self.answer.done()
+            or self.t["status"] != "running"
+        ):
+            raise ValueError("问题已过期，请刷新任务详情")
+        items = self.question["questions"]
+        if [a["id"] for a in answers] != [q["id"] for q in items]:
+            raise ValueError("请依次回答所有问题")
+        for item, answer in zip(items, answers):
+            allowed = {o["label"] for o in item.get("options", [])}
+            selected = answer["selected"]
+            if not (selected or answer.get("custom", "").strip()):
+                raise ValueError("请填写回答或选择选项")
+            if not set(selected) <= allowed or (
+                len(selected) > 1 and not (item.get("multi_select") or item.get("multiSelect"))
+            ):
+                raise ValueError("所选选项无效")
+        reply = self.clean(dict(answers=answers))
+        self.memory("人工问答", dict(question=self.question, **reply))
+        self.answer.set_result(reply)
 
     def require_switch(self, op):
         # Keep only the already sanitized arguments. The agent submits a new
@@ -115,6 +209,8 @@ class Controller:
                 systems=spec.systems,
                 target=spec.target,
                 software=spec.software,
+                sources=self.actions.sources(),
+                connections=self.actions.connections(),
                 method=method_info(self.actions.method),
                 context=spec.context,
                 **tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment"))),
@@ -122,10 +218,10 @@ class Controller:
                 missing=self.missing(),
                 baseline={k: v["run_id"] for k, v in t["baseline"].items()},
                 pending_assessment=t.get("pending_assessment"),
+                tested_changes=t.get("tested_changes"),
                 assessment=t.get("assessment"),
                 proposal=t["proposal"],
                 changes=t["changes"],
-                pending_builds=t["pending_builds"],
                 kernel_candidates=t.get("kernel_candidates"),
                 system_recovery=self.switch_request(),
                 operation=t["operation"],
@@ -150,7 +246,6 @@ class Controller:
             missing=self.missing(),
             baseline={k: v["run_id"] for k, v in t["baseline"].items()},
             pending_assessment=t.get("pending_assessment"),
-            pending_builds=list(t["pending_builds"]),
             kernel_candidates=t.get("kernel_candidates"),
             system_recovery=self.switch_request(),
             operation=[op["id"], op["status"]] if op else None,
@@ -164,8 +259,6 @@ class Controller:
         if previous is None:
             text = "已从任务记忆恢复，请继续执行。" if t.get("session") else "请开始执行优化任务。"
             data = self.context()
-            # The complete rules already occupy the SDK's system prompt.
-            data.pop("rules")
         else:
             text = "继续执行。"
             data = {k: v for k, v in state.items() if v != previous.get(k)}
@@ -174,7 +267,7 @@ class Controller:
                     tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment")))
                 )
             if data.get("operation"):
-                # Keep patches and build logs in get_operation_status. Benchmark
+                # Keep build logs in get_operation_status. Benchmark
                 # results and kernel candidates are already in the state delta.
                 op = t["operation"]
                 data["operation"] = {
@@ -199,6 +292,29 @@ class Controller:
             )
         return text
 
+    async def send_prompt(self, run, pending):
+        """Record each handoff to Harness, without acknowledging delivery."""
+        t = self.t
+        if t["status"] != "running":
+            return ""
+        previous = t.get("prompt_state")
+        text = self.prompt(pending)
+        reasons = []
+        if previous is None:
+            reasons.append("restore" if t.get("session") else "initial")
+        elif any(v != previous.get(k) for k, v in self.sent_state.items()):
+            reasons.append("state")
+        if self.resuming:
+            reasons.append("resume")
+        if pending:
+            reasons.append("guidance")
+        # prompt() scrubs structured values before serializing them. Scrubbing
+        # the flattened JSON again could swallow the rest of a whole line.
+        self.db.record(
+            t, "prompt", dict(phase=t["phase"], reasons=reasons or ["continue"], text=text)
+        )
+        return await run(text)
+
     def compacted(self):
         if self.t["status"] not in ACTIVE:
             return
@@ -219,7 +335,9 @@ class Controller:
             del self.output[:-65536]
         op = self.t["operation"]
         fields = {
-            k: v for k, v in fields.items() if k in ("phase", "submitted", "work_dir", "exit_code")
+            k: v
+            for k, v in fields.items()
+            if k in ("phase", "submitted", "work_dir", "exit_code", "git_commit")
         }
         if any(op.get(k) != v for k, v in fields.items()):
             op.update(fields)
@@ -235,6 +353,17 @@ class Controller:
     def begin(self):
         self.lock.__enter__()
         try:
+            if self.t.get("harness_profile") != "sdk":
+                # The full SDK cannot resume sdk-minimal JSONL sessions. Leave
+                # the old home and copies intact and rebuild the first prompt.
+                self.t.pop("prompt_state", None)
+                self.t.pop("session", None)
+                self.t.pop("fix_attempts", None)
+                self.t.pop("pending_builds", None)
+                self.t["harness_profile"] = "sdk"
+                self.memory(
+                    "当前进度", "已升级到完整 Harness。请先核对旧副本与原始源码，再按需迁移修改。"
+                )
             self.t.update(status="running", started=time.time(), error="")
             self.db.save(self.t, "state", "开始执行")
             self.job = asyncio.create_task(self.run())
@@ -246,6 +375,8 @@ class Controller:
         self.t["status"] = "pausing" if action == "pause" else "stopping"
         self.db.save(self.t, "state", dict(status=self.t["status"]))
         self.wake.set()
+        if self.answer and not self.answer.done():
+            self.answer.cancel()
         op = self.t["operation"]
         if self.work and op["status"] == "running" and resumable(op):
             # Stop the local scheduler/watcher, never request remote cancellation.
@@ -321,6 +452,8 @@ class Controller:
                     self.dispatch,
                     t.get("session", False),
                     on_compact=self.compacted,
+                    on_tool=self.native_tool,
+                    on_question=self.ask_user,
                 ) as run:
                     await self.loop(run)
         except asyncio.CancelledError:
@@ -348,12 +481,9 @@ class Controller:
 
     async def loop(self, run):
         t = self.t
-        idle = 0
         while t["status"] == "running":
             pending = self.db.records(t["id"], "message", t["handled"], limit=10)
-            prompt = self.prompt(pending)
-            previous = self.progress_count
-            reply = asyncio.create_task(run(prompt))
+            reply = asyncio.create_task(self.send_prompt(run, pending))
             signal = asyncio.create_task(self.wake.wait())
             try:
                 await asyncio.wait((reply, signal), return_when=asyncio.FIRST_COMPLETED)
@@ -373,7 +503,6 @@ class Controller:
                 # A turn ending in BLOCKED can predate the asynchronous result.
                 # Give the agent the recovery instruction before interpreting it.
                 if t.get("system_recovery") or "retry" in t["operation"].get("result", {}):
-                    idle = 0
                     continue
             if t["status"] != "running":
                 break
@@ -381,9 +510,6 @@ class Controller:
                 continue
             if answer.strip().startswith("BLOCKED:"):
                 raise ValueError(answer.removeprefix("BLOCKED:").strip() or "等待人工处理")
-            idle = idle + 1 if self.progress_count == previous and not pending else 0
-            if idle >= 3:
-                raise ValueError("连续多次未执行有效操作，请补充信息后继续。")
 
     def received(self):
         # A new tool request or a completed turn confirms delivery. A cancelled
@@ -413,12 +539,9 @@ class Controller:
         if t["status"] != "running":
             raise ValueError("任务已暂停或结束，请结束本轮")
         self.received()
-        phase = t["phase"]
         pending = t.get("pending_assessment")
-        if name not in tool_policy.phase_tools(phase, bool(pending)):
-            if pending:
-                raise ValueError(tool_policy.ASSESSMENT)
-            raise ValueError(f"当前阶段不允许调用 {name}。{tool_policy.phase_guide(phase)}")
+        if name not in tool_policy.TOOLS:
+            raise ValueError("未知的 AutoBench MCP 工具")
         if name == "get_task_context":
             context = self.context()
             state = self.prompt_state()
@@ -458,11 +581,6 @@ class Controller:
             raise ValueError("系统未获授权")
         if "software" in p and p["software"] not in spec.software:
             raise ValueError("软件未获授权")
-        if name == "inspect_source":
-            tree = await asyncio.to_thread(self.actions.tree, p["software"])
-            return await asyncio.to_thread(
-                workspace.inspect, tree, p["path"], p["offset"], p["query"]
-            )
         if request := self.switch_request():
             if (
                 name != "switch_system"
@@ -470,8 +588,6 @@ class Controller:
                 or p.get("candidate_grub")
             ):
                 raise ValueError(request["instruction"])
-        if name == "apply_patch" and self.clean(p["patch"]) != p["patch"]:
-            raise ValueError("补丁含有疑似敏感信息，请移除后重试")
         if name == "submit_assessment":
             if not pending or p["run_id"] != pending:
                 raise ValueError("只能评估当前待评估的正式复测记录")
@@ -488,15 +604,16 @@ class Controller:
                 reason=self.clean(p["reason"].strip()),
             )
             t.update(assessment=result, pending_assessment=None)
-            if not result["achieved"]:
-                t["phase"] = "analysis"
-            self.record("iteration", dict(**result, proposal=t["proposal"], changes=t["changes"]))
+            snapshot = t.pop("tested_changes", None) or dict(
+                proposal=t["proposal"], changes=t["changes"]
+            )
+            self.record("iteration", dict(**result, **snapshot))
             self.memory("目标评估", result)
-            self.progress_count += 1
             if result["achieved"]:
                 self.finish("succeeded")
                 self.wake.set()
                 return dict(status="succeeded")
+            t["phase"] = "analysis"
             # The tool reply itself supplies the phase transition.
             t["prompt_state"] = self.prompt_state()
             self.db.save(t)
@@ -504,25 +621,18 @@ class Controller:
         if name == "submit_proposal":
             if not all(v.strip() for v in p.values()):
                 raise ValueError("请完整填写方案")
-            t.update(
-                phase="validation",
-                iteration=t["iteration"] + 1,
-                proposal=self.clean(p),
-                changes=[],
-                deployed=[],
-            )
+            t["proposal"] = self.clean(p)
+            if t["phase"] == "analysis":
+                t["phase"] = "validation"
             t["prompt_state"] = self.prompt_state()
             self.db.save(t, "proposal", t["proposal"])
             self.memory("优化方案", t["proposal"])
-            self.progress_count += 1
             return dict(iteration=t["iteration"], **tool_policy.phase_context(t["phase"]))
-        if name == "start_benchmark" and t["phase"] == "validation":
+        if name == "start_benchmark":
+            if pending:
+                raise ValueError(tool_policy.ASSESSMENT)
             if "kernel_candidates" in t:
                 raise ValueError("请通过 switch_system 启动并核验本轮部署的内核")
-            if t["pending_builds"] or not t["deployed"]:
-                raise ValueError("请先完成所有变更的构建部署或配置应用")
-        if name == "build_deploy" and p["software"] not in t["pending_builds"]:
-            raise ValueError("没有待构建的候选补丁")
         if p.get("candidate_grub") and (
             p["system"] != spec.target
             or p["candidate_grub"] not in {e["id"] for e in t.get("kernel_candidates", [])}
@@ -532,7 +642,6 @@ class Controller:
             raise ValueError("操作内容不能为空")
         t["operation"] = dict(id=uuid4().hex, tool=name, status="running", params=self.clean(p))
         self.db.save(t, "tool", t["operation"])
-        self.progress_count += 1
         self.work = asyncio.create_task(self.operate(t["operation"], params=p))
         return dict(
             operation_id=t["operation"]["id"],
@@ -555,26 +664,13 @@ class Controller:
                 self.db.save(t)
             if name == "start_benchmark":
                 result = await self.benchmark(op)
-            elif name == "apply_patch":
-                tree = await asyncio.to_thread(self.actions.tree, p["software"])
-                file = await asyncio.to_thread(
-                    workspace.patch,
-                    tree,
-                    p["patch"],
-                    self.actions.root / "artifacts",
-                    t["iteration"],
-                )
-                if p["software"] not in t["pending_builds"]:
-                    t["pending_builds"].append(p["software"])
-                result = dict(file=file, software=p["software"])
-                self.record("artifact", result)
-                t["changes"].append(result)
             elif name == "build_deploy":
                 await self.actions.build(p["software"], op, self.progress, recover)
-                t["pending_builds"].remove(p["software"])
                 t["deployed"].append(p["software"])
-                t["fix_attempts"] = 0
                 result = dict(deployed=p["software"])
+                if op.get("git_commit"):
+                    result["git_commit"] = op["git_commit"]
+                t["changes"].append(result.copy())
                 if p["kernel"]:
                     t["kernel_candidates"] = []
                     self.db.save(t)
@@ -636,14 +732,12 @@ class Controller:
                 raise
             op.update(status="failed", error=self.clean(self.error(exc)))
             self.memory("失败经验", dict(tool=name, reason=op["error"]))
-            # A rejected patch or failed compilation can be corrected by the agent.
-            # Deployment and reboot ambiguity require human reconciliation.
-            if name == "apply_patch" or (
+            # An unsubmitted dirty tree or a compiler exit is safe to correct.
+            # Do not replay ambiguous deployments or remote submissions.
+            if isinstance(exc, source_sync.UncommittedChanges) or (
                 name == "build_deploy" and op.get("phase") == "building" and op.get("exit_code")
             ):
-                t["fix_attempts"] = t.get("fix_attempts", 0) + 1
-                if t["fix_attempts"] < 3:
-                    return
+                return
             raise ValueError(op["error"]) from None
         finally:
             if self.output:
@@ -657,8 +751,11 @@ class Controller:
         systems = self.missing() if first else [spec.target]
         config = goals.subset(self.actions.config, systems, spec.benchmark)
         if not collect_only and not op.get("run_id"):
-            config.policy.plan_name = f"性能工程 · {spec.name} · {t['iteration']}"
+            iteration = t["iteration"] if first else t["iteration"] + 1
+            config.policy.plan_name = f"性能工程 · {spec.name} · {iteration}"
             op["run_id"] = services.create_run(config)
+            if not first:
+                t.update(phase="validation", iteration=iteration)
             self.db.save(t, "run", op["run_id"])
         run_id = op["run_id"]
         with closing(Store(self.db.state)) as store:
@@ -680,4 +777,6 @@ class Controller:
             return dict(run_id=run_id, systems=systems)
         t["current"] = data[spec.target]
         t["pending_assessment"] = run_id
+        t["tested_changes"] = dict(proposal=t["proposal"], changes=t["changes"])
+        t.update(proposal=None, changes=[], deployed=[])
         return dict(run_id=run_id, instruction=tool_policy.ASSESSMENT)

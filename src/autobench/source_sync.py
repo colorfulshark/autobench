@@ -27,6 +27,10 @@ from autobench.errors import RemoteError
 SyncMethod = Literal["rsync", "git", "scp"]
 
 
+class UncommittedChanges(RemoteError):
+    """The performance agent can commit its edits and request a new build."""
+
+
 def git(source, *args, data=None):
     result = subprocess.run(["git", *args], cwd=source, input=data, capture_output=True)
     if result.returncode:
@@ -34,6 +38,43 @@ def git(source, *args, data=None):
             "无法读取本机 Git 提交：" + result.stderr.decode(errors="replace")[-1024:]
         )
     return result.stdout
+
+
+def clean_head(source, ignored):
+    """Require committed performance edits and pin the revision used by git_entries."""
+
+    def head():
+        try:
+            return git(source, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        except RemoteError as exc:
+            raise UncommittedChanges(
+                "Git 同步需要有效的 HEAD，请检查仓库并提交修改后重试。"
+            ) from exc
+
+    commit = head()
+    # Porcelain paths are repository-relative even for a source subdirectory.
+    prefix = git(source, "rev-parse", "--show-prefix").removesuffix(b"\n")
+    status = git(
+        source,
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+        ".",
+    )
+    for record in status.split(b"\0"):
+        if not record:
+            continue
+        path = Path(os.fsdecode(record[3:].removeprefix(prefix)))
+        if not ignored(path) and not any(ignored(p) for p in path.parents):
+            raise UncommittedChanges(
+                f"Git 同步范围内有未提交的修改（{path}）。请核对并提交本次修改后重试，不要代为提交无关改动。"
+            )
+    if head() != commit:
+        raise UncommittedChanges("检查期间 HEAD 已变化，请核对源码后重试。")
+    return commit
 
 
 def git_entries(source, ignored, previous, commit):
@@ -111,7 +152,18 @@ def worktree_entries(source, ignored, check_cancel):
     yield from scan(source)
 
 
-def inventory(source, directory, run_id, excludes, protected, dirty, method, stop=None):
+def inventory(
+    source,
+    directory,
+    run_id,
+    excludes,
+    protected,
+    dirty,
+    method,
+    stop=None,
+    *,
+    require_clean_git=False,
+):
     previous = build_worker.manifest(directory / "manifest.gz")
     old = previous["files"]
     patterns = [p.rstrip("/") for p in excludes if p.strip()]
@@ -130,7 +182,11 @@ def inventory(source, directory, run_id, excludes, protected, dirty, method, sto
 
     commit = None
     if method == "git":
-        commit = git(source, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        commit = (
+            clean_head(source, ignored)
+            if require_clean_git
+            else git(source, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+        )
         entries = git_entries(source, ignored, old, commit)
     else:
         entries = worktree_entries(source, ignored, check_cancel)
@@ -309,7 +365,19 @@ async def scp(conn, source, job, changed, progress):
             raise RemoteError("SCP 同步失败：" + result.stderr.decode(errors="replace")[-1024:])
 
 
-async def transfer(conn, sftp, source, job, directory, software, protected, info, progress):
+async def transfer(
+    conn,
+    sftp,
+    source,
+    job,
+    directory,
+    software,
+    protected,
+    info,
+    progress,
+    *,
+    require_clean_git=False,
+):
     method = software.sync_method
     if method != "scp" and not shutil.which(method):
         raise RemoteError(f"AutoBench 主机未安装 {method}，请安装或更换同步方式")
@@ -328,6 +396,7 @@ async def transfer(conn, sftp, source, job, directory, software, protected, info
         info["dirty"],
         method,
         stop,
+        require_clean_git=require_clean_git,
     )
     # Cancelling to_thread alone leaves it scanning after the temp directory is removed.
     task = asyncio.create_task(scan)

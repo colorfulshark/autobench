@@ -15,8 +15,17 @@ const statuses = {
   failed: "失败",
 };
 const phases = { collection: "性能数据采集", analysis: "性能分析", validation: "性能优化验证" };
+const promptReasons = {
+  initial: "初始上下文",
+  restore: "记忆恢复",
+  state: "状态变化",
+  resume: "任务继续",
+  guidance: "人工指导",
+  continue: "继续执行",
+};
 const kinds = {
   state: "任务状态",
+  prompt: "注入提示词",
   agent: "Agent",
   message: "人工指导",
   tool: "工具调用",
@@ -30,6 +39,7 @@ const kinds = {
   log: "运行日志",
   received: "已接收人工指导",
   configuration: "配置变更",
+  question: "Agent 提问",
   rejected: "操作被拒绝",
 };
 const active = (status) => ["running", "pausing", "stopping"].includes(status);
@@ -439,7 +449,7 @@ async function createForm(tasks) {
       if (!available.length) message = "当前没有部署到 " + target.value + " 的软件。";
       message += "要关联暂不可选的软件，请将「优化目标系统」改为该软件的部署目标。";
     }
-    softwareHint.textContent = message + "纯配置调优无需关联软件。";
+    softwareHint.textContent = message + "关联软件直接使用原始源码目录。纯配置调优无需关联软件。";
   }
   function syncTarget(source) {
     const preferred = source?.target ?? target.value;
@@ -563,14 +573,14 @@ async function createForm(tasks) {
 }
 
 function authorization(t, submit, resume = false) {
-  const grant = check("我已核对优化目标，并授权 Agent 在上述范围内自动执行。");
+  const grant = check("我已核对优化目标，授权 Harness 使用服务账号的完整权限并直接修改原始源码。");
   const start = primary(resume ? "继续优化" : "开始优化", submit, "play");
   start.disabled = true;
   grant.onchange = () => {
     start.disabled = !grant.firstChild.checked;
   };
   return panel(
-    heading("确认执行范围", "Agent 将依据优化目标自主判断是否达标，并记录判断依据。"),
+    heading("确认执行权限", "Agent 将依据优化目标和正式测试数据判断是否达标。"),
     node(
       "p",
       "callout warning",
@@ -580,12 +590,59 @@ function authorization(t, submit, resume = false) {
         t.target +
         "，关联软件 " +
         (t.software.join("、") || "无") +
-        "。Agent 可执行通用 SSH 命令、安装工具、重启切换系统、构建部署和测试。优化目标、测试数据、分析资料、代码和输出可能发送到模型服务。" +
-        "提示词和命令审计无法强制阻止 Shell 绕过限制。任务不限轮数和时长，可能产生持续费用，停止后保留现场。",
+        "。Harness 可读写 AutoBench 服务账号能访问的文件、执行命令和访问网络，操作范围不限于所选目录和机器。" +
+        "正式测试、系统切换与重启、关联软件构建部署约定使用 MCP，无法强制阻止原生 Shell 绕行。" +
+        "代码、数据和输出可能发送至模型服务。任务不限轮数和时长，可能持续产生费用。停止或删除任务不会回滚源码及系统变更。",
     ),
     grant,
     row(start),
   );
+}
+
+function questionPanel(request, submit) {
+  const card = panel(heading("Agent 正在等待回答", "提交后将继续当前操作。"));
+  const readers = request.questions.map((q) => {
+    const section = node("fieldset", "perf-options");
+    section.append(node("legend", "field-label perf-text", q.question));
+    if (q.detail) section.append(node("p", "perf-text", stringify(q.detail)));
+    const options = q.options || [];
+    const custom = input("textarea");
+    custom.rows = 2;
+    custom.maxLength = 16000;
+    let selection = () => [];
+    if (options.length) {
+      const label = (o) => o.description ? o.label + "（" + o.description + "）" : o.label;
+      if (q.multi_select || q.multiSelect) {
+        for (const o of options) section.append(choice(o.label, [], label(o)));
+        selection = () => checked(section);
+      } else {
+        const picker = select([["", "请选择或填写回答"], ...options.map((o) => [o.label, label(o)])]);
+        section.append(field("选择回答", picker));
+        selection = () => picker.value ? [picker.value] : [];
+      }
+    }
+    section.append(field(options.length ? "其他回答或补充" : "填写回答", custom));
+    card.append(section);
+    return () => ({ id: q.id, selected: selection(), custom: custom.value.trim() });
+  });
+  const error = hint("");
+  error.setAttribute("role", "alert");
+  const answer = primary("提交回答", async () => {
+    const answers = readers.map((read) => read());
+    if (answers.some((item) => !item.selected.length && !item.custom)) {
+      error.textContent = "请逐项回答问题。";
+      return;
+    }
+    error.textContent = "";
+    try {
+      await submit({ request_id: request.id, answers });
+      answer.disabled = true;
+    } catch (e) {
+      error.textContent = e.message;
+    }
+  }, "arrowUp");
+  card.append(row(error, answer));
+  return card;
 }
 
 const drafts = new Map();
@@ -599,6 +656,36 @@ function disclosure(title, value) {
   d.append(node("summary", "", title), node("pre", "", stringify(value)));
   return d;
 }
+function promptDisclosure(seq, body) {
+  const details = node("details", "perf-log");
+  const reasons = body.reasons.map((key) => promptReasons[key] || key).join("、");
+  const summary = node("summary", "", phases[body.phase] + " · " + reasons);
+  const status = hint("");
+  status.setAttribute("role", "status");
+  details.append(summary, status);
+  const url = taskUrl("/prompts") + "&after=" + (seq - 1) + "&limit=1";
+  let loading = false;
+  details.ontoggle = async () => {
+    if (!details.open || loading) return;
+    loading = true;
+    status.textContent = "正在加载提示词…";
+    try {
+      const [entry] = await api(url);
+      if (entry?.seq !== seq) throw new Error("找不到这条提示词");
+      const raw = entry.body.text;
+      const content = node("pre", "", raw);
+      content.tabIndex = 0;
+      details.ontoggle = null;
+      status.remove();
+      details.append(content);
+    } catch (e) {
+      status.textContent = e.message + "，请收起后重新展开。";
+      loading = false;
+    }
+  };
+  return details;
+}
+
 async function detail(id) {
   clearTimeout(timer);
   const token = ++version;
@@ -612,6 +699,8 @@ async function detail(id) {
   const goal = node("p", "perf-text");
   const title = node("h2");
   const review = group("perf-review");
+  const questions = group("perf-review");
+  let questionId;
   const phase = group("perf-phases");
   const assessment = group("perf-name");
   const history = group("perf-history");
@@ -653,22 +742,40 @@ async function detail(id) {
   let featuredRun;
   const filter = select([
     ["", "全部记录"],
+    ["prompt", "注入提示词"],
     ["memory", "Agent 记忆"],
     ["tool", "工具调用"],
     ["message", "人工指导"],
     ["agent", "Agent 回复"],
   ]);
   filter.setAttribute("aria-label", "筛选工作记录");
+  const promptNote = hint(
+    "展开查看 AutoBench 每次调用 Harness 时传入的脱敏原文。调用失败或重试也会记录。旧版本未记录的提示词无法还原。",
+  );
+  promptNote.hidden = true;
+  let oldest = 0,
+    oldestPrompt = 0,
+    hasEarlier = false;
   filter.onchange = () => {
+    // Prompt-only pages can jump over thousands of tool events. Keep the
+    // unfiltered timeline's cursor intact when leaving this view.
+    for (const entry of messages.querySelectorAll("[data-prompt-page]")) entry.remove();
+    oldestPrompt = 0;
+    earlier.hidden = !hasEarlier;
+    promptNote.hidden = filter.value !== "prompt";
     for (const item of messages.children)
       item.hidden = !!filter.value && item.dataset.kind !== filter.value;
+    if (filter.value === "prompt" && hasEarlier && !messages.querySelector('[data-kind="prompt"]'))
+      earlier.click();
   };
-  let oldest = 0;
   const earlier = secondary("加载较早记录", async () => {
-    const events = await api(taskUrl("/events") + "&latest=true&before=" + oldest);
-    if (token !== version) return;
+    const promptsOnly = filter.value === "prompt";
+    const url = promptsOnly ? taskUrl("/prompts") + "&summary=true" : taskUrl("/events");
+    const events = await api(url + "&latest=true&before=" + (oldestPrompt || oldest));
+    if (token !== version || promptsOnly !== (filter.value === "prompt")) return;
     const previous = messages.scrollHeight;
-    for (const e of events.reverse()) add(e, true);
+    for (const e of events.reverse()) add(e, true, promptsOnly);
+    if (!promptsOnly) hasEarlier = events.length === 100;
     changes.hidden = !proposals.childElementCount && !artifacts.childElementCount;
     formal.hidden = !runs.childElementCount && !baselines.childElementCount;
     messages.scrollTop += messages.scrollHeight - previous;
@@ -680,6 +787,7 @@ async function detail(id) {
   });
   const log = panel(
     heading("工作记录", null, row(filter, earlier, follow), "timer"),
+    promptNote,
     messages,
     composer,
   );
@@ -702,7 +810,7 @@ async function detail(id) {
     assessment,
     iterations,
   );
-  view().replaceChildren(summary, review, panel(history), group("perf-work", log, side));
+  view().replaceChildren(summary, review, questions, panel(history), group("perf-work", log, side));
   let cursor = 0,
     lastStatus,
     lastUpdate,
@@ -710,16 +818,21 @@ async function detail(id) {
     queued = false,
     delay = 2000,
     messageSeq = 0;
-  function add(event, older = false) {
+  function add(event, older = false, promptPage = false) {
     const { kind, body, iteration, at, seq } = event;
     const position = older ? "append" : "prepend";
     const item = node("article", "perf-entry");
     item.dataset.kind = kind;
     item.hidden = !!filter.value && filter.value !== kind;
     item.append(hint(when(at) + " · 第 " + iteration + " 轮 · " + (kinds[kind] || kind)));
-    if (!oldest || seq < oldest) oldest = seq;
+    if (promptPage) {
+      item.dataset.promptPage = "";
+      oldestPrompt = seq;
+    } else if (!oldest || seq < oldest) oldest = seq;
     if (kind === "message") messageSeq = Math.max(messageSeq, seq);
-    if (kind === "run") {
+    if (kind === "prompt") {
+      item.append(promptDisclosure(seq, body));
+    } else if (kind === "run") {
       item.append(runLink(body));
       runs[position](row(hint(iteration ? "第 " + iteration + " 轮" : "基线"), runLink(body)));
     } else if (kind === "memory") {
@@ -797,6 +910,16 @@ async function detail(id) {
           : "";
     if (lastUpdate === t.updated) return;
     lastUpdate = t.updated;
+    if (questionId !== t.question?.id) {
+      questionId = t.question?.id;
+      questions.replaceChildren();
+      if (t.question) {
+        questions.append(questionPanel(t.question, async (answer) => {
+          await api(taskUrl("/answers"), answer);
+          if (version === token) refresh();
+        }));
+      }
+    }
     goal.textContent = t.goal;
     status.replaceChildren(badge(t.status));
     phase.replaceChildren(
@@ -868,7 +991,10 @@ async function detail(id) {
         api(taskUrl("/events") + "&after=" + cursor + (cursor ? "" : "&latest=true")),
       ]);
       if (token !== version) return;
-      if (!cursor) earlier.hidden = events.length < 100;
+      if (!cursor) {
+        hasEarlier = events.length === 100;
+        earlier.hidden = !hasEarlier;
+      }
       const bottom = messages.scrollHeight - messages.scrollTop <= messages.clientHeight + 24;
       for (const e of events) {
         if (e.seq <= cursor) continue;

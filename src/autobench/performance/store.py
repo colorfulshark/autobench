@@ -135,7 +135,7 @@ class Journal:
             assessment=None,
             proposal=None,
             changes=[],
-            pending_builds=[],
+            harness_profile="sdk",
             deployed=[],
             error="",
             elapsed=0,
@@ -265,10 +265,19 @@ class Journal:
             )
             return [json.loads(row[0]) for row in rows][::-1]
 
-    def records(self, key, kind=None, after=0, limit=100, latest=False, before=None):
+    def records(
+        self, key, kind=None, after=0, limit=100, latest=False, before=None, *, prompt_summary=False
+    ):
+        # Avoid decoding entire source contexts when polling or paging the timeline.
+        body = (
+            "CASE WHEN kind='prompt' THEN json_remove(body, '$.text') ELSE body END AS body"
+            if prompt_summary
+            else "body"
+        )
         with self.connect() as db:
             rows = db.execute(
-                "SELECT * FROM records WHERE task=? AND seq>? AND seq<? AND (? IS NULL OR kind=?) ORDER BY seq "
+                f"SELECT seq,task,at,kind,{body},iteration FROM records "
+                "WHERE task=? AND seq>? AND seq<? AND (? IS NULL OR kind=?) ORDER BY seq "
                 + ("DESC" if latest else "ASC")
                 + " LIMIT ?",
                 (key, after, before or 2**63 - 1, kind, kind, limit),

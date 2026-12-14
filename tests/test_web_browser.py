@@ -6089,13 +6089,25 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         return "OK"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             if width == 1440:
                 await dispatch("start_benchmark", {})
                 return "等待采集"
             if "仅分析调度" in prompt:
                 return "BLOCKED: 等待补充"
+            request = SimpleNamespace(
+                request_id="ask-1",
+                questions=[
+                    dict(
+                        id="method", question="优先检查哪个指标？", options=[dict(label="调度延迟")]
+                    ),
+                    dict(id="context", question="还需注意什么？"),
+                ],
+            )
+            result = await on_question(request, threading.Event())
+            assert result["answers"][0]["selected"] == ["调度延迟"]
+            assert result["answers"][1]["custom"] == "记录长尾"
             await asyncio.Event().wait()
 
         yield run
@@ -6150,8 +6162,28 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     scope.get_by_role("button", name="暂停").wait_for()
     remove = scope.get_by_role("button", name="删除优化任务 对比优化")
     expect(remove).to_have_count(0)
+    record_filter = scope.get_by_label("筛选工作记录")
+    record_filter.select_option(label="注入提示词")
+    first_prompt = scope.locator('article[data-kind="prompt"]').filter(has_text="初始上下文")
+    expect(first_prompt).to_be_visible()
+    expect(first_prompt.locator("pre")).to_have_count(0)
+    first_prompt.locator("summary").focus()
+    page.keyboard.press("Enter")
+    expect(first_prompt.locator("pre")).to_contain_text("请结合 perf 数据分析。")
+    expect(first_prompt.locator("pre")).to_contain_text("AutoBench 性能工程师")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    record_filter.select_option("")
     if width == 1440:
         scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
+    else:
+        submit = scope.get_by_role("button", name="提交回答")
+        submit.click()
+        scope.get_by_text("请逐项回答问题。", exact=True).wait_for()
+        scope.get_by_label("选择回答").select_option("调度延迟")
+        scope.get_by_label("填写回答", exact=True).fill("记录长尾")
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        submit.click()
+        expect(submit).not_to_be_attached()
     scope.get_by_label("向 Agent 补充信息").fill("仅分析调度")
     scope.get_by_role("button", name="发送消息").click()
     scope.get_by_role("button", name="暂停").click()
@@ -6164,6 +6196,10 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         scope.get_by_text("正在执行 start_benchmark", exact=True).wait_for()
     else:
         scope.get_by_text("受阻", exact=True).first.wait_for(timeout=9000)
+        record_filter.select_option("prompt")
+        latest_prompt = scope.locator('article[data-kind="prompt"]').last
+        latest_prompt.locator("summary").click()
+        expect(latest_prompt.locator("pre")).to_contain_text("仅分析调度")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if output:
         page.evaluate("window.scrollTo(0, 0)")
@@ -6237,6 +6273,16 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
         context="请结合火焰图分析。",
     )
     original = journal.new(spec, "old")
+    if width == 1440:
+        with journal.connect() as db:
+            journal.record(
+                original,
+                "prompt",
+                dict(phase="collection", reasons=["initial"], text="<b>首次注入</b>"),
+                db,
+            )
+            for _ in range(105):
+                journal.record(original, "log", "测试日志", db)
     assessment = dict(
         run_id=run_id,
         iteration=4,
@@ -6265,7 +6311,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     )
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def agent(prompt):
             return "BLOCKED: 新任务"
 
@@ -6280,6 +6326,15 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     page.get_by_role("button", name=spec.name, exact=True).click()
     expect(page.get_by_text(assessment["reason"], exact=True).first).to_be_visible()
     expect(page.get_by_role("button", name=run_id, exact=True)).to_have_count(1)
+    if width == 1440:
+        record_filter = page.get_by_label("筛选工作记录")
+        record_filter.select_option("prompt")
+        entry = page.locator('article[data-kind="prompt"]')
+        entry.locator("summary").click()
+        expect(entry.locator("pre")).to_have_text("<b>首次注入</b>")
+        record_filter.select_option("")
+        page.get_by_role("button", name="加载较早记录").click()
+        expect(entry).to_have_count(1)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
         page.evaluate("window.scrollTo(0, 0)")
@@ -6335,7 +6390,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     expect(scope.get_by_label("测试方法")).to_have_value("ub")
     expect(kernel).to_be_visible()
     expect(kernel).to_be_checked()
-    expect(scope.get_by_text("确认执行范围", exact=True)).to_be_visible()
+    expect(scope.get_by_text("确认执行权限", exact=True)).to_be_visible()
     expect(scope.get_by_label("补充资料（可选）")).to_have_value(spec.context)
     expect(scope.get_by_label("优化目标", exact=True)).to_have_value(spec.goal)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

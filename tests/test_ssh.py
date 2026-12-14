@@ -153,13 +153,14 @@ async def socks_server():
         yield state
     finally:
         server.close()
-        await server.wait_closed()
+        # On Python 3.13 wait_closed also waits for open client connections.
         for writer in state.writers:
             writer.close()
         tasks = list(state.tasks)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await server.wait_closed()
 
 
 @pytest.fixture(params=["direct", "socks5", "socks5-auth"])
@@ -1101,7 +1102,7 @@ async def test_build_sync_methods_share_workspace(ssh_server, tmp_path):
         build_command="test -x link\ncat link\necho yes >> cache",
     )
 
-    async def sync(method):
+    async def sync(method, require_clean_git=False):
         progress.clear()
         software.sync_method = method
         remote = RemoteBuild(
@@ -1111,6 +1112,7 @@ async def test_build_sync_methods_share_workspace(ssh_server, tmp_path):
             software,
             uuid4().hex,
             lambda **kw: progress.append(kw),
+            require_clean_git=require_clean_git,
         )
         assert await asyncio.wait_for(remote.run(source, {source / "private"}), 15) == 0
         path = Path(remote.root) / "src"
@@ -1136,6 +1138,17 @@ async def test_build_sync_methods_share_workspace(ssh_server, tmp_path):
     assert (path / "link").read_text() == "committed"
     assert (path / "cache").read_text() == "yes\n" * 4
 
+    from autobench.source_sync import UncommittedChanges
+
+    with pytest.raises(UncommittedChanges):
+        await sync("git", require_clean_git=True)
+    assert (path / "link").read_text() == "committed"
+    git("add", ".")
+    git("commit", "-qm", "candidate")
+    await sync("git", require_clean_git=True)
+    assert (path / "link").read_text() == "modified"
+    assert (path / ".config").read_text() == "config"
+
 
 async def test_cancel_before_upload_discards_staging(ssh_server, tmp_path, monkeypatch):
     from pathlib import Path
@@ -1156,11 +1169,11 @@ async def test_cancel_before_upload_discards_staging(ssh_server, tmp_path, monke
     loop = asyncio.get_running_loop()
     inventory = source_sync.inventory
 
-    def scan(*args):
+    def scan(*args, **kwargs):
         stop = args[-1]
         loop.call_soon_threadsafe(scanning.set)
         assert stop.wait(5)
-        return inventory(*args)
+        return inventory(*args, **kwargs)
 
     monkeypatch.setattr(source_sync, "inventory", scan)
     task = asyncio.create_task(remote.run(source, set()))

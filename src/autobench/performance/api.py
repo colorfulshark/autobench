@@ -25,6 +25,17 @@ class Message(Model):
     text: str = Field(min_length=1, max_length=16000)
 
 
+class Answer(Model):
+    id: str
+    selected: list[str]
+    custom: str = Field(default="", max_length=16000)
+
+
+class Reply(Model):
+    request_id: str
+    answers: list[Answer] = Field(min_length=1)
+
+
 class Decision(Model):
     authorized: bool = False
 
@@ -92,6 +103,8 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 raise ValueError("找不到已保存的软件")
             for s in software.software:
                 s.source_dir = str(files.path(s.source_dir))
+                if Path(s.source_dir).is_relative_to(db.root.resolve()):
+                    raise ValueError("关联软件的原始源码不能位于性能任务数据目录内")
                 if f"{s.machine}/{s.system}" != spec.target:
                     raise ValueError("软件部署目标必须与优化目标一致")
                 s.commands("build_and_deploy")
@@ -209,7 +222,9 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         item["can_delete"] = t["status"] in DELETABLE
         if detail:
             op = t["operation"]
+            controller = controllers.get(t["id"])
             item.update(
+                question=controller.question if controller and t["status"] == "running" else None,
                 operation={
                     k: v
                     for k, v in (op or {}).items()
@@ -275,22 +290,32 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
     @router.get("/tasks/{key}/{section}")
     def records(
         key: str,
-        section: Literal["events", "memory", "iterations", "artifacts"],
+        section: Literal["events", "prompts", "memory", "iterations", "artifacts"],
         state_dir: str,
         after: int = Query(default=0, ge=0),
         before: int | None = Query(default=None, ge=1, le=2**63 - 1),
         latest: bool = False,
+        summary: bool = False,
         limit: int = Query(default=100, ge=1, le=200),
     ):
         db = journal(state_dir)
         db.load(key)
         kind = {
             "events": None,
+            "prompts": "prompt",
             "memory": "memory",
             "iterations": "iteration",
             "artifacts": "artifact",
         }[section]
-        return db.records(key, kind, after, limit, latest=latest, before=before)
+        return db.records(
+            key,
+            kind,
+            after,
+            limit,
+            latest=latest,
+            before=before,
+            prompt_summary=section == "events" or summary,
+        )
 
     @router.get("/tasks/{key}/artifacts/{name}")
     def artifact(key: str, name: str, state_dir: str):
@@ -316,6 +341,16 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         seq = db.record(t, "message", text)
         db.record(t, "memory", dict(category="人工指导", text=text))
         return dict(seq=seq)
+
+    @router.post("/tasks/{key}/answers")
+    async def answer(key: str, state_dir: str, body: Reply):
+        controller = controllers.get(key)
+        if not controller or controller.db.state != files.path(state_dir):
+            raise ConflictError("任务未在运行，请刷新任务详情")
+        controller.respond(
+            body.request_id, [a.model_dump(exclude_defaults=True) for a in body.answers]
+        )
+        return {"answered": True}
 
     @router.post("/tasks/{key}/{action}")
     async def control(

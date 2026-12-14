@@ -1,6 +1,5 @@
 """Execution primitives for the task-scoped MCP tools."""
 
-import asyncio
 import hashlib
 import json
 import shlex
@@ -9,7 +8,6 @@ from uuid import uuid4
 
 from autobench import build_deploy, remote_build, remote_runner
 from autobench.adapters import get_adapter
-from autobench.performance import workspace
 from autobench.scheduler import SystemSwitcher
 from autobench.storage import machine_lock, private_dir
 
@@ -38,16 +36,32 @@ class Actions:
         self.protected = protected
         self.systems = {f"{m.id}/{s.id}": (m, s) for m in config.machines for s in m.systems}
 
-    def tree(self, name):
-        if name not in self.packages:
-            raise ValueError("未经授权的软件")
-        return workspace.prepare(
-            self.root / remote_build.key(name), self.packages[name], self.protected
-        )
+    def sources(self):
+        sources = {}
+        for name, package in self.packages.items():
+            info = dict(
+                source_dir=package.source_dir,
+                builder=package.builder or "local",
+                sync_method=package.sync_method if package.builder else None,
+                target=f"{package.machine}/{package.system}",
+            )
+            legacy = self.root / remote_build.key(name)
+            if legacy.is_dir() and not legacy.is_symlink():
+                info["legacy_copy"] = str(legacy)
+            sources[name] = info
+        return sources
+
+    def connections(self):
+        result = {}
+        for name, (machine, system) in self.systems.items():
+            ssh = machine.connection(system)
+            result[name] = dict(host=ssh.host, port=ssh.port, username=ssh.username)
+        return result
 
     async def build(self, name, op, progress, resume=False):
-        software = self.packages[name]
-        if not resume and not software.auto_switch:
+        # Only switch_system may initiate an agent-requested reboot.
+        software = self.packages[name].model_copy(update={"auto_switch": False})
+        if not resume:
             # Catch a mismatch before spending time on a build. Deployment still
             # rechecks the EFI installation under the machine lock after building.
             machine, system = software.target(self.config)
@@ -59,19 +73,24 @@ class Actions:
                     False,
                     progress,
                 )
-        tree = await asyncio.to_thread(self.tree, name)
         builder = self.builders.get(software.builder)
         remote = None
         if builder:
             remote = remote_build.RemoteBuild(
-                builder, self.config.policy, self.root, software, op["id"], progress
+                builder,
+                self.config.policy,
+                self.root,
+                software,
+                op["id"],
+                progress,
+                require_clean_git=True,
             )
             if resume:
                 remote.root = PurePosixPath(op["work_dir"]).parent
         await build_deploy.execute(
             self.config,
             software,
-            tree,
+            Path(software.source_dir),
             "build_and_deploy",
             progress,
             remote,

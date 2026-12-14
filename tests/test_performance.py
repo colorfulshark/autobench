@@ -13,7 +13,7 @@ from test_reports import TEST_ORDER, unixbench_text, write_round
 from autobench import history, services
 from autobench.build_deploy import Software
 from autobench.config import Policy
-from autobench.performance import goals, harness, tool_policy, workspace
+from autobench.performance import goals, harness, tool_policy
 from autobench.performance.actions import Actions
 from autobench.performance.store import Journal, scrub
 from autobench.storage import FileLock, Store
@@ -77,42 +77,6 @@ def test_official_runs_expose_all_available_scores(config):
         assert not goals.collect(config, ids[1])
 
 
-@pytest.mark.parametrize("git_sync", [True, False])
-def test_workspace_isolation(tmp_path, git_sync):
-    source = tmp_path / "tree"
-    source.mkdir()
-    (source / "file").write_text("hello\n")
-    (source / "secret").write_text("private")
-    workspace.git(source, "init")
-    workspace.git(source, "add", ".")
-    workspace.git(source, "commit", "-m", "base")
-    (source / "extra").write_text("extra")
-    software = Software(
-        source_dir=str(source),
-        name="kernel",
-        build_command="true",
-        builder="remote",
-        sync_method="git" if git_sync else "rsync",
-    )
-    tree = workspace.prepare(tmp_path / "copy", software, {source / "secret"})
-    assert (tree / "extra").exists() != git_sync
-    assert not (tree / "secret").exists()
-    filename = workspace.patch(
-        tree, "--- a/file\n+++ b/file\n@@ -1 +1 @@\n-hello\n+updated\n", tmp_path / "artifacts", 1
-    )
-    assert "+updated" in (tmp_path / "artifacts" / filename).read_text()
-    assert workspace.inspect(tree, "file", 0, "") == "updated\n"
-    assert (source / "file").read_text() == "hello\n"
-    with pytest.raises(ValueError, match="符号链接"):
-        workspace.patch(
-            tree, "diff --git a/link b/link\nnew file mode 120000\n", tmp_path / "artifacts", 2
-        )
-    for path in (".git/config", "../tree", "/etc"):
-        with pytest.raises(ValueError):
-            workspace.inspect(tree, path, 0, "")
-    assert scrub("password=secret\nBearer abc\nprivate", ["private"]).count("已隐藏") == 3
-
-
 @pytest.fixture
 def api(tmp_path, config, monkeypatch):
     path = tmp_path / "project.yaml"
@@ -148,6 +112,7 @@ def wait(client, url, query, status):
 
 
 def test_goal_privacy_and_authorization(api, monkeypatch):
+    assert scrub("password=secret\nBearer abc\nprivate", ["private"]).count("已隐藏") == 3
     client, body, q = api
     assert "fixture-model-secret" not in client.get(API + "/settings").text
     assert (
@@ -302,7 +267,7 @@ def test_closed_loop(api, config, monkeypatch):
     monkeypatch.setattr(Actions, "remote", remote)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def agent(prompt):
             t = await dispatch("get_task_context", {})
             if resume:
@@ -314,13 +279,12 @@ def test_closed_loop(api, config, monkeypatch):
                 assert '"method"' not in prompt
             assert t["goal"] == body["goal"] and "conditions" not in t
             pending = t["pending_assessment"]
-            assert set(t["phase_tools"]) == set(tool_policy.phase_tools(t["phase"], bool(pending)))
+            assert set(t["phase_tools"]) == set(tool_policy.TOOLS)
             if pending:
                 if t["iteration"] == 2 and not resume:
                     assessing.set()
                     await asyncio.Event().wait()
                 assert "error" in await dispatch("start_benchmark", {})
-                assert "error" in await dispatch("apply_configuration", {})
                 achieved = t["iteration"] == 2
                 verdict = dict(run_id=pending, achieved=achieved, reason="待核对")
                 assert "error" in await dispatch("submit_assessment", verdict)
@@ -341,18 +305,18 @@ def test_closed_loop(api, config, monkeypatch):
                 return "已判断"
             assert "error" in await dispatch("submit_assessment", dict(run_id="early"))
             if t["phase"] == "collection":
-                assert set(t["phase_tools"]) - set(tool_policy.COMMON) == {"start_benchmark"}
                 assert "method" in t["phase_guidance"]
-                rejected = await dispatch("get_benchmark_method", dict(system=TARGET))
-                assert "性能数据采集" in rejected["error"]
-                assert "start_benchmark" in rejected["error"]
+                assert "get_benchmark_method" in t["phase_tools"]
             if t["phase"] == "analysis":
                 assert "get_benchmark_method" in t["phase_tools"]
-                assert "start_benchmark" not in t["phase_tools"]
+                assert "start_benchmark" in t["phase_tools"]
                 assert "error" in await dispatch(
                     "ssh_exec", dict(system="unselected", command="noop")
                 )
-                assert "error" in await dispatch("start_benchmark", {})
+                if t["iteration"] == 1:
+                    # No proposal, managed configuration or build is required.
+                    await dispatch("start_benchmark", {})
+                    return "直接复测"
                 await dispatch(
                     "write_memory", dict(category="分析发现", text="fixture-model-secret")
                 )
@@ -368,10 +332,9 @@ def test_closed_loop(api, config, monkeypatch):
                     ),
                 )
                 assert proposal["phase"] == "validation"
-                assert "get_benchmark_method" not in proposal["phase_tools"]
+                assert "get_benchmark_method" in proposal["phase_tools"]
                 assert "apply_configuration" in proposal["phase_tools"]
                 assert "start_benchmark" in proposal["phase_tools"]
-                assert "error" in await dispatch("start_benchmark", {})
                 await dispatch(
                     "apply_configuration",
                     dict(command="test", inspect_command="check", restore="old"),
@@ -401,6 +364,10 @@ def test_closed_loop(api, config, monkeypatch):
     assert runs == [["os1", "os2"], ["os2"], ["os2"]]
     events = client.get(url + "/events", params=q)
     assert "fixture-model-secret" not in events.text
+    prompts = client.get(url + "/prompts", params=q).json()
+    assert any("state" in row["body"]["reasons"] for row in prompts)
+    assert {row["iteration"] for row in prompts} == {0, 1, 2}
+    assert {row["body"]["phase"] for row in prompts} == {"collection", "analysis", "validation"}
     params = dict(**q, latest=True, limit=3)
     tail = client.get(url + "/events", params=params).json()
     previous = client.get(url + "/events", params={**params, "before": tail[0]["seq"]}).json()
@@ -431,7 +398,7 @@ def test_pause_during_warmup_and_again_while_reconnecting(api, config, monkeypat
     monkeypatch.setattr(FakeRemote, "status", status)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             await dispatch("start_benchmark", {})
             return "等待采集"
@@ -479,7 +446,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         software_revision="b" * 64,
     )
     task = db.new(spec, config.benchmarks[0].source_sha256)
-    task.update(phase="validation", pending_builds=["lib"])
+    task.update(phase="validation")
     actions = Actions(tmp_path / "private", config, SoftwareList(software=[]), set())
     building, deploying, installed = asyncio.Event(), asyncio.Event(), asyncio.Event()
     attempts = []
@@ -495,7 +462,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         await installed.wait()
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             await dispatch("build_deploy", dict(software="lib", kernel=False))
             return "已提交"
@@ -511,7 +478,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
         first.request("pause")
         await first.job
         snapshot = db.load(task["id"])
-        assert snapshot["status"] == "paused" and snapshot["pending_builds"] == ["lib"]
+        assert snapshot["status"] == "paused"
         second = Controller(db, snapshot, actions, None, [])
         second.begin()
         await deploying.wait()
@@ -532,7 +499,9 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     db = Journal(config.policy.state_dir)
     task = db.new(goals.TaskSpec(**body), "test")
     task.update(status="running")
-    actions = SimpleNamespace(root=db.root / task["id"], method=config.benchmarks[0])
+    actions = SimpleNamespace(
+        root=db.root / task["id"], method=config.benchmarks[0], sources=dict, connections=dict
+    )
 
     def controller(snapshot):
         return Controller(db, snapshot, actions, None, ["fixture-secret"])
@@ -575,12 +544,12 @@ def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
     prompts = []
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             prompts.append(prompt)
             if len(prompts) == 1:
                 await dispatch("write_memory", dict(category="分析发现", text="路径 A 较慢"))
-                db.record(task, "message", "优先排查路径 A")
+                db.record(task, "message", "优先排查路径 A，fixture-model-secret")
             elif len(prompts) == 2:
                 # Compaction during a turn that ends without requesting recovery.
                 on_compact()
@@ -592,7 +561,7 @@ def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
                 assert "get_task_context" in denied["error"]
                 restored = await dispatch("get_task_context", {})
                 assert restored["goal"] == body["goal"]
-                assert restored["guidance"] == ["先检查调度", "优先排查路径 A"]
+                assert restored["guidance"] == ["先检查调度", "优先排查路径 A，[已隐藏]"]
                 assert restored["memory"][-1]["text"] == "正在对比"
                 assert restored["rules"] == harness.RULES
             else:
@@ -607,10 +576,31 @@ def test_prompt_deltas_and_compaction_recovery(api, config, monkeypatch):
     initial, guidance, recovery, unchanged, after_tool = prompts
     for value in (body["goal"], body["context"], "先检查调度"):
         assert initial.count(value) == recovery.count(value) == 1
-    assert harness.RULES not in initial
-    assert guidance == '继续执行。\n新要求：["优先排查路径 A"]'
+    assert json.loads(initial.split("\n", 1)[1].split("\n新要求")[0])["rules"] == harness.RULES
+    assert guidance == '继续执行。\n新要求：["优先排查路径 A，[已隐藏]"]'
     assert "路径 A 较慢" in recovery and "优先排查路径 A" in recovery
     assert unchanged == after_tool == "继续执行。"
+    history = client.get(url + "/prompts", params=q)
+    assert "fixture-model-secret" not in history.text
+    rows = history.json()
+    assert [r["body"]["text"] for r in rows] == prompts
+    assert [r["body"]["reasons"] for r in rows] == [
+        ["initial", "guidance"],
+        ["guidance"],
+        ["restore"],
+        ["continue"],
+        ["continue"],
+    ]
+    assert client.get(url + "/prompts", params=dict(**q, latest=True, limit=2)).json() == rows[-2:]
+    assert (
+        client.get(url + "/prompts", params=dict(**q, before=rows[-2]["seq"])).json() == rows[:-2]
+    )
+    events = client.get(url + "/events", params=q).json()
+    summaries = [e for e in events if e["kind"] == "prompt"]
+    assert [e["seq"] for e in summaries] == [r["seq"] for r in rows]
+    assert all("text" not in e["body"] for e in summaries)
+    other = client.post(API + "/tasks", json=body).json()
+    assert client.get(API + "/tasks/" + other["id"] + "/prompts", params=q).json() == []
 
 
 def test_prompt_delivery_survives_failed_turn_and_restart(api, monkeypatch):
@@ -620,7 +610,7 @@ def test_prompt_delivery_survives_failed_turn_and_restart(api, monkeypatch):
     prompts = []
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             prompts.append(prompt)
             if len(prompts) == 2:
@@ -638,13 +628,16 @@ def test_prompt_delivery_survives_failed_turn_and_restart(api, monkeypatch):
         assert wait(client, url, q, "blocked")["handled"] == expected
     assert prompts[1] == prompts[2] == '继续执行。\n新要求：["改用中位数"]'
     assert prompts[3] == "继续执行。"
+    rows = client.get(url + "/prompts", params=q).json()
+    assert [r["body"]["text"] for r in rows] == prompts
+    assert rows[1]["body"]["reasons"] == rows[2]["body"]["reasons"] == ["resume", "guidance"]
 
 
 def test_pause_guidance_resume_and_stop(api, monkeypatch):
     client, body, q = api
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             if "测试补充" in prompt:
                 return "BLOCKED: 请核验"
@@ -807,6 +800,11 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
 
     requests = []
     calls = []
+    events_seen = []
+
+    async def ask(request, cancelled):
+        assert request.questions[0]["id"] == "q1"
+        return dict(answers=[dict(id="q1", selected=[], custom="native-answer")])
 
     async def respond(reader, writer):
         headers = (await reader.readuntil(b"\r\n\r\n")).decode()
@@ -817,19 +815,28 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
         )
         body = json.loads(await reader.readexactly(int(length)))
         requests.append(body)
-        tool = len(requests) in {1, 3}
+        tools = {
+            1: ("mcp__autobench__get_task_context", {}),
+            2: (
+                "bash",
+                dict(description="Write a local test fixture", command="printf native > ../probe"),
+            ),
+            3: ("ask_user_question", dict(questions=[dict(id="q1", question="test?")])),
+            5: ("mcp__autobench__get_task_context", {}),
+        }
+        tool, arguments = tools.get(len(requests), (None, {}))
         block = (
             dict(
                 type="tool_use",
                 id=f"tool_{len(requests)}",
-                name="mcp__autobench__get_task_context",
+                name=tool,
                 input={},
             )
             if tool
             else dict(type="text", text="")
         )
         delta = (
-            dict(type="input_json_delta", partial_json="{}")
+            dict(type="input_json_delta", partial_json=json.dumps(arguments))
             if tool
             else dict(type="text_delta", text="OK")
         )
@@ -855,7 +862,7 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
             ),
             dict(type="message_stop"),
         ]
-        if len(requests) == 4:
+        if len(requests) == 6:
             # Drop the resumed session's stream after the tool ran, before message_stop.
             events = events[:3]
         stream = "".join(
@@ -878,30 +885,34 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
         )
         async with asyncio.timeout(35):
             for resume in (False, True):
-                async with harness.session(settings, tmp_path, "test", dispatch, resume) as agent:
+                async with harness.session(
+                    settings,
+                    tmp_path,
+                    "test",
+                    dispatch,
+                    resume,
+                    on_question=ask,
+                    on_tool=lambda key, event: events_seen.append(event),
+                ) as agent:
                     assert await agent("hello") == "OK"
+            # Model settings test is independent and cannot execute local tools.
+            assert await harness.ask(settings, "test connection") == "OK"
     assert calls == [("get_task_context", {})] * 2
-    assert len(requests) == 5
-    assert requests[4]["messages"] == requests[3]["messages"]
+    assert (tmp_path / "probe").read_text() == "native"
+    assert any(e["type"] == "tool/call" and e["data"]["name"] == "bash" for e in events_seen)
+    assert "native-answer" in json.dumps(requests[3]["messages"])
+    assert len(requests) == 8
+    assert not requests[-1].get("tools")
+    assert requests[6]["messages"] == requests[5]["messages"]
     assert "fixture-goal" in json.dumps(requests[2]["messages"])
-    assert "AutoBench 性能工程师" in json.dumps(requests[0]["system"], ensure_ascii=False)
-    names = [t["name"] for t in requests[0]["tools"]]
-    assert "mcp__autobench__start_benchmark" in names
-    assert not set(names).intersection({"bash", "pwsh", "read_image"})
-    for request in (requests[0], requests[2]):
-        descriptions = {
-            tool["name"].removeprefix("mcp__autobench__"): tool["description"]
-            for tool in request["tools"]
-            if tool["name"].startswith("mcp__autobench__")
-        }
-        assert set(descriptions) == set(tool_policy.COMMON).union(*tool_policy.STEPS.values())
-        for name, description in descriptions.items():
-            assert tool_policy.scope(name) in description
-        assert tool_policy.scope("get_benchmark_method") == "analysis"
-        assert tool_policy.scope("start_benchmark") == "collection、validation"
-        system = json.dumps(request["system"], ensure_ascii=False)
-        for phase in tool_policy.PHASES:
-            assert tool_policy.phase_guide(phase) in system
+    for request in (requests[0], requests[4]):
+        names = {tool["name"] for tool in request["tools"]}
+        assert {"bash", "read", "write", "edit", "web_search", "subagent"} <= names
+        assert {
+            n.removeprefix("mcp__autobench__") for n in names if n.startswith("mcp__autobench__")
+        } == set(tool_policy.TOOLS)
+        assert "mcp__autobench__apply_patch" not in names
+        assert "mcp__autobench__inspect_source" not in names
 
 
 async def test_reboot_kernel_even_if_grub_id_unchanged(tmp_path, config, monkeypatch):
@@ -951,7 +962,7 @@ def test_interrupted_task_reuses_run_and_requires_unchanged_config(
     monkeypatch.setattr(services, "execute_run", no_execute)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             return "BLOCKED: 核对"
 
@@ -1086,7 +1097,7 @@ async def test_system_mismatch_recovery(api, config, monkeypatch, performance_ta
     calls = performance_target / "calls"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             op = task["operation"]
             if not op:
@@ -1163,7 +1174,7 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
         params["verify_command"] = "grep -x wrong new.conf || exit 3"
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
             if context["operation"]:
@@ -1200,7 +1211,7 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
 
 
 @pytest.mark.parametrize("mismatch", [False, True])
-def test_build_candidate_and_artifacts(
+def test_build_original_source_and_legacy_artifacts(
     api, config, monkeypatch, tmp_path, performance_target, mismatch
 ):
     from test_scheduler import World
@@ -1231,32 +1242,21 @@ def test_build_candidate_and_artifacts(
     body.update(software=["lib"], software_revision=revision(text), initial=key)
 
     @asynccontextmanager
-    async def session(settings, root, key, dispatch, resume, *, on_compact):
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
         async def run(prompt):
             context = await dispatch("get_task_context", {})
-            if context["phase"] == "analysis":
-                await dispatch(
-                    "submit_proposal",
-                    dict(
-                        evidence="perf",
-                        hypothesis="h",
-                        changes="c",
-                        benefit="b",
-                        risks="r",
-                        verification="v",
-                    ),
+            assert context["sources"]["lib"]["source_dir"] == str(source)
+            if not context["operation"]:
+                assert "error" in await dispatch("apply_patch", {})
+                assert "error" in await dispatch(
+                    "build_deploy", dict(software="other", kernel=False)
                 )
-                await dispatch(
-                    "apply_patch",
-                    dict(
-                        software="lib",
-                        patch="--- a/file\n+++ b/file\n@@ -1 +1 @@\n-hello\n+updated\n",
-                    ),
-                )
+                (source / "file").write_text("updated\n")
+                await dispatch("build_deploy", dict(software="lib", kernel=False))
             elif recovery := context.get("system_recovery"):
                 assert recovery["tool"] == "build_deploy" and recovery["system"] == TARGET
                 await dispatch("switch_system", dict(system=TARGET))
-            elif context["pending_builds"]:
+            elif context["operation"]["tool"] == "switch_system":
                 await dispatch("build_deploy", dict(software="lib", kernel=False))
             else:
                 return "BLOCKED: 完成部署"
@@ -1272,7 +1272,240 @@ def test_build_candidate_and_artifacts(
     if mismatch:
         assert world.events == [("host1", "switch")]
     assert (performance_target / "installed").read_text() == "installed\n"
-    assert (source / "file").read_text() == "hello\n"
-    name = client.get(url + "/artifacts", params=q).json()[0]["body"]["file"]
-    assert "+updated" in client.get(url + "/artifacts/" + name, params=q).text
+    assert (source / "file").read_text() == "updated\n"
+    assert (source / "built").is_dir()
+    assert not (source / ".git").exists()
+    assert not client.get(url + "/artifacts", params=q).json()
+    artifacts = Journal(config.policy.state_dir).root / task["id"] / "artifacts"
+    artifacts.mkdir()
+    name = "iteration-1-" + "a" * 32 + ".patch"
+    (artifacts / name).write_text("old patch")
+    assert client.get(url + "/artifacts/" + name, params=q).text == "old patch"
     assert client.get(url + "/artifacts/config.yaml", params=q).status_code == 404
+
+
+def test_git_sync_requires_commit_only_for_included_sources(tmp_path):
+    import subprocess
+
+    from autobench import source_sync
+
+    source = tmp_path / "repo" / "subdirectory"
+    source.mkdir(parents=True)
+    staging = tmp_path / "sync"
+    staging.mkdir()
+
+    def git(*args):
+        return (
+            subprocess.check_output(
+                ["git", "-c", "user.name=example", "-c", "user.email=test@example.org", *args],
+                cwd=source.parent,
+            )
+            .decode()
+            .strip()
+        )
+
+    def inventory(method="git"):
+        return source_sync.inventory(
+            source,
+            staging,
+            "id",
+            ["out", "*.log"],
+            {source / "private"},
+            False,
+            method,
+            require_clean_git=True,
+        )
+
+    git("init", "-q")
+    (source / "main").write_text("base")
+    git("add", ".")
+    git("commit", "-qm", "base")
+    (source / "out").mkdir()
+    for path in [
+        source / "out/file",
+        source / "build.log",
+        source / "private",
+        source.parent / "other",
+    ]:
+        path.write_text("ignored")
+    assert inventory()[2] == git("rev-parse", "HEAD")
+    (source / "main").write_text("candidate")
+    with pytest.raises(source_sync.UncommittedChanges, match="main"):
+        inventory()
+    assert set(inventory("rsync")[0]) == {"main"}
+    git("add", "subdirectory/main")
+    with pytest.raises(source_sync.UncommittedChanges):
+        inventory()
+    git("commit", "-qm", "modified")
+    (source / "new").touch()
+    with pytest.raises(source_sync.UncommittedChanges, match="new"):
+        inventory()
+    git("add", "subdirectory/new")
+    git("commit", "-qm", "added")
+    changed, _, sha = inventory()
+    assert set(changed) == {"main", "new"} and sha == git("rev-parse", "HEAD")
+    (source / "main").unlink()
+    with pytest.raises(source_sync.UncommittedChanges):
+        inventory()
+
+
+def test_native_activity_and_question_bridge(api, monkeypatch):
+    from threading import Event
+
+    client, body, q = api
+    key = client.post(API + "/tasks", json=body).json()["id"]
+    url = API + "/tasks/" + key
+    prompts = []
+    answered = Event()
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+        async def run(prompt):
+            prompts.append(prompt)
+            if len(prompts) <= 4:
+                call = str(len(prompts))
+                on_tool(
+                    key,
+                    dict(
+                        type="tool/call",
+                        data=dict(
+                            callId=call,
+                            name="bash",
+                            arguments='{"command":"echo fixture-model-secret"}',
+                        ),
+                    ),
+                )
+                on_tool(key, dict(type="tool/result", data=dict(message=dict(toolCallId=call))))
+                on_tool(
+                    key,
+                    dict(
+                        type="tool/call", data=dict(callId=call, name="mcp__autobench__read_memory")
+                    ),
+                )
+                return "分析"
+            request = SimpleNamespace(
+                request_id="r",
+                questions=[
+                    dict(
+                        id="q",
+                        question="指标？",
+                        options=[dict(label="cycles"), dict(label="time")],
+                    )
+                ],
+            )
+            reply = await on_question(request, Event())
+            assert reply == {"answers": [dict(id="q", selected=["cycles"])]}
+            answered.set()
+            await on_question(
+                SimpleNamespace(request_id="second", questions=request.questions), Event()
+            )
+            return "不会执行"
+
+        yield run
+
+    monkeypatch.setattr(harness, "session", session)
+    assert client.post(url + "/start", params=q, json={"authorized": True}).is_success
+
+    def question(request_id):
+        for _ in range(200):
+            current = client.get(url, params=q).json()
+            if (current.get("question") or {}).get("id") == request_id:
+                return current["question"]
+            time.sleep(0.01)
+        pytest.fail(str(current))
+
+    assert question("r")["questions"][0]["question"] == "指标？"
+    assert prompts[1:] == ["继续执行。"] * 4
+    events = client.get(url + "/events", params=q)
+    assert "fixture-model-secret" not in events.text
+    tools = [r["body"] for r in events.json() if r["kind"] == "tool"]
+    assert len(tools) == 4 and all(t["tool"] == "bash" for t in tools)
+
+    def send(request, selected):
+        return client.post(
+            url + "/answers",
+            params=q,
+            json=dict(request_id=request, answers=[dict(id="q", selected=selected)]),
+        )
+
+    assert not send("stale", ["cycles"]).is_success
+    assert not send("r", []).is_success
+    assert not send("r", ["cycles", "time"]).is_success
+    assert send("r", ["cycles"]).is_success
+    assert answered.wait(2)
+    question("second")
+    assert not send("r", ["time"]).is_success
+    assert client.post(url + "/pause", params=q, json={}).is_success
+    assert wait(client, url, q, "paused")["question"] is None
+    assert not send("second", ["cycles"]).is_success
+
+
+async def test_migrate_legacy_source_and_restart_after_git_rejection(
+    api, config, monkeypatch, tmp_path
+):
+    from autobench import remote_build, source_sync
+    from autobench.build_deploy import SoftwareList
+    from autobench.performance.controller import Controller
+
+    _, body, _ = api
+    db = Journal(config.policy.state_dir)
+    spec = goals.TaskSpec(**body, software=["lib"], software_revision="a" * 64)
+    task = db.new(spec, "digest")
+    task.pop("harness_profile")
+    task.update(
+        phase="analysis",
+        status="blocked",
+        session=True,
+        prompt_state={"phase": "analysis"},
+        pending_builds=["lib"],
+        operation=dict(tool="apply_patch", status="failed", id="old"),
+    )
+    source = tmp_path / "original"
+    source.mkdir()
+    (source / "file").write_text("existing edits")
+    package = Software(source_dir=str(source), name="lib", build_command="true")
+    actions = Actions(db.root / task["id"], config, SoftwareList(software=[package]), set())
+    legacy = actions.root / remote_build.key("lib")
+    legacy.mkdir()
+    (legacy / "file").write_text("previous candidate")
+    db.record(task, "memory", dict(category="环境事实", text="legacy evidence"))
+    controller = Controller(db, task, actions, None, [])
+    attempts = []
+
+    async def build(name, op, progress, resume):
+        attempts.append(name)
+        if len(attempts) <= 4:
+            raise source_sync.UncommittedChanges("请先提交修改")
+        progress(git_commit="d" * 40)
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, *, on_compact, on_question, on_tool):
+        assert not resume
+
+        async def run(prompt):
+            if not attempts:
+                assert "legacy evidence" in prompt
+                ctx = await dispatch("get_task_context", {})
+                assert ctx["sources"]["lib"]["source_dir"] == str(source)
+                assert ctx["sources"]["lib"]["legacy_copy"] == str(legacy)
+            elif len(attempts) > 4:
+                assert "d" * 40 in prompt
+                controller.request("pause")
+                return "完成"
+            else:
+                assert "请先提交修改" in prompt
+            assert "operation_id" in await dispatch(
+                "build_deploy", dict(software="lib", kernel=False)
+            )
+            return "等待"
+
+        yield run
+
+    monkeypatch.setattr(actions, "build", build)
+    monkeypatch.setattr(harness, "session", session)
+    controller.begin()
+    await asyncio.wait_for(controller.job, 5)
+    assert task["status"] == "paused", task["error"]
+    assert task["session"] and task["harness_profile"] == "sdk"
+    assert (source / "file").read_text() == "existing edits"
+    assert (legacy / "file").read_text() == "previous candidate"
