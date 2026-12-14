@@ -615,6 +615,7 @@ def grub_boot_menu(boot_entry, loaders=None):
                         "selectors",
                         "selectable",
                         "signature",
+                        "kernel",
                         "matches_boot",
                         "same_os",
                     )

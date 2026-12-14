@@ -14,7 +14,9 @@ from conftest import assert_no_removed_outputs, source_archive
 
 from autobench import remote_runner as rr
 from autobench.adapters import get_adapter
+from autobench.build_deploy import SoftwareList
 from autobench.config import inspect_archive
+from autobench.performance.actions import Actions
 
 
 def manifest_for(config, tmp_path, job_id="a" * 32, build_id=None, *, warmup=None, init=None):
@@ -424,6 +426,21 @@ def test_grub_traditional_discovery_selects_default_for_current_linux(grub_host,
     assert rr.resolve_grub_entry(menu["entries"], "Older versions>0")["matches_boot"]
     assert not rr.resolve_grub_entry(menu["entries"], "new")["matches_boot"]
     assert not rr.resolve_grub_entry(menu["entries"], "setup")["selectable"]
+
+
+async def test_performance_kernel_candidates_from_grub_menu(config, grub_host, monkeypatch):
+    class Remote:
+        async def probe(self, *, grub, grub_boot_entry):
+            assert grub and grub_boot_entry == "0001"
+            menu, _, _ = rr.grub_boot_menu(grub_boot_entry)
+            return {"efi": {"current": "0001"}, "grub": menu}
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", lambda *args: Remote())
+    actions = Actions(config.policy.state_dir, config, SoftwareList(software=[]), set())
+    assert await actions.kernels("host1/os1") == [
+        {"id": "new", "kernel": "/vmlinuz-new", "current": False},
+        {"id": "advanced>old", "kernel": "/vmlinuz-old", "current": True},
+    ]
 
 
 def test_grub_bls_entries_match_kernel_with_extra_boot_arguments(grub_host):
