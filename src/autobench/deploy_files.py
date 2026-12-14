@@ -13,7 +13,7 @@ import asyncssh
 from pydantic import Field, field_validator
 
 from autobench.config import Model
-from autobench.errors import ConnectionLost, RemoteError
+from autobench.errors import ConnectionLost, RemoteError, UncertainSubmission
 from autobench.remote_build import COMMAND_TIMEOUT, RemoteBuild, rpc
 
 HOME_PREFIXES = ("~", "$HOME", "${HOME}")
@@ -127,6 +127,8 @@ async def pipe_archive(sender, receiver, progress):
             await source_log
             if sender.returncode != 0:
                 raise RemoteError(f"构建端 tar 打包失败，退出码 {sender.returncode}")
+        if receiver.returncode is None:
+            raise UncertainSubmission("未收到目标端解压退出码，请核对已传输文件")
         if receiver.returncode != 0:
             raise RemoteError(f"目标端创建目录或解压失败，退出码 {receiver.returncode}")
         if sent is None:
@@ -143,7 +145,7 @@ async def pipe_archive(sender, receiver, progress):
                 if receiver.returncode is None:
                     raise ConnectionLost()
         except (TimeoutError, OSError, asyncssh.Error, ConnectionLost) as exc:
-            raise RemoteError("无法确认文件解压已停止，请检查目标系统") from exc
+            raise UncertainSubmission("无法确认文件解压已停止，请检查目标系统") from exc
         raise
     finally:
         for task in tasks:
@@ -182,9 +184,9 @@ async def transfer_files(
                             ) as receiver:
                                 size = await pipe_archive(sender, receiver, progress)
                 except TimeoutError as exc:
-                    raise RemoteError(f"{label} 传输超过 24 小时，已停止部署") from exc
+                    raise UncertainSubmission(f"{label} 传输超时，请核对已传输文件") from exc
                 except RemoteError as exc:
                     raise RemoteError(f"{label} {exc}") from exc
                 progress(chunk=f"传输完成，压缩后 {size} 字节\n".encode())
     except ConnectionLost as exc:
-        raise RemoteError(f"部署文件传输中断：{exc}") from exc
+        raise UncertainSubmission(f"部署文件传输中断：{exc}") from exc

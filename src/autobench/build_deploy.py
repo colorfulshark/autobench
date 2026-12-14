@@ -15,7 +15,14 @@ from pydantic import Field, field_validator, model_validator
 
 from autobench.config import Config, Machine, Model, System
 from autobench.deploy_files import DeployFile, transfer_files
-from autobench.errors import ConnectionLost, Paused, RemoteError, TargetMismatch
+from autobench.errors import (
+    ChecksumError,
+    ConnectionLost,
+    Paused,
+    RemoteError,
+    TargetMismatch,
+    UncertainSubmission,
+)
 from autobench.remote_build import COMMAND_TIMEOUT, Builder, RemoteBuild
 from autobench.scheduler import SystemSwitcher
 from autobench.source_sync import SyncMethod
@@ -178,6 +185,34 @@ async def prepare_target(
     return target, verified
 
 
+async def retry_target_lock(config, target, probe, operation, progress):
+    """Retry only connection and reservation. The remote lock checks the original boot ID."""
+    entered = False
+
+    async def locked(connection):
+        nonlocal entered
+        entered = True
+        await operation(connection)
+
+    async def attempt():
+        try:
+            await target.deploy_with_lock(target.root(probe), probe["boot_id"], locked)
+        except (ConnectionLost, ChecksumError) as exc:
+            if entered:
+                # Also covers the race where the lock channel closes before the
+                # command channel reports its exit code. Never replay the callback.
+                raise UncertainSubmission(f"远端操作期间通信中断：{exc}") from exc
+            progress(phase="reconnecting", retry_error=str(exc))
+            raise
+
+    try:
+        await SystemSwitcher(config).retry(attempt)
+    except Paused as exc:
+        if entered:
+            raise
+        raise RemoteError(f"重连超时，未执行远端操作：{exc}") from exc
+
+
 async def execute(
     config: Config,
     software: Software,
@@ -187,6 +222,8 @@ async def execute(
     remote: RemoteBuild | None = None,
     protected: set[Path] | None = None,
     resume: bool = False,
+    *,
+    retry_connections: bool = False,
 ) -> None:
     commands = software.commands(action)
 
@@ -214,7 +251,10 @@ async def execute(
             if remote:
                 progress(phase="connecting")
                 expected = remote.run_id
-                await remote.latest()
+                if retry_connections:
+                    await SystemSwitcher(config).retry(remote.latest)
+                else:
+                    await remote.latest()
                 if action != "deploy" and remote.run_id != expected:
                     raise RemoteError("远程工作目录已被其他构建更新，已停止部署")
             with machine_lock(directory, machine.id):
@@ -245,6 +285,9 @@ async def execute(
                         )
                         check_status("部署", status)
 
+                if retry_connections:
+                    await retry_target_lock(config, target, verified, deploy, progress)
+                    continue
                 try:
                     await target.deploy_with_lock(
                         target.root(verified), verified["boot_id"], deploy

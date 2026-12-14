@@ -15,6 +15,10 @@ from autobench.storage import private_dir
 MCP_RULES = """AutoBench MCP 同步返回操作结果，冲突操作自动排队。收到结果后可在同一轮继续调用工具。
 start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id，超时或断线重试必须
 复用原 request_id 和参数，勿换 ID 重复提交。结果不明时先用 get_task_context 核对操作。
+工具返回 failed 时检查 error、退出码、日志和运行记录，自行诊断修复后继续。确定已失败的作业
+修复后另用新 request_id 发起新作业。unknown 表示结果未知，先按 instruction 核实，不盲目重放。
+resume_required 表示原作业可能仍在运行，只能用原请求恢复跟踪。其他命令中断时先只读核实现场。
+仅在确实无法继续时才请求人工干预。
 预设基线采集和正式复测直接调用 start_benchmark，AutoBench 按配置自动切换并核验系统。
 关联软件直接调用 build_deploy，构建成功后 AutoBench 在部署前自动核对并按需切换目标 EFI 启动项。
 两者均无需预先准备诊断环境或调用 switch_system。system_recovery 只针对远程诊断和配置操作。

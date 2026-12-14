@@ -26,6 +26,19 @@ from autobench.errors import (
 from autobench.storage import private_dir
 
 
+def connection_reason(exc):
+    """Only report known transport causes, never raw peer or credential data."""
+    if isinstance(exc, TimeoutError):
+        return "超时"
+    if isinstance(exc, ConnectionRefusedError):
+        return "连接被拒绝"
+    if isinstance(exc, ConnectionResetError):
+        return "连接被重置"
+    if isinstance(exc, (asyncssh.ConnectionLost, BrokenPipeError)):
+        return "连接中断"
+    return "通信异常"
+
+
 class SSHClient:
     """SSH RPCs using the configured authentication and host-key policy."""
 
@@ -86,6 +99,7 @@ class SSHClient:
                     kwargs["sock"] = sock
                     stage = "SSH connection through SOCKS5 proxy"
                 connection = await asyncssh.connect(**kwargs)
+            stage = "SSH session"
             async with connection:
                 yield connection
         except (
@@ -105,7 +119,9 @@ class SSHClient:
         except (ProxyError, ProxyConnectionError, ProxyTimeoutError) as exc:
             raise ConnectionLost(f"SOCKS5 proxy connection failed for {self.label}") from exc
         except (asyncssh.Error, OSError, asyncio.TimeoutError) as exc:
-            raise ConnectionLost(f"{stage} unavailable for {self.label}") from exc
+            raise ConnectionLost(
+                f"{stage} unavailable for {self.label}（{connection_reason(exc)}）"
+            ) from exc
         finally:
             if sock is not None:
                 sock.close()
@@ -187,7 +203,12 @@ class RemoteClient(SSHClient):
         argv = ["python3", "-c", self.source, "deployment-lock", json.dumps(payload)]
         async with self.connection() as connection:
             async with await connection.create_process(shlex.join(argv)) as process:
-                line = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+                try:
+                    line = await asyncio.wait_for(process.stdout.readline(), timeout=15)
+                except TimeoutError as exc:
+                    raise ConnectionLost("等待远端操作锁超时") from exc
+                if not line:
+                    raise ConnectionLost("获取远端操作锁时连接中断")
                 try:
                     reply = json.loads(line)
                 except ValueError as exc:
@@ -206,14 +227,17 @@ class RemoteClient(SSHClient):
                         raise ConnectionLost("部署期间与目标系统失去连接")
                     await command
                     process.stdin.write_eof()
-                    await asyncio.wait_for(disconnected, timeout=15)
+                    try:
+                        await asyncio.wait_for(disconnected, timeout=15)
+                    except TimeoutError as exc:
+                        raise ConnectionLost("命令已结束，等待远端操作锁释放超时") from exc
                 finally:
                     command.cancel()
                     disconnected.cancel()
                     result, _ = await asyncio.gather(command, disconnected, return_exceptions=True)
                     with suppress(OSError, asyncssh.Error):
                         process.stdin.write_eof()
-                    if isinstance(result, RemoteError):
+                    if isinstance(result, (RemoteError, UncertainSubmission)):
                         raise result
 
     async def run_deploy_command(
@@ -248,13 +272,15 @@ class RemoteClient(SSHClient):
                                 if process.returncode is None:
                                     raise ConnectionLost()
                         except (TimeoutError, OSError, asyncssh.Error, ConnectionLost) as exc:
-                            raise RemoteError("无法确认部署命令已停止，请检查目标系统") from exc
+                            raise UncertainSubmission(
+                                "无法确认部署命令已停止，请检查目标系统"
+                            ) from exc
                         raise
                     if process.returncode is None:
                         raise ConnectionLost("未收到测试系统的部署命令退出码")
                     return process.returncode
         except TimeoutError as exc:
-            raise RemoteError("等待部署命令结束超时，请检查测试系统状态") from exc
+            raise UncertainSubmission("等待远端命令结束超时，请检查测试系统状态") from exc
 
     @staticmethod
     def payload(job_id: str, directory: str) -> dict:

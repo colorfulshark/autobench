@@ -115,6 +115,7 @@ class Actions:
                 op["id"],
                 progress,
                 require_clean_git=True,
+                retry_connect=SystemSwitcher(self.config).retry,
             )
             if resume:
                 remote.root = PurePosixPath(op["work_dir"]).parent
@@ -127,13 +128,17 @@ class Actions:
             remote,
             self.protected,
             resume,
+            retry_connections=True,
         )
 
     async def kernels(self, system):
         machine, target = self.systems[system]
         with machine_lock(self.config.policy.state_dir, machine.id):
-            client = SystemSwitcher(self.config).client(machine, target)
-            probe = await client.probe(grub=True, grub_boot_entry=target.boot_entry)
+            switcher = SystemSwitcher(self.config)
+            client = switcher.client(machine, target)
+            probe = await switcher.retry(
+                lambda: client.probe(grub=True, grub_boot_entry=target.boot_entry)
+            )
             if probe["efi"].get("current") != target.boot_entry:
                 raise ValueError("部署后未能核验目标系统")
             return [
@@ -147,13 +152,13 @@ class Actions:
         if not switching and tool not in SYSTEM_OPERATIONS:
             raise ValueError("此工具不执行远程操作")
         machine, target = self.systems[system]
+        switcher = SystemSwitcher(self.config)
         with machine_lock(self.config.policy.state_dir, machine.id):
             candidate = args.get("candidate_grub")
             if candidate:
                 target = target.model_copy(update={"grub_entry": candidate})
                 # Require a verified, selectable entry, including on a shared EFI installation.
-                switcher = SystemSwitcher(self.config)
-                _, probe = await switcher.find_current(machine, target)
+                _, probe = await switcher.retry(lambda: switcher.find_current(machine, target))
                 switcher.grub_target(machine, target, probe)
             client, probe = await build_deploy.prepare_target(
                 self.config,
@@ -167,7 +172,7 @@ class Actions:
                 if candidate:
                     self.systems[system][1].grub_entry = candidate
                 return dict(system=system, boot_id=probe["boot_id"], grub=target.grub_entry)
-            progress(phase="executing")
+            progress(phase="connecting")
             root = client.root(probe)
             method = self.method
             work = PurePosixPath(root) / "performance" / self.root.name
@@ -175,6 +180,7 @@ class Actions:
 
             async def execute(connection):
                 async def run(script, env=None, timeout=1800):
+                    progress(phase="executing")
                     data = bytearray()
 
                     total = 0
@@ -212,8 +218,10 @@ class Actions:
                     job = work / "jobs" / build_id
                     sample = uuid4().hex
                     archive = str(job / "source.tar")
-                    await client.upload(method.source_archive, archive)
-                    await client.upload(Path(remote_runner.__file__), str(job / "runner.py"))
+                    await switcher.retry(lambda: client.upload(method.source_archive, archive))
+                    await switcher.retry(
+                        lambda: client.upload(Path(remote_runner.__file__), str(job / "runner.py"))
+                    )
                     manifest = dict(
                         build_id=build_id,
                         boot_id=boot,
@@ -259,5 +267,5 @@ class Actions:
                 else:
                     result.update(await run(args["command"]))
 
-            await client.deploy_with_lock(root, probe["boot_id"], execute)
+            await build_deploy.retry_target_lock(self.config, client, probe, execute, progress)
             return result

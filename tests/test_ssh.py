@@ -23,6 +23,52 @@ from autobench.ssh import RemoteClient, validate_inventory
 
 
 @pytest.mark.parametrize(
+    "error,reason",
+    [
+        (TimeoutError, "超时"),
+        (ConnectionResetError, "连接被重置"),
+        (ConnectionRefusedError, "连接被拒绝"),
+    ],
+)
+async def test_ssh_connect_diagnostics_hide_peer_details(config, monkeypatch, error, reason):
+    client = RemoteClient(config.machines[0], None, config.policy)
+    client.ssh.verify_host_key = False
+
+    async def fail(**kwargs):
+        raise error("private transport detail")
+
+    monkeypatch.setattr(asyncssh, "connect", fail)
+    with pytest.raises(ConnectionLost, match=reason) as failure:
+        await client.probe()
+    assert "private transport detail" not in str(failure.value)
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+async def test_ssh_lock_failure_precedes_command(config, monkeypatch, timeout):
+    client = RemoteClient(config.machines[0], None, config.policy)
+
+    async def readline():
+        if timeout:
+            raise TimeoutError
+        return ""
+
+    @asynccontextmanager
+    async def process():
+        yield SimpleNamespace(stdout=SimpleNamespace(readline=readline))
+
+    async def create_process(command):
+        return process()
+
+    @asynccontextmanager
+    async def connection():
+        yield SimpleNamespace(create_process=create_process)
+
+    monkeypatch.setattr(client, "connection", connection)
+    with pytest.raises(ConnectionLost, match="远端操作锁"):
+        await client.deploy_with_lock("/work", "boot", lambda _: pytest.fail("unexpected command"))
+
+
+@pytest.mark.parametrize(
     "action, stdout, exit_status, error, message",
     [
         ("switch", "", None, UncertainSubmission, "reboot acknowledgement"),
@@ -833,6 +879,43 @@ async def test_real_archives_omit_removed_outputs(
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
             assert set(archive.namelist()) == {f"{run_id}/{name}" for name in expected}
             assert not {PurePosixPath(name).name for name in archive.namelist()} & REMOVED_OUTPUTS
+
+
+@pytest.mark.parametrize("reply", ["", '{"pid":', "{}"])
+async def test_incomplete_build_acknowledgement_watches_original_job(config, tmp_path, reply):
+    from autobench.remote_build import Builder, RemoteBuild
+
+    calls = []
+
+    async def run(command, timeout):
+        calls.append(command)
+        stdout = (
+            json.dumps(dict(root="/build", dirty=False, manifest={}, tools=[]))
+            if len(calls) == 1
+            else reply
+        )
+        return SimpleNamespace(exit_status=0, stdout=stdout, stderr="")
+
+    @asynccontextmanager
+    async def connection():
+        yield SimpleNamespace(run=run)
+
+    async def upload(*args):
+        pass
+
+    async def watch(conn):
+        assert remote.submitted and str(remote.job) == "/build/jobs/original"
+        return 0
+
+    builder = Builder(name="builder", ssh=config.machines[0].ssh)
+    remote = RemoteBuild(
+        builder, config.policy, tmp_path, SimpleNamespace(name="lib"), "original", lambda **kw: None
+    )
+    remote.client.connection = connection
+    remote.upload = upload
+    remote.watch = watch
+    assert await remote.run(tmp_path, set()) == 0
+    assert len(calls) == 2 and " start /build original " in calls[-1]
 
 
 async def test_remote_build_incremental_and_reconnect(ssh_server, tmp_path):

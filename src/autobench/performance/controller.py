@@ -6,12 +6,12 @@ import time
 from contextlib import closing
 from uuid import uuid4
 
-from autobench import services, source_sync
-from autobench.errors import AutoBenchError, TargetMismatch
+from autobench import services
+from autobench.errors import AutoBenchError, ConnectionLost, TargetMismatch, UncertainSubmission
 from autobench.performance import goals, harness, tool_policy
 from autobench.performance.actions import SYSTEM_OPERATIONS, method_info
 from autobench.performance.store import ACTIVE, scrub
-from autobench.storage import FileLock, Store, private_dir
+from autobench.storage import HISTORY_TERMINAL, FileLock, Store, private_dir
 
 # These handlers never suspend or change the active machine operation.
 CONCURRENT_TOOLS = {
@@ -23,6 +23,10 @@ CONCURRENT_TOOLS = {
     "write_memory",
 }
 JOB_TOOLS = {"start_benchmark", "build_deploy"}
+KERNEL_RECHECK = (
+    "内核已部署。请检查 GRUB 配置，调用 switch_system 核验目标系统（不传 candidate_grub）"
+    "并重新查询候选内核，无需重复部署。"
+)
 
 
 def configuration_error(result):
@@ -48,6 +52,15 @@ def configuration_error(result):
     return ""
 
 
+def before_command(op):
+    phase = op.get("phase")
+    if op["tool"] == "build_deploy":
+        return phase in {"connecting", "checking"} or (
+            phase == "reconnecting" and "exit_code" in op
+        )
+    return op["tool"] in SYSTEM_OPERATIONS and phase in {"checking", "connecting", "reconnecting"}
+
+
 def resumable(op):
     """Only detach operations with a durable ID and a recovery path."""
     if op["tool"] == "start_benchmark":
@@ -56,6 +69,8 @@ def resumable(op):
         op["tool"] == "build_deploy"
         and op.get("submitted")
         and op.get("work_dir")
+        and "exit_code" not in op
+        and op.get("recoverable", True)
         and op.get("phase") in {"building", "reconnecting", "syncing"}
     )
 
@@ -254,7 +269,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=4,
+            mcp_rules_version=5,
             progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
@@ -291,7 +306,9 @@ class Controller:
                 # results and kernel candidates are already in the state delta.
                 op = t["operation"]
                 data["operation"] = {
-                    k: op[k] for k in ("id", "tool", "status", "run_id", "error") if k in op
+                    k: op[k]
+                    for k in ("id", "tool", "status", "run_id", "error", "instruction")
+                    if k in op
                 }
                 if request_id := op.get("params", {}).get("request_id"):
                     data["operation"]["request_id"] = request_id
@@ -300,7 +317,9 @@ class Controller:
                         k: v for k, v in op["result"].items() if k != "kernel_candidates"
                     }
             data = self.clean(data)
-        if self.resuming and t["phase"] != "collection" and not t.get("pending_assessment"):
+        if self.resuming and (t["operation"] or {}).get("resume_required"):
+            text += t["operation"]["instruction"]
+        elif self.resuming and t["phase"] != "collection" and not t.get("pending_assessment"):
             if state["system_recovery"]:
                 data["system_recovery"] = self.clean(state["system_recovery"])
             else:
@@ -352,17 +371,23 @@ class Controller:
         return [s for s in self.spec.systems if s not in self.t["baseline"]]
 
     def progress(self, chunk=None, **fields):
+        op = self.t["operation"]
+        if self.t["status"] in {"pausing", "stopping"} and before_command(op):
+            # A lock callback can already be scheduled when pause is requested.
+            raise asyncio.CancelledError
         if chunk:
             self.output.extend(chunk)
             del self.output[:-65536]
-        op = self.t["operation"]
+        reason = fields.pop("retry_error", None)
         fields = {
             k: v
             for k, v in fields.items()
-            if k in ("phase", "submitted", "work_dir", "exit_code", "git_commit")
+            if k in ("phase", "submitted", "work_dir", "exit_code", "git_commit", "recoverable")
         }
-        if any(op.get(k) != v for k, v in fields.items()):
+        if reason or any(op.get(k) != v for k, v in fields.items()):
             op.update(fields)
+            if reason:
+                fields["reason"] = reason
             self.db.save(self.t, "progress", self.clean(fields))
 
     def finish(self, status, error=""):
@@ -400,7 +425,7 @@ class Controller:
         if self.answer and not self.answer.done():
             self.answer.cancel()
         op = self.t["operation"]
-        if self.work and op["status"] == "running" and resumable(op):
+        if self.work and op["status"] == "running" and (resumable(op) or before_command(op)):
             # Stop the local scheduler/watcher, never request remote cancellation.
             self.work.cancel()
 
@@ -429,13 +454,21 @@ class Controller:
         ):
             self.require_switch(op)
             self.db.save(t, "state", self.switch_request())
-        if op and op["status"] == "failed" and op["tool"] == "start_benchmark" and op.get("run_id"):
-            # The run may have succeeded before local sample collection failed.
-            result = await self.benchmark(op, collect_only=True)
-            if result is not None:
-                op.pop("error", None)
-                op.update(status="completed", result=self.clean(result))
-                self.db.save(t, "result", self.clean(op))
+        if op and op["status"] == "failed" and resumable(op):
+            # Older controllers could label a disconnected watcher as failed.
+            if self.job_pending(op):
+                self.require_resume(op)
+            elif op["tool"] == "start_benchmark":
+                # The run may have succeeded before local sample collection failed.
+                try:
+                    result = await self.benchmark(op, collect_only=True)
+                except (AutoBenchError, ValueError, OSError) as exc:
+                    self.operation_failed(op, exc)
+                else:
+                    if result is not None:
+                        op.pop("error", None)
+                        op.update(status="completed", result=self.clean(result))
+            self.db.save(t, "result", self.clean(op))
             if t["status"] != "running":
                 return
         if op and op["status"] in {"running", "tracking_paused"}:
@@ -448,16 +481,14 @@ class Controller:
                 if t["status"] != "running":
                     return
             else:
-                op.update(
-                    status="unknown", error="上次操作结果未知，请人工核对后继续。不会自动重放。"
-                )
-                self.db.save(t, "result", self.clean(op))
-                raise ValueError(op["error"])
+                try:
+                    self.operation_failed(op, UncertainSubmission("上次操作中断，结果未知"))
+                finally:
+                    self.db.save(t, "result", self.clean(op))
         if t.get("kernel_candidates") == []:
-            t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
-            self.db.save(t)
-            if not t["kernel_candidates"]:
-                raise ValueError("请检查已部署内核的 GRUB 启动项")
+            # A failed post-deployment query must not prevent Harness from
+            # starting, diagnosing the host or retrying just the query.
+            self.memory("当前进度", KERNEL_RECHECK)
         if t["phase"] != "collection":
             return
         if self.spec.initial and not t.get("imported"):
@@ -581,10 +612,18 @@ class Controller:
         reply = dict(operation_id=op["id"], status=op["status"])
         if request_id := op["params"].get("request_id"):
             reply["request_id"] = request_id
-        for key in ("result", "error", "run_id", "exit_code"):
+        for key in (
+            "result",
+            "error",
+            "run_id",
+            "exit_code",
+            "phase",
+            "instruction",
+            "resume_required",
+        ):
             if key in op:
                 reply[key] = op[key]
-        if op.get("output") and op["status"] == "failed":
+        if op.get("output") and op["status"] in {"failed", "unknown"}:
             reply["output"] = op["output"][-4096:]
         if op.get("needs_switch"):
             reply["system_recovery"] = self.switch_request()
@@ -598,11 +637,11 @@ class Controller:
             )
         return reply
 
-    async def execute(self, op, params):
+    async def execute(self, op, params, recover=False):
         try:
-            await self.operate(op, params=params)
+            await self.operate(op, recover=recover, params=params)
         except Exception as exc:
-            # Fatal or uncertain operations still require human intervention.
+            # A failed boot transition or controller fault still needs intervention.
             # Stop new submissions before the next waiter acquires the gate.
             self.failure = self.clean(self.error(exc))
             self.wake.set()
@@ -665,6 +704,11 @@ class Controller:
             raise ValueError("系统未获授权")
         if "software" in p and p["software"] not in spec.software:
             raise ValueError("软件未获授权")
+        recover = False
+        if op and op.get("resume_required"):
+            if name != op["tool"] or self.clean(p) != op["params"]:
+                raise ValueError(op["instruction"])
+            recover = True
         if name in JOB_TOOLS:
             request_id = p.get("request_id")
             if not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128:
@@ -672,7 +716,7 @@ class Controller:
             if request_id != self.clean(request_id):
                 raise ValueError("请勿在 request_id 中使用敏感信息")
             previous = self.db.operation(t["id"], request_id=request_id)
-            if previous:
+            if previous and not recover:
                 if previous["tool"] != name or previous["params"] != self.clean(p):
                     raise ValueError("request_id 已用于其他操作，请核对原请求参数")
                 # Legacy builds could fail a system check before submission.
@@ -737,9 +781,11 @@ class Controller:
             self.db.save(t, "proposal", t["proposal"])
             self.memory("优化方案", t["proposal"])
             return dict(iteration=t["iteration"], **tool_policy.phase_context(t["phase"]))
-        if name == "start_benchmark":
+        if name == "start_benchmark" and not recover:
             if pending:
                 raise ValueError(tool_policy.ASSESSMENT)
+            if t.get("kernel_candidates") == []:
+                raise ValueError(KERNEL_RECHECK)
             if "kernel_candidates" in t:
                 raise ValueError("请通过 switch_system 启动并核验本轮部署的内核")
         if p.get("candidate_grub") and (
@@ -753,12 +799,17 @@ class Controller:
             if k not in {"candidate_grub", "description"} and isinstance(v, str)
         ):
             raise ValueError("操作内容不能为空")
-        op = dict(
-            id=uuid4().hex, tool=name, status="running", params=self.clean(p), started=time.time()
-        )
-        t["operation"] = op
-        self.db.save(t, "tool", op)
-        self.work = asyncio.create_task(self.execute(op, p))
+        if not recover:
+            op = dict(
+                id=uuid4().hex,
+                tool=name,
+                status="running",
+                params=self.clean(p),
+                started=time.time(),
+            )
+            t["operation"] = op
+            self.db.save(t, "tool", op)
+        self.work = asyncio.create_task(self.execute(op, p, recover))
         await asyncio.shield(self.work)
         # As with a prompt, acknowledge the delivered state on the next
         # agent action. A dropped response must still be recoverable.
@@ -777,6 +828,10 @@ class Controller:
                     op["status"] = "skipped"
                 return
             if recover:
+                for key in ("error", "instruction", "resume_required", "result", "output"):
+                    op.pop(key, None)
+                if name == "start_benchmark":
+                    op.pop("phase", None)
                 op["status"] = "running"
                 self.db.save(t)
             if name == "start_benchmark":
@@ -792,11 +847,9 @@ class Controller:
                 t["changes"].append(result.copy())
                 if p["kernel"]:
                     t["kernel_candidates"] = []
+                    op["result"] = self.clean(result)
                     self.db.save(t)
-                    t["kernel_candidates"] = await self.actions.kernels(self.spec.target)
-                    if not t["kernel_candidates"]:
-                        raise ValueError("未发现可核验的候选内核，请检查目标系统的 GRUB 配置")
-                    result["kernel_candidates"] = t["kernel_candidates"]
+                    await self.query_kernels(op, result)
             else:
                 system = p.get("system", self.spec.target)
                 result = await self.actions.remote(name, system, p, self.progress)
@@ -819,49 +872,97 @@ class Controller:
                 if p.get("candidate_grub"):
                     t["grub"] = p["candidate_grub"]
                     del t["kernel_candidates"]
+                elif (
+                    name == "switch_system"
+                    and system == self.spec.target
+                    and t.get("kernel_candidates") == []
+                ):
+                    await self.query_kernels(op, result)
                 if name == "apply_configuration":
                     t["changes"].append(self.clean(dict(command=p["command"], **result)))
                     if error := configuration_error(result):
                         self.record("configuration", result)
+                        op["result"] = self.clean(result)
                         raise ValueError(error)
                     t["deployed"].append("configuration")
                 if name == "prepare_benchmark" and not result["exit_code"]:
                     self.memory("环境事实", dict(system=system, **result))
+                if result.get("exit_code"):
+                    op.update(result=self.clean(result), exit_code=result["exit_code"])
+                    raise ValueError(f"{name} 命令失败，退出码 {result['exit_code']}")
             op.update(status="completed", result=self.clean(result))
         except asyncio.CancelledError:
-            if t["status"] not in {"pausing", "stopping"} or not resumable(op):
+            if t["status"] not in {"pausing", "stopping"}:
                 raise
-            op["status"] = "tracking_paused"
+            if before_command(op):
+                op["status"] = "skipped"
+            elif resumable(op):
+                op["status"] = "tracking_paused"
+            else:
+                raise
             return
         except Exception as exc:
             if isinstance(exc, TargetMismatch) and name in SYSTEM_OPERATIONS:
                 self.require_switch(op)
                 return
-            if name == "start_benchmark" and op.get("run_id"):
-                with closing(Store(self.db.state)) as store:
-                    if store.run(op["run_id"])["status"] not in {
-                        "failed",
-                        "cancelled",
-                        "succeeded",
-                    }:
-                        op.update(error=self.clean(self.error(exc)))
-                        raise
-            if name == "build_deploy" and op.get("submitted") and op.get("phase") == "reconnecting":
-                op.update(error=self.clean(self.error(exc)))
-                raise
-            op.update(status="failed", error=self.clean(self.error(exc)))
-            self.memory("失败经验", dict(tool=name, reason=op["error"]))
-            # An unsubmitted dirty tree or a compiler exit is safe to correct.
-            # Do not replay ambiguous deployments or remote submissions.
-            if isinstance(exc, source_sync.UncommittedChanges) or (
-                name == "build_deploy" and op.get("phase") == "building" and op.get("exit_code")
-            ):
-                return
-            raise ValueError(op["error"]) from None
+            self.operation_failed(op, exc)
         finally:
-            if self.output:
+            if self.output and (name != "start_benchmark" or op["status"] != "completed"):
                 op["output"] = self.clean(self.output.decode(errors="replace"))
             self.db.save(t, "result", self.clean(op))
+
+    async def query_kernels(self, op, result):
+        self.progress(phase="checking")
+        try:
+            candidates = await self.actions.kernels(self.spec.target)
+            if not candidates:
+                raise ValueError("未发现可核验的候选内核")
+        except (AutoBenchError, ValueError, OSError):
+            op["instruction"] = KERNEL_RECHECK
+            raise
+        self.t["kernel_candidates"] = result["kernel_candidates"] = candidates
+
+    def job_pending(self, op):
+        if not resumable(op):
+            return False
+        if op["tool"] == "start_benchmark":
+            with closing(Store(self.db.state)) as store:
+                return store.run(op["run_id"])["status"] not in HISTORY_TERMINAL
+        return True
+
+    @staticmethod
+    def require_resume(op):
+        # Legacy tasks predate request IDs. Bind a receipt to the existing job.
+        if not op["params"].get("request_id"):
+            op["params"]["request_id"] = uuid4().hex
+        op.update(
+            status="unknown",
+            resume_required=True,
+            instruction=f"{op['tool']} 作业可能仍在运行。请先用 get_task_context 核对 operation，"
+            "使用原 request_id 和全部原参数恢复跟踪，禁止换 ID 重复提交。",
+        )
+
+    def operation_failed(self, op, exc):
+        """Return tool failures to Harness while protecting unresolved remote work."""
+        name = op["tool"]
+        op.update(status="failed", error=self.clean(self.error(exc)))
+        if self.job_pending(op):
+            self.require_resume(op)
+        elif isinstance(exc, UncertainSubmission) or (
+            isinstance(exc, (ConnectionLost, TimeoutError))
+            and op.get("phase") in {"executing", "deploying", "transferring"}
+        ):
+            op.update(
+                status="unknown",
+                instruction="命令可能已执行，AutoBench 未重放。请先只读核实现状，再决定下一步，勿盲目重试。",
+            )
+        self.memory("失败经验", dict(tool=name, reason=op["error"], status=op["status"]))
+        # A failed boot transition requires reconciliation. Storage/controller
+        # faults also must not be treated as a routine remote tool failure.
+        if op.get("phase") == "switching" or not isinstance(
+            exc, (AutoBenchError, ValueError, OSError)
+        ):
+            raise ValueError(op["error"]) from None
 
     async def benchmark(self, op, *, collect_only=False):
         t = self.t
@@ -884,12 +985,47 @@ class Controller:
             status = store.run(run_id)["status"]
         if collect_only and status != "succeeded":
             return None
-        if status not in {"succeeded", "failed", "cancelled"}:
-            status = await services.execute_run(
-                run_id, self.db.state, report=lambda line: self.record("log", line)
-            )
+        if status not in HISTORY_TERMINAL:
+
+            def report(line):
+                self.record("log", line)
+                self.progress(chunk=(self.clean(line) + "\n").encode())
+
+            status = await services.execute_run(run_id, self.db.state, report=report)
         if status != "succeeded":
-            raise ValueError(f"运行 {run_id} 未成功（{status}），请检查运行记录")
+            failures = []
+            with closing(Store(self.db.state)) as store:
+                for job in store.jobs(run_id):
+                    if job["status"] in {"blocked", "pending", "succeeded"}:
+                        continue
+                    details = job["details"]
+                    if not details.get("remote_dir") and (
+                        details.get("switch") or details.get("efi_bootstrap")
+                    ):
+                        op["phase"] = "switching"
+                    failures.append(
+                        {
+                            **{
+                                k: job[k]
+                                for k in ("id", "machine", "system", "repetition", "status")
+                            },
+                            **{
+                                k: details[k]
+                                for k in ("reason", "exit_code", "output")
+                                if k in details
+                            },
+                        }
+                    )
+            op["result"] = self.clean(dict(failed_jobs=failures[:3]))
+            reason = (
+                "，".join(
+                    f"{job['machine']}/{job['system']}：{job['reason']}"
+                    for job in failures[:3]
+                    if job.get("reason")
+                )
+                or "请检查运行记录"
+            )
+            raise ValueError(f"运行 {run_id} 未成功（{status}），{reason}")
         data = await asyncio.to_thread(goals.collect, config, run_id)
         if set(data) != set(systems):
             raise ValueError("正式样本不完整或指标与测试方法不匹配，请检查运行报告")

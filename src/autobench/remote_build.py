@@ -8,7 +8,7 @@ import re
 import shlex
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path, PurePosixPath
 from typing import Annotated
 
@@ -70,6 +70,10 @@ async def rpc(conn, action, root, run_id=""):
         ):
             raise ValueError()
     except ValueError as exc:
+        if action == "start":
+            # The worker may be running even if its acknowledgement was truncated.
+            # RemoteBuild.run will watch this job instead of submitting it again.
+            raise ConnectionLost("未收到有效的远程构建启动回执") from exc
         raise RemoteError(
             f"构建助手响应异常，请检查 Python 3 和登录环境：{reply.stderr[-1024:]}"
         ) from exc
@@ -96,7 +100,16 @@ async def probe(builder, policy):
 
 class RemoteBuild:
     def __init__(
-        self, builder, policy, project, software, run_id, progress, *, require_clean_git=False
+        self,
+        builder,
+        policy,
+        project,
+        software,
+        run_id,
+        progress,
+        *,
+        require_clean_git=False,
+        retry_connect=None,
     ):
         self.client = SSHClient(builder.ssh, policy, builder.name)
         self.root = PurePosixPath(builder.root) / key(project) / key(software.name)
@@ -104,6 +117,7 @@ class RemoteBuild:
         self.run_id = run_id
         self.progress = progress
         self.require_clean_git = require_clean_git
+        self.retry_connect = retry_connect
         self.offset = 0
         self.submitted = False
         self.disconnected_at = None
@@ -133,7 +147,13 @@ class RemoteBuild:
 
     async def submit(self, source, protected):
         self.progress(phase="connecting")
-        async with self.client.connection() as conn:
+        async with AsyncExitStack() as stack:
+            # Never retry prepare, upload or start as a unit. The remote
+            # staging directory may already exist even after a lost reply.
+            async def connect():
+                return await stack.enter_async_context(self.client.connection())
+
+            conn = await self.retry_connect(connect) if self.retry_connect else await connect()
             self.progress(phase="syncing")
             info = await rpc(conn, "prepare", self.root, self.run_id)
             self.root = PurePosixPath(info["root"])

@@ -95,6 +95,8 @@ class SystemSwitcher:
                 failures.append(exc)
         if failures and all(isinstance(exc, AuthenticationFailed) for exc in failures):
             raise AuthenticationFailed(f"no configured SSH profile authenticates to {machine.id}")
+        if len(failures) == 1:
+            raise failures[0]
         raise ConnectionLost(f"no configured SSH profile reaches {machine.id}")
 
     @staticmethod
@@ -345,12 +347,26 @@ class Scheduler(SystemSwitcher):
         )
         # Acknowledge only after verification and durable local directory commit.
         await self.retry(lambda: client.acknowledge(job["id"], directory))
+        state = remote["state"]
+        commands = state.get("commands", {})
+        command = (
+            commands.get("run")
+            or state.get("warmup", {}).get("command")
+            or commands.get("initialize")
+            or {}
+        )
+        code = command.get("exit_code")
         self.store.update(
             job["id"],
             outcome,
             archived=True,
             output=str(self.destination(job)),
-            reason=remote["state"].get("reason"),
+            reason=state.get("reason"),
+            **(
+                {"exit_code": code}
+                if outcome == "failed" and isinstance(code, int) and code
+                else {}
+            ),
         )
         self.event(job, f"archived: {outcome}")
 

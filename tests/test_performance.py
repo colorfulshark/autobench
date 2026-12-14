@@ -13,6 +13,7 @@ from test_reports import TEST_ORDER, unixbench_text, write_round
 from autobench import history, services
 from autobench.build_deploy import Software
 from autobench.config import Policy
+from autobench.errors import ConnectionLost, RemoteError
 from autobench.performance import goals, harness, tool_policy
 from autobench.performance.actions import Actions
 from autobench.performance.store import Journal, scrub
@@ -512,6 +513,290 @@ def mcp_controller(api, config):
     task.update(status="running")
     actions = Actions(db.root / task["id"], config, SoftwareList(software=[]), set())
     return Controller(db, task, actions, None, ["fixture-secret"])
+
+
+@pytest.mark.parametrize(
+    "failure", ["transient", "offline", "disconnect", "release", "exit", "pause"]
+)
+async def test_ssh_retries_only_before_remote_execution(mcp_controller, monkeypatch, failure):
+    from autobench import build_deploy
+
+    c = mcp_controller
+    attempts, scripts = [], []
+    connecting = asyncio.Event()
+
+    async def lock(root, boot, execute):
+        attempts.append(boot)
+        if failure in {"offline", "pause"} or (failure == "transient" and len(attempts) == 1):
+            connecting.set()
+            raise ConnectionLost("连接被重置 fixture-secret")
+        await execute(None)
+        if failure == "release":
+            raise ConnectionLost("释放锁时中断")
+
+    async def run(connection, script, env, output, timeout):
+        scripts.append(script)
+        if failure == "disconnect":
+            raise ConnectionLost("执行中断 fixture-secret")
+        output(b"fixture-secret")
+        return 127 if failure == "exit" else 0
+
+    async def prepare(*args):
+        return SimpleNamespace(
+            root=lambda probe: "/root", deploy_with_lock=lock, run_deploy_command=run
+        ), dict(boot_id="verified")
+
+    monkeypatch.setattr(build_deploy, "prepare_target", prepare)
+    request = asyncio.create_task(c.dispatch("ssh_exec", dict(system=TARGET, command="once")))
+    if failure == "pause":
+        await asyncio.wait_for(connecting.wait(), 1)
+        c.request("pause")
+    reply = await asyncio.wait_for(request, 2)
+    assert not c.failure
+    assert "fixture-secret" not in json.dumps(c.db.records(c.t["id"]))
+    if failure == "pause":
+        assert reply["status"] == "skipped" and not scripts
+        return
+    if failure == "transient":
+        assert attempts == ["verified", "verified"] and scripts == ["once"]
+        assert reply["status"] == "completed"
+    elif failure == "offline":
+        assert len(attempts) >= 2 and not scripts
+        assert reply["status"] == "failed" and "重连超时" in reply["error"]
+    elif failure == "exit":
+        assert reply["status"] == "failed" and reply["exit_code"] == 127
+        assert reply["result"]["output"] == "[已隐藏]"
+    else:
+        assert reply["status"] == "unknown" and "核实" in reply["instruction"]
+        assert attempts == ["verified"] and scripts == ["once"]
+    assert not c.wake.is_set()
+    assert (await c.dispatch("get_task_context", {}))["operation"]["status"] == reply["status"]
+
+
+@pytest.mark.parametrize("tool", ["build_deploy", "start_benchmark"])
+@pytest.mark.parametrize("unfinished", [False, True])
+async def test_job_failure_retains_identity_and_returns_to_agent(
+    mcp_controller, monkeypatch, tool, unfinished
+):
+    c = mcp_controller
+    calls = []
+
+    async def execute(key, state_dir, **kwargs):
+        calls.append(key)
+        with closing(Store(state_dir)) as store:
+            if len(calls) > 1:
+                return complete(store, key)
+            status = "paused" if unfinished else "failed"
+            store.update(store.jobs(key)[0]["id"], status, reason="测试异常 fixture-secret")
+            store.set_run_status(key, status)
+            return status
+
+    async def build(name, op, progress, resume):
+        calls.append(op["id"])
+        if resume:
+            return
+        if unfinished:
+            progress(phase="reconnecting", submitted=True, work_dir="/tmp/build/src")
+        else:
+            progress(phase="deploying", exit_code=2, chunk=b"fixture-secret")
+        raise RemoteError("部署异常 fixture-secret")
+
+    monkeypatch.setattr(services, "execute_run", execute)
+    c.actions.build = build
+    params = dict(request_id="job")
+    if tool == "build_deploy":
+        params.update(software="lib", kernel=False)
+    reply = await c.dispatch(tool, params)
+    assert not c.failure and not c.wake.is_set()
+    assert "异常" in reply["error"] and "fixture-secret" not in json.dumps(reply)
+    if tool == "start_benchmark":
+        assert reply["run_id"] == calls[0]
+    if unfinished:
+        assert reply["status"] == "unknown" and reply["resume_required"]
+        assert "原 request_id" in (await c.dispatch(tool, dict(request_id="other")))["error"]
+        assert "error" in await c.dispatch("ssh_exec", dict(system=TARGET, command="true"))
+        assert len(calls) == 1
+        from autobench.performance.controller import Controller
+
+        c = Controller(c.db, c.db.load(c.t["id"]), c.actions, None, ["fixture-secret"])
+        await c.initialize()
+        resumed, queued = await asyncio.gather(c.dispatch(tool, params), c.dispatch(tool, params))
+        assert resumed["status"] == "completed" and resumed["operation_id"] == reply["operation_id"]
+        assert queued == dict(resumed, reused=True)
+        assert calls == [calls[0], calls[0]]
+    else:
+        assert reply["status"] == "failed"
+        if tool == "build_deploy":
+            assert reply["output"] == "[已隐藏]"
+    duplicate = await c.dispatch(tool, params)
+    assert duplicate["reused"] and duplicate["operation_id"] == reply["operation_id"]
+    assert len(calls) == (2 if unfinished else 1)
+
+
+async def test_ssh_failure_keeps_harness_turn_alive(mcp_controller, monkeypatch):
+    c = mcp_controller
+    calls = []
+
+    async def remote(name, system, params, progress):
+        calls.append(params["command"])
+        if len(calls) == 1:
+            progress(phase="connecting")
+            raise ConnectionLost("SSH connection unavailable for 7480")
+        return dict(exit_code=0, output="ready")
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, **kwargs):
+        async def run(prompt):
+            failed = await dispatch("ssh_exec", dict(system=TARGET, command="ls"))
+            assert failed["status"] == "failed" and "7480" in failed["error"]
+            await asyncio.sleep(0)
+            result = await dispatch("ssh_exec", dict(system=TARGET, command="pwd"))
+            assert result["result"]["output"] == "ready"
+            return "BLOCKED: 等待人工判断"
+
+        yield run
+
+    c.actions.remote = remote
+    monkeypatch.setattr(harness, "session", session)
+    c.begin()
+    await asyncio.wait_for(c.job, 3)
+    assert calls == ["ls", "pwd"] and not c.failure
+    assert c.t["status"] == "blocked" and c.t["error"] == "等待人工判断"
+    assert len(c.db.records(c.t["id"], "prompt")) == 1
+
+
+@pytest.mark.parametrize("pause", [False, True])
+async def test_builder_retries_connection_only(mcp_controller, tmp_path, monkeypatch, pause):
+    from autobench import remote_build
+
+    c = mcp_controller
+    builder = remote_build.Builder(name="builder", ssh=c.actions.config.machines[0].ssh)
+    c.actions.builders[builder.name] = builder
+    c.actions.packages["lib"] = Software(
+        name="lib",
+        builder=builder.name,
+        source_dir=str(tmp_path),
+        machine="host1",
+        system="os2",
+        build_command="make",
+        deploy_command="install",
+    )
+    connecting = asyncio.Event()
+    calls = []
+
+    @asynccontextmanager
+    async def connection(client):
+        calls.append("connect")
+        if len(calls) == 1:
+            connecting.set()
+            raise ConnectionLost("连接失败")
+        yield None
+
+    async def rpc(conn, action, *args):
+        calls.append(action)
+        raise ConnectionLost("准备目录时断线")
+
+    monkeypatch.setattr(remote_build.SSHClient, "connection", connection)
+    monkeypatch.setattr(remote_build, "rpc", rpc)
+    params = dict(software="lib", kernel=False, request_id="build")
+    request = asyncio.create_task(c.dispatch("build_deploy", params))
+    await asyncio.wait_for(connecting.wait(), 1)
+    if pause:
+        c.request("pause")
+    reply = await asyncio.wait_for(request, 2)
+    if pause:
+        assert calls == ["connect"] and reply["status"] == "skipped"
+    else:
+        assert calls == ["connect", "connect", "prepare"]
+        assert reply["status"] == "failed" and "准备目录" in reply["error"]
+    assert not c.failure
+
+
+async def test_failed_run_returns_scheduler_diagnostics(mcp_controller, monkeypatch):
+    from test_scheduler import FakeRemote, World
+
+    c = mcp_controller
+    world = World(c.actions.config)
+    world.fail = True
+    original = FakeRemote.status
+
+    async def status(self, *args):
+        response = await original(self, *args)
+        if response["phase"] == "terminal":
+            response["state"].update(
+                reason="运行失败 fixture-secret", commands={"run": {"exit_code": 23}}
+            )
+        return response
+
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
+    monkeypatch.setattr(FakeRemote, "status", status)
+    reply = await c.dispatch("start_benchmark", dict(request_id="baseline"))
+    assert reply["status"] == "failed" and not c.failure
+    (job,) = reply["result"]["failed_jobs"]
+    assert job["exit_code"] == 23 and job["reason"] == "运行失败 [已隐藏]"
+    assert reply["run_id"] in job["output"] and "archived: failed" in reply["output"]
+    assert "fixture-secret" not in json.dumps(reply)
+
+
+async def test_kernel_probe_recovery_does_not_repeat_deployment(mcp_controller):
+    c = mcp_controller
+    builds, probes = [], []
+
+    async def build(name, op, progress, resume):
+        builds.append(name)
+        progress(phase="deploying", exit_code=0)
+
+    async def kernels(system):
+        probes.append(system)
+        if len(probes) == 1:
+            raise ConnectionLost("连接失败")
+        return [{"id": "candidate"}]
+
+    async def remote(tool, system, args, progress):
+        assert tool == "switch_system" and system == TARGET
+        return dict(system=system)
+
+    c.actions.build, c.actions.kernels, c.actions.remote = build, kernels, remote
+    params = dict(software="lib", kernel=True, request_id="build")
+    reply = await c.dispatch("build_deploy", params)
+    assert reply["status"] == "failed" and reply["result"]["deployed"] == "lib"
+    assert "无需重复部署" in reply["instruction"] and not c.failure
+    await c.initialize()
+    assert (await c.dispatch("build_deploy", params))["reused"]
+    assert (
+        "switch_system" in (await c.dispatch("start_benchmark", dict(request_id="test")))["error"]
+    )
+    query = await c.dispatch("switch_system", dict(system=TARGET))
+    assert query["result"]["kernel_candidates"] == [{"id": "candidate"}]
+    boot = await c.dispatch("switch_system", dict(system=TARGET, candidate_grub="candidate"))
+    assert boot["status"] == "completed" and c.t["grub"] == "candidate"
+    assert builds == ["lib"] and probes == [TARGET, TARGET]
+
+
+async def test_transfer_disconnect_after_build_is_not_resumable(mcp_controller, tmp_path):
+    from autobench.deploy_files import transfer_files
+
+    c = mcp_controller
+    attempts = []
+
+    @asynccontextmanager
+    async def connection():
+        raise ConnectionLost("连接中断")
+        yield
+
+    async def build(name, op, progress, resume):
+        attempts.append(resume)
+        progress(phase="building", submitted=True, work_dir="/build/src", exit_code=0)
+        builder = SimpleNamespace(root=tmp_path, client=SimpleNamespace(connection=connection))
+        await transfer_files([], tmp_path, builder, None, progress)
+
+    c.actions.build = build
+    params = dict(software="lib", kernel=False, request_id="build")
+    reply = await c.dispatch("build_deploy", params)
+    assert reply["status"] == "unknown" and "核实" in reply["instruction"]
+    assert "resume_required" not in reply and not c.failure
+    assert (await c.dispatch("build_deploy", params))["reused"]
+    assert attempts == [False]
 
 
 async def test_ssh_description_is_optional_and_scrubbed(mcp_controller, monkeypatch):
@@ -1346,14 +1631,30 @@ async def test_retry_validation_only_reads_successful_complete_run(
     )
     actions = Actions(tmp_path / "private", config, SoftwareList(software=[]), set())
     controller = Controller(db, task, actions, None, [])
+    await controller.initialize()
     if status == "missing_report":
-        with pytest.raises(ValueError, match="正式样本不完整"):
-            await controller.initialize()
-    else:
-        await controller.initialize()
+        assert "正式样本不完整" in task["operation"]["error"]
     if status == "succeeded":
         assert task["pending_assessment"] == task["current"]["run_id"] == key
         assert task["operation"]["status"] == "completed"
+    elif status == "paused":
+        op = task["operation"]
+        assert op["status"] == "unknown" and op["resume_required"]
+        assert op["params"]["request_id"] and op["run_id"] == key
+        assert (
+            "原 request_id"
+            in (await controller.dispatch("start_benchmark", dict(request_id="new")))["error"]
+        )
+
+        async def resume(run_id, state_dir, **kwargs):
+            assert run_id == key
+            with closing(Store(state_dir)) as store:
+                store.set_run_status(run_id, "succeeded")
+            return "succeeded"
+
+        monkeypatch.setattr(services, "execute_run", resume)
+        reply = await controller.dispatch("start_benchmark", op["params"])
+        assert reply["status"] == "completed" and reply["run_id"] == key
     else:
         assert task["pending_assessment"] is None and "current" not in task
         assert task["operation"]["status"] == "failed"
@@ -1507,7 +1808,10 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
             if context["operation"]:
                 return "BLOCKED: 完成核验"
             assert "verify_command" in context["phase_guidance"]
-            await dispatch("apply_configuration", params)
+            reply = await dispatch("apply_configuration", params)
+            if stage in {"before", "apply", "after"}:
+                assert reply["status"] == "failed" and expected in reply["error"]
+                assert reply["result"][stage]["exit_code"]
             return "检查配置"
 
         yield run
@@ -1515,7 +1819,7 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
     monkeypatch.setattr(harness, "session", session)
     assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
     result = wait(client, url, q, "blocked")
-    assert expected in result["error"]
+    assert result["error"] == "完成核验"
     assert "fixture-model-secret" not in client.get(url + "/events", params=q).text
     task = db.load(key)
     change = task["changes"][-1]
@@ -1528,12 +1832,12 @@ def test_configuration_steps(api, config, monkeypatch, performance_target, stage
         assert change["before"]["output"].strip() == ("old" if stage == "existing" else "absent")
     else:
         assert not task["deployed"]
-        assert result["operation"]["error"] == result["error"]
+        assert expected in result["operation"]["error"]
         assert db.records(key, "configuration")[-1]["body"][stage] == change[stage]
         # A task blocked before the upgrade should also show the diagnosis, without replay.
         task["error"] = task["operation"]["error"] = "配置应用或核验失败，请检查实际状态"
         db.save(task)
-        assert client.get(url, params=q).json()["error"] == result["error"]
+        assert client.get(url, params=q).json()["error"] == result["operation"]["error"]
         assert db.load(key)["updated"] == task["updated"]
 
 
