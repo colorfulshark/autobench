@@ -9,6 +9,7 @@ TOOLS = (
     "start_benchmark",
     "switch_system",
     "get_benchmark_method",
+    "prepare_benchmark",
     "ssh_exec",
     "run_quick_check",
     "submit_proposal",
@@ -23,8 +24,8 @@ GUIDANCE = {
         "AutoBench 会自动调度各系统。建议在变更环境前先取得完整基线。"
     ),
     "analysis": (
-        "可使用原生工具或 ssh_exec 分析瓶颈。get_benchmark_method 提供测试路径和命令，"
-        "run_quick_check 按配置快速验证。可用 submit_proposal 记录方案。"
+        "可用 get_benchmark_method 离线查询测试方法。手动分析时可用原生工具或 ssh_exec，"
+        "按需用 prepare_benchmark 准备远程工具并获取路径，或直接用 run_quick_check 快速验证。可用 submit_proposal 记录方案。"
         "准备好后用 start_benchmark 正式复测，无需先提交方案。"
     ),
     "validation": (

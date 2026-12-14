@@ -9,7 +9,7 @@ from uuid import uuid4
 from autobench import services, source_sync
 from autobench.errors import AutoBenchError, TargetMismatch
 from autobench.performance import goals, harness, tool_policy
-from autobench.performance.actions import method_info
+from autobench.performance.actions import SYSTEM_OPERATIONS, method_info
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import FileLock, Store, private_dir
 
@@ -18,17 +18,11 @@ CONCURRENT_TOOLS = {
     "get_task_context",
     "get_operation_status",
     "get_performance_data",
+    "get_benchmark_method",
     "read_memory",
     "write_memory",
 }
 JOB_TOOLS = {"start_benchmark", "build_deploy"}
-
-SYSTEM_OPERATIONS = {
-    "ssh_exec",
-    "get_benchmark_method",
-    "run_quick_check",
-    "apply_configuration",
-}
 
 
 def configuration_error(result):
@@ -253,7 +247,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=3,
+            mcp_rules_version=4,
             phase=t["phase"],
             iteration=t["iteration"],
             missing=self.missing(),
@@ -405,10 +399,15 @@ class Controller:
         op = t["operation"]
         if t["status"] != "running":
             return
-        # Previous versions required a separate agent switch before building.
-        if (t.get("system_recovery") or {}).get("tool") == "build_deploy":
+        # Earlier versions required a switch for method queries and builds.
+        # Do not turn an old query into an unsolicited remote preparation.
+        recovery_tool = (t.get("system_recovery") or {}).get("tool")
+        if recovery_tool in {"get_benchmark_method", "build_deploy"}:
             del t["system_recovery"]
-            self.db.save(t, "state", "构建部署将由 AutoBench 自动切换目标系统。")
+            if op and op["tool"] == "get_benchmark_method" and op.get("needs_switch"):
+                # Keep the historical failure in the journal, not as a live instruction.
+                t["operation"] = op = None
+            self.db.save(t, "state", f"{recovery_tool} 已无需预先切换系统。")
         # Older controllers blocked on this exact preflight error. Never infer
         # retryability from arbitrary remote output or an interrupted operation.
         if (
@@ -619,6 +618,11 @@ class Controller:
             return context
         if "prompt_state" not in t and t.get("session"):
             raise ValueError("上下文已压缩，请先用 get_task_context 恢复任务记忆。")
+        if name == "get_benchmark_method":
+            system = spec.target if p.get("system") is None else p["system"]
+            if system not in spec.systems:
+                raise ValueError("系统未获授权")
+            return self.actions.benchmark_method(system)
         if name == "get_operation_status":
             if not op or op["id"] != p["operation_id"]:
                 op = self.db.operation(t["id"], operation_id=p["operation_id"])
@@ -801,7 +805,7 @@ class Controller:
                         self.record("configuration", result)
                         raise ValueError(error)
                     t["deployed"].append("configuration")
-                if name == "get_benchmark_method" and not result["exit_code"]:
+                if name == "prepare_benchmark" and not result["exit_code"]:
                     self.memory("环境事实", dict(system=system, **result))
             op.update(status="completed", result=self.clean(result))
         except asyncio.CancelledError:

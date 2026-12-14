@@ -8,21 +8,34 @@ from uuid import uuid4
 
 from autobench import build_deploy, remote_build, remote_runner
 from autobench.adapters import get_adapter
+from autobench.performance.store import sensitive_env
 from autobench.scheduler import SystemSwitcher
 from autobench.storage import machine_lock, private_dir
+
+SYSTEM_OPERATIONS = {
+    "ssh_exec",
+    "prepare_benchmark",
+    "run_quick_check",
+    "apply_configuration",
+}
+
+
+def public_env(env):
+    return {k: v for k, v in env.items() if not sensitive_env(k, v)}
 
 
 def method_info(method):
     execution = get_adapter(method.type).execution(method)
     return dict(
         id=method.id,
+        type=method.type,
         build=shlex.join(execution["build_argv"]),
         run=shlex.join(execution["run_argv"]),
         source_sha256=method.source_sha256,
         subdir=method.source_subdir,
         warmup=method.warmup,
         repetitions=method.repetitions,
-        environment=list(method.env),
+        environment=list(public_env(method.env)),
     )
 
 
@@ -35,6 +48,35 @@ class Actions:
         self.builders = {b.name: b for b in software.builders}
         self.protected = protected
         self.systems = {f"{m.id}/{s.id}": (m, s) for m in config.machines for s in m.systems}
+
+    def benchmark_method(self, system):
+        """Describe the frozen test without probing a host or opening the archive."""
+        _, target = self.systems[system]
+        method = self.method
+
+        return dict(
+            **method_info(method),
+            system=system,
+            source_archive=str(method.source_archive),
+            build_timeout=method.build_timeout,
+            timeout=method.timeout,
+            settle_seconds=self.config.policy.settle_seconds,
+            system_env=public_env(target.env),
+            benchmark_env=public_env(method.env),
+            env_order="测试环境变量覆盖同名系统变量。仅列出非敏感配置，运行目录由 AutoBench 设置。",
+            results=dict(
+                round_dir=str(
+                    self.config.policy.output_dir
+                    / "{run_id}"
+                    / system
+                    / method.id
+                    / "round-{repetition:03d}"
+                ),
+                reports="优先解析 results/ 下的文本报告，无可解析结果时读取 run.stdout。",
+                metrics="按并发副本数和测试项读取 UnixBench 最终表格。result 为原始结果，index 为相对基准的指数。综合分仅取自 Index Score。",
+                aggregation="按正式轮次返回 samples、算术平均值 mean 和中位数 median，预热不计入。",
+            ),
+        )
 
     def sources(self):
         sources = {}
@@ -101,8 +143,10 @@ class Actions:
             ]
 
     async def remote(self, tool, system, args, progress):
-        machine, target = self.systems[system]
         switching = tool == "switch_system"
+        if not switching and tool not in SYSTEM_OPERATIONS:
+            raise ValueError("此工具不执行远程操作")
+        machine, target = self.systems[system]
         with machine_lock(self.config.policy.state_dir, machine.id):
             candidate = args.get("candidate_grub")
             if candidate:
@@ -160,7 +204,7 @@ class Actions:
                         if result[key]["exit_code"]:
                             break
                     result["restore"] = args["restore"]
-                elif tool in {"get_benchmark_method", "run_quick_check"}:
+                elif tool in {"prepare_benchmark", "run_quick_check"}:
                     adapter = get_adapter(method.type)
                     boot = probe["boot_id"]
                     build_id = hashlib.sha256(f"{system}:{boot}".encode()).hexdigest()[:32]
@@ -193,9 +237,13 @@ class Actions:
                         await run(script, timeout=method.timeout + method.build_timeout + 30)
                     )
                     if result["exit_code"] == 0:
+                        cwd = job / sample / "work"
+                        execution = manifest["execution"]
                         result.update(
                             method_info(method),
-                            cwd=str(job / sample / "work"),
+                            cwd=str(cwd),
+                            executable=str(cwd / execution["run_argv"][0]),
+                            result_dir=str(job / sample / "artifacts" / execution["artifact_dir"]),
                             binary_dir=str(
                                 work
                                 / "builds"
@@ -204,7 +252,7 @@ class Actions:
                                 / method.source_subdir
                                 / "pgms"
                             ),
-                            system_env=list(target.env),
+                            system_env=list(public_env(target.env)),
                             official=False,
                         )
                 else:

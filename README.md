@@ -395,7 +395,7 @@ autobench web --config my-bench.yaml --open-browser
 
 ### Agent 和 AutoBench MCP
 
-采集、分析和验证阶段用于展示进度和提供建议。任务专用的 MCP 工具在各阶段均可用，仍会核对任务关联的系统、软件、运行记录及操作状态。Agent 自行安排工作，无需提交方案、补丁或配置记录才能复测。MCP 调用等待操作完成后直接返回结果，Agent 可在同一轮继续处理。需要操作测试机或改变任务状态的调用按任务内到达顺序排队。执行前会重新检查任务状态、人工指导及系统切换要求。查询状态、读取正式数据和读写记忆无需排队。
+采集、分析和验证阶段用于展示进度和提供建议。任务专用的 MCP 工具在各阶段均可用，仍会核对任务关联的系统、软件、运行记录及操作状态。Agent 自行安排工作，无需提交方案、补丁或配置记录才能复测。MCP 调用等待操作完成后直接返回结果，Agent 可在同一轮继续处理。需要操作测试机或改变任务状态的调用按任务内到达顺序排队。执行前会重新检查任务状态、人工指导及系统切换要求。查询测试方法、查询状态、读取正式数据和读写记忆无需排队。
 
 `start_benchmark` 和 `build_deploy` 每次新作业都要提供任务内唯一的 `request_id`，例如 `baseline-1` 或 `kernel-build-2`。MCP 等待上限约为 24.9 天，包含排队时间。测试和构建自身的超时设置仍然生效。
 
@@ -408,8 +408,14 @@ autobench web --config my-bench.yaml --open-browser
 | 正式测试与评估 | 必须用 `start_benchmark` 采集缺失的基线，基线齐全后每次调用正式复测目标系统。用 `get_performance_data` 读取本轮数据，再用 `submit_assessment` 提交运行 ID、结论和依据。达标后结束，未达标则继续优化。 |
 | 主动切换或重启测试系统 | Agent 使用 `switch_system`。正式测试和构建部署由 AutoBench 按需切换系统。 |
 | 构建部署任务已关联的软件 | 直接调用 `build_deploy`。构建成功后，AutoBench 在部署前核对目标 EFI 启动项，不匹配时自动重启切换并重新核验。 |
-| 调试和快速验证 | 可以使用原生工具，也可用 `ssh_exec`、`get_benchmark_method` 和 `run_quick_check`。快速测试不作为达标依据。 |
+| 查询测试方法 | `get_benchmark_method()` 默认查询优化目标，传入 `system` 可查询任务中的其他系统。只读取任务配置，测试机离线时也可用。 |
+| 准备手动调试环境 | 按需调用 `prepare_benchmark(system=...)`。AutoBench 通过 SSH 上传源码和运行脚本，构建或复用测试工具，创建独立工作目录，不执行测试。 |
+| 调试和快速验证 | 可以使用原生工具或 `ssh_exec`。直接调用 `run_quick_check` 会自行准备环境并执行一次非正式测试，结果不作为达标依据。 |
 | 工作记录 | 可用 `submit_proposal` 记录方案，`apply_configuration` 执行配置变更，以及 `get_operation_status` 查询最近的 MCP 操作。用 `write_memory` 和 `read_memory` 保存或查看关键记录。 |
+
+`get_benchmark_method` 返回 AutoBench 主机上的源码包路径、SHA256、构建与测试命令、非敏感环境变量、预热和轮次设置、超时及稳定等待时间，以及正式结果的目录规则、指标含义和解析方式。查询不会连接测试机、切换系统或改变当前操作。
+
+需要在测试机上手动运行分析工具时，`prepare_benchmark` 返回实际工作目录 `cwd`、执行入口 `executable`、二进制目录 `binary_dir` 和结果目录 `result_dir`。若系统不匹配，Agent 可用 `switch_system` 核验后再准备。正式测试和快速验证均无需先调用此工具。
 
 Harness 提问时，在任务详情中逐项选择或填写回答，点击「提交回答」后继续。也可以随时使用「向 Agent 补充信息」发送指导。工作记录中可查看原生工具名称、命令或文件路径和执行状态，原生工具输出不全文保存到工作记录。
 

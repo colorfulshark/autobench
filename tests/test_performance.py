@@ -502,6 +502,7 @@ async def test_pause_remote_build_but_wait_for_deployment(config, tmp_path, monk
 
 @pytest.fixture
 def mcp_controller(api, config):
+    from autobench.build_deploy import SoftwareList
     from autobench.performance.controller import Controller
 
     _, body, _ = api
@@ -509,14 +510,74 @@ def mcp_controller(api, config):
     spec = goals.TaskSpec(**body, software=["lib"], software_revision="b" * 64)
     task = db.new(spec, config.benchmarks[0].source_sha256)
     task.update(status="running")
-    actions = SimpleNamespace(
-        root=db.root / task["id"],
-        method=config.benchmarks[0],
-        config=config,
-        sources=dict,
-        connections=dict,
-    )
+    actions = Actions(db.root / task["id"], config, SoftwareList(software=[]), set())
     return Controller(db, task, actions, None, ["fixture-secret"])
+
+
+async def test_benchmark_method_is_offline_and_read_only(mcp_controller, config, monkeypatch):
+    c = mcp_controller
+    method = c.actions.method
+    method.make_args = ["CC=gcc", "CFLAGS=-O2 -g"]
+    method.args, method.tests = ["-c", "2"], ["fstime"]
+    method.env.update(API_TOKEN="example-token", PUBLIC="fixture-secret")
+    config.machines[0].systems[0].env.update(
+        DB_PASSWORD="example-password", HTTP_PROXY="http://user:example-proxy@proxy"
+    )
+    method.source_archive.unlink()  # A live method lookup must not reopen the archive.
+
+    def offline(*args, **kwargs):
+        pytest.fail("method lookup must not lock, probe or prepare the machine")
+
+    monkeypatch.setattr(c.actions, "remote", offline)
+    monkeypatch.setattr("autobench.performance.actions.machine_lock", offline)
+    monkeypatch.setattr("autobench.scheduler.RemoteClient", offline)
+    before = c.db.records(c.t["id"])
+    target, other = await asyncio.gather(
+        c.dispatch("get_benchmark_method", {}),
+        c.dispatch("get_benchmark_method", dict(system=SYSTEMS[0])),
+    )
+    assert target == await c.dispatch("get_benchmark_method", dict(system=TARGET))
+    assert target["system"] == TARGET and target["type"] == "unixbench"
+    assert target["source_archive"] == str(method.source_archive)
+    assert target["source_sha256"] == method.source_sha256
+    assert target["build"] == "make CC=gcc 'CFLAGS=-O2 -g'"
+    assert target["run"] == "./Run -c 2 fstime"
+    assert target["warmup"] == method.warmup and target["repetitions"] == method.repetitions
+    assert target["settle_seconds"] == config.policy.settle_seconds
+    assert target["timeout"] == method.timeout and target["build_timeout"] == method.build_timeout
+    assert target["system_env"]["SHARED"] == "other-system"
+    assert other["system_env"]["SHARED"] == "system"
+    assert other["benchmark_env"]["SHARED"] == "benchmark"
+    assert "run.stdout" in other["results"]["reports"]
+    assert other["results"]["round_dir"].endswith("host1/os1/ub/round-{repetition:03d}")
+    for secret in ("fixture-secret", "example-token", "example-password", "example-proxy"):
+        assert secret not in json.dumps([other, target])
+    assert "cwd" not in other and "binary_dir" not in target
+    assert c.t["operation"] is None and c.work is None and "system_recovery" not in c.t
+    assert c.db.records(c.t["id"]) == before
+    assert not config.policy.output_dir.exists()
+    denied = await c.dispatch("get_benchmark_method", dict(system="unselected"))
+    assert "未获授权" in denied["error"]
+
+
+async def test_method_lookup_clears_only_obsolete_switch_on_resume(mcp_controller):
+    c = mcp_controller
+    params = dict(system=TARGET)
+    old = dict(id="old", tool="get_benchmark_method", params=params)
+    c.t["operation"] = old
+    c.require_switch(old)
+    c.db.save(c.t, "result", old)
+    await c.initialize()
+    assert "system_recovery" not in c.db.load(c.t["id"])
+    assert c.context()["operation"] is None
+    assert (await c.dispatch("get_benchmark_method", params))["system"] == TARGET
+    assert not c.db.records(c.t["id"], "tool")
+    assert c.db.records(c.t["id"], "result")[0]["body"]["needs_switch"]
+    # An outstanding diagnostic switch must survive an unrelated read.
+    c.require_switch(dict(tool="prepare_benchmark", params=params))
+    await c.initialize()
+    assert (await c.dispatch("get_benchmark_method", dict(system=SYSTEMS[0])))["run"] == "./Run"
+    assert c.t["system_recovery"]["tool"] == "prepare_benchmark"
 
 
 @pytest.mark.parametrize("baseline", [True, False])
@@ -525,10 +586,7 @@ async def test_official_scheduler_switches_after_diagnostic_mismatch(
 ):
     from test_scheduler import FakeRemote, World
 
-    from autobench.build_deploy import SoftwareList
-
     c = mcp_controller
-    c.actions = Actions(c.actions.root, config, SoftwareList(software=[]), set())
     world = World(config)
     monkeypatch.setattr("autobench.scheduler.RemoteClient", world.factory)
     download = FakeRemote.download
@@ -548,7 +606,7 @@ async def test_official_scheduler_switches_after_diagnostic_mismatch(
     # The diagnostic asks for os2 while os1 is booted. A queued official
     # test should run in configured order, with no separate MCP switch.
     failed, result = await asyncio.gather(
-        c.dispatch("get_benchmark_method", dict(system=TARGET)),
+        c.dispatch("prepare_benchmark", dict(system=TARGET)),
         c.dispatch("start_benchmark", dict(request_id="official")),
     )
     assert failed["system_recovery"]["system"] == TARGET
@@ -561,7 +619,7 @@ async def test_official_scheduler_switches_after_diagnostic_mismatch(
     assert "system_recovery" not in c.db.load(c.t["id"])
     assert (await c.dispatch("get_task_context", {}))["system_recovery"] is None
     assert [r["body"]["tool"] for r in c.db.records(c.t["id"], "tool")] == [
-        "get_benchmark_method",
+        "prepare_benchmark",
         "start_benchmark",
     ]
     if not baseline:
@@ -582,16 +640,18 @@ async def test_mcp_queue_rechecks_state(mcp_controller, interrupt):
 
     c.actions.remote = remote
     async with asyncio.timeout(3):
-        first = asyncio.create_task(c.dispatch("get_benchmark_method", dict(system=TARGET)))
+        first = asyncio.create_task(c.dispatch("prepare_benchmark", dict(system=TARGET)))
         await started.wait()
         op_id = c.t["operation"]["id"]
-        second = asyncio.create_task(c.dispatch("get_benchmark_method", dict(system=SYSTEMS[0])))
+        second = asyncio.create_task(c.dispatch("prepare_benchmark", dict(system=SYSTEMS[0])))
         third = asyncio.create_task(c.dispatch("switch_system", dict(system=TARGET)))
         await asyncio.sleep(0)
         assert not any(t.done() for t in (first, second, third))
         status = await c.dispatch("get_operation_status", dict(operation_id=op_id))
         assert status["status"] == "running"
-        assert calls == [("get_benchmark_method", TARGET)]
+        query = await c.dispatch("get_benchmark_method", dict(system=SYSTEMS[0]))
+        assert query["system"] == SYSTEMS[0] and c.t["operation"]["id"] == op_id
+        assert calls == [("prepare_benchmark", TARGET)]
         if interrupt == "pause":
             c.request("pause")
         if interrupt == "guidance":
@@ -601,7 +661,7 @@ async def test_mcp_queue_rechecks_state(mcp_controller, interrupt):
         assert a["status"] == "completed" and a["result"]["output"] == "[已隐藏]"
         assert c.work is None
         if interrupt == "none":
-            assert calls[1:] == [("get_benchmark_method", SYSTEMS[0]), ("switch_system", TARGET)]
+            assert calls[1:] == [("prepare_benchmark", SYSTEMS[0]), ("switch_system", TARGET)]
             assert b["result"]["cwd"] == f"/{SYSTEMS[0]}" and d["status"] == "completed"
             old = await c.dispatch("get_operation_status", dict(operation_id=op_id))
             assert old["status"] == "completed"
@@ -862,7 +922,7 @@ def test_pause_guidance_resume_and_stop(api, monkeypatch):
     assert Journal(Path(q["state_dir"])).load(task["id"])["status"] == "stopped"
 
 
-async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypatch):
+async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypatch, mcp_controller):
     import shutil
     import subprocess
 
@@ -894,16 +954,26 @@ async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypat
 
     monkeypatch.setattr(build_deploy, "prepare_target", prepare)
     actions = Actions(tmp_path / "private", config, SoftwareList(software=[]), set())
-    info = await actions.remote("get_benchmark_method", TARGET, {}, lambda **kw: None)
+    c = mcp_controller
+    c.actions = actions
+    query = await c.dispatch("get_benchmark_method", {})
+    prepared = await c.dispatch("prepare_benchmark", dict(system=TARGET))
+    assert prepared["status"] == "completed", prepared
+    info = prepared["result"]
+    assert info["run"] == query["run"] and info["build"] == query["build"]
+    assert Path(info["result_dir"]).is_dir() and not list(Path(info["result_dir"]).iterdir())
+    assert "benchmark finished" not in info["output"]
+    assert c.db.recent_memory(c.t["id"])[-1]["text"]["cwd"] == info["cwd"]
     assert info["exit_code"] == 0, info
-    assert (Path(info["cwd"]) / "Run").is_file()
+    assert Path(info["executable"]) == Path(info["cwd"]) / "Run"
+    assert Path(info["executable"]).is_file()
     assert Path(info["binary_dir"]).is_dir()
     sample = await actions.remote("run_quick_check", TARGET, {}, lambda **kw: None)
     assert sample["exit_code"] == 0, sample
     assert sample["official"] is False
     assert sample["run"] == "./Run"
     assert "benchmark finished" in sample["output"]
-    env = json.loads((Path(sample["cwd"]).parent / "artifacts/results/observed.json").read_text())
+    env = json.loads((Path(sample["result_dir"]) / "observed.json").read_text())
     assert env["UB_BINDIR"] == sample["binary_dir"]
     assert env["SHARED"] == "benchmark"
     assert not config.policy.output_dir.exists()
@@ -1447,7 +1517,7 @@ def test_build_original_source_and_legacy_artifacts(
                 "build_deploy", dict(software="other", kernel=False, request_id="other")
             )
             if mismatch:
-                failed = await dispatch("get_benchmark_method", dict(system=TARGET))
+                failed = await dispatch("prepare_benchmark", dict(system=TARGET))
                 assert failed["system_recovery"]["system"] == TARGET
             (source / "file").write_text("updated\n")
             params = dict(software="lib", kernel=False, request_id="build")

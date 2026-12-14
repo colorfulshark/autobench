@@ -16,7 +16,15 @@ from autobench.errors import AutoBenchError
 from autobench.performance import goals, harness
 from autobench.performance.actions import Actions
 from autobench.performance.controller import Controller, configuration_error
-from autobench.performance.store import ACTIVE, CLOSED, DELETABLE, Journal, Settings, scrub
+from autobench.performance.store import (
+    ACTIVE,
+    CLOSED,
+    DELETABLE,
+    Journal,
+    Settings,
+    scrub,
+    sensitive_env,
+)
 from autobench.storage import FileLock
 from autobench.web.files import ConflictError
 
@@ -123,15 +131,9 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
             protect(machine.ssh)
             for system in machine.systems:
                 protect(machine.connection(system))
-                secrets.extend(
-                    v
-                    for k, v in system.env.items()
-                    if re.search("key|pass|secret|token|auth", k, re.I)
-                )
+                secrets.extend(v for k, v in system.env.items() if sensitive_env(k, v))
         for b in parsed.benchmarks:
-            secrets.extend(
-                v for k, v in b.env.items() if re.search("key|pass|secret|token|auth", k, re.I)
-            )
+            secrets.extend(v for k, v in b.env.items() if sensitive_env(k, v))
         if not model.api_key:
             raise ValueError("请先在模型设置中保存 API Key")
         if not harness.available():

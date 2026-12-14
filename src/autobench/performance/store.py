@@ -68,6 +68,15 @@ def scrub(value, secrets=()):
     )
 
 
+def sensitive_env(name, value):
+    """Keep credential-bearing overrides out of method descriptions and agent logs."""
+    return (
+        re.search(r"key|pass|secret|token|auth|credential|cookie|private|pwd", name, re.I)
+        or re.search(r"://[^/\s]+@|[?&](?:token|password|signature|key)=", value, re.I)
+        or scrub(value) != value
+    )
+
+
 class Journal:
     def __init__(self, state: Path, *, create=True):
         self.state = state

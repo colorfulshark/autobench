@@ -74,9 +74,20 @@ async def ssh_exec(
 
 
 @server.tool()
-async def get_benchmark_method(system: str) -> str:
-    """Prepare diagnostics and return exact commands and working paths. Not needed for official tests."""
+async def get_benchmark_method(system: str | None = None) -> str:
+    """Read the configured method, environment and result format offline. Defaults to the
+    optimization target. No SSH, system switch, build or test. Use prepare_benchmark for live paths.
+    """
     return await call("get_benchmark_method", locals())
+
+
+@server.tool()
+async def prepare_benchmark(system: str) -> str:
+    """Prepare diagnostic tools on the specified machine/system without running a test.
+    Upload sources, build or reuse binaries and return cwd, executable, binary_dir and result_dir.
+    Optional for manual profiling. Official tests and quick checks prepare their own environments.
+    """
+    return await call("prepare_benchmark", locals())
 
 
 @server.tool()
