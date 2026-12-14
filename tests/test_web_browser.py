@@ -1913,6 +1913,29 @@ def test_auth_switches_are_exclusive_and_show_only_selected_controls(browser_pag
     )
 
 
+def check_single_line_options(page, control):
+    from playwright.sync_api import expect
+
+    control.scroll_into_view_if_needed()
+    control.press("Space")
+    options = (
+        page.get_by_role("listbox").get_by_role("option")
+        if control.get_attribute("aria-expanded") == "true"
+        else control.locator("option")
+    )
+    expect(options.last).to_be_visible()
+    assert options.evaluate_all("""options => options.every(option => {
+        const label = new Range();
+        label.selectNodeContents(option);
+        const lines = [...label.getClientRects()];
+        const bounds = option.getBoundingClientRect();
+        return lines.length === 1 && lines[0].left >= bounds.left &&
+            lines[0].right <= bounds.right && bounds.left >= 0 &&
+            bounds.right <= document.documentElement.clientWidth;
+    })""")
+    return options
+
+
 @pytest.mark.parametrize("fallback", [False, True])
 @pytest.mark.parametrize("width", [1440, 390])
 def test_auth_menu_expands_below_select(browser_page, ui_server, fallback, width):
@@ -3391,6 +3414,12 @@ def test_grub_menu_fits_long_entries_after_identification(
     grub.click()
     expect(options.first).to_be_visible()
     assert options.count() == 23
+    if width == 1440:
+        assert options.evaluate_all("""options => options.every(option => {
+            const text = new Range();
+            text.selectNodeContents(option);
+            return text.getClientRects().length === 1;
+        })""")
     assert options.first.evaluate("""el => {
         const style = getComputedStyle(el);
         return el.getBoundingClientRect().height <= Math.max(parseFloat(style.minHeight),
@@ -4743,29 +4772,12 @@ def test_report_aggregation_switch_and_export(browser_page, ui_server, width, te
 
     page.emulate_media(color_scheme="dark")
     expect(page.locator("html")).to_have_css("color-scheme", "dark")
-    native_picker = page.evaluate("""CSS.supports("appearance: base-select") &&
-        CSS.supports("selector(select::picker(select))")""")
-    for control, label, names in (
-        (method, "统计口径", ["平均数", "中位数"]),
-        (metric, "数据类型", ["INDEX", "RESULT"]),
+    for control, names in (
+        (method, ["平均数", "中位数"]),
+        (metric, ["INDEX", "RESULT"]),
     ):
-        options = (
-            control.locator("option")
-            if native_picker
-            else page.get_by_role("listbox", name=label, exact=True).get_by_role("option")
-        )
-        control.press("Space")
-        expect(options.last).to_be_visible()
+        options = check_single_line_options(page, control)
         assert options.all_text_contents() == names
-        assert options.evaluate_all("""options => options.every(option => {
-            const label = new Range();
-            label.selectNodeContents(option);
-            const lines = [...label.getClientRects()];
-            const bounds = option.getBoundingClientRect();
-            return lines.length === 1 && lines[0].left >= bounds.left &&
-                lines[0].right <= bounds.right &&
-                lines[0].right <= document.documentElement.clientWidth;
-        })""")
         if width == 1440 and (output := os.getenv("AUTOBENCH_UI_SCREENSHOTS")):
             page.screenshot(path=Path(output) / f"{control.get_attribute('id')}-picker.png")
         page.keyboard.press("Escape")
@@ -6179,6 +6191,18 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     progress = scope.get_by_role("region", name="Agent 最新进展")
     expect(progress).to_contain_text("先检查测试环境，随后采集基线。")
     expect(scope.get_by_text("bash · 检查测试环境", exact=True)).to_be_visible()
+    record_filter.select_option("tool")
+    options = check_single_line_options(page, record_filter)
+    assert "工具调用" in options.all_text_contents()
+    if screenshots := os.getenv("AUTOBENCH_UI_SCREENSHOTS"):
+        page.evaluate("""() => Promise.all(document.getAnimations()
+            .filter(animation => animation.effect.getTiming().iterations !== Infinity)
+            .map(animation => animation.finished.catch(() => {})))""")
+        page.screenshot(
+            path=Path(screenshots) / f"work-record-filter-{width}.png", animations="disabled"
+        )
+    page.keyboard.press("Escape")
+    expect(record_filter).to_have_value("tool")
     record_filter.select_option("agent")
     expect(scope.locator('article[data-kind="agent"]')).to_have_count(1)
     record_filter.select_option(label="注入提示词")

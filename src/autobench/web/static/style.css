@@ -114,6 +114,8 @@
   --ui-page-padding: var(--ui-space-6);
   --ui-card-padding: var(--ui-space-6);
   --select-menu-gap: 5px;
+  --select-menu-edge: var(--ui-space-2);
+  --select-menu-max-width: calc(100% - 2 * var(--select-menu-edge));
   --select-menu-height: 20rem;
   --select-menu-padding: var(--ui-space-1);
   --select-option-height: 2.25rem;
@@ -266,6 +268,10 @@ select:disabled {
 .select-menu {
   position: fixed;
   z-index: var(--ui-z-popup);
+  inline-size: max-content;
+  min-inline-size: min(var(--select-trigger-width), var(--select-menu-max-width));
+  max-inline-size: var(--select-menu-max-width);
+  margin-inline: var(--select-menu-edge);
   overflow: auto;
   max-height: var(--select-menu-height);
   max-height: min(var(--select-menu-height), 45dvh);
@@ -377,10 +383,14 @@ select:disabled {
   }
   select::picker(select) {
     inset: auto;
-    position-area: block-end span-inline-end;
+    position-area: block-end span-all;
+    justify-self: anchor-center;
     position-try-order: normal;
     position-try-fallbacks: flip-block;
-    inline-size: anchor-size(width);
+    inline-size: max-content;
+    min-inline-size: min(anchor-size(width), var(--select-menu-max-width));
+    max-inline-size: var(--select-menu-max-width);
+    margin-inline: var(--select-menu-edge);
     margin-block: var(--select-menu-gap);
     overflow: auto;
     max-height: min(var(--select-menu-height), 45dvh);

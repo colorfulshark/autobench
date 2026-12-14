@@ -66,9 +66,7 @@ export function initSelectMenus() {
 
     const rect = select.getBoundingClientRect();
     const viewport = document.documentElement.clientWidth;
-    const width = Math.min(rect.width, viewport - 16);
-    menu.style.left = `${Math.max(8, Math.min(rect.left, viewport - width - 8))}px`;
-    menu.style.width = `${width}px`;
+    menu.style.setProperty("--select-trigger-width", `${rect.width}px`);
     menu.style.removeProperty("max-height");
     menu.hidden = false;
     const styles = getComputedStyle(menu);
@@ -79,6 +77,11 @@ export function initSelectMenus() {
     const available = Math.max(0, placeBelow ? below : above);
     menu.dataset.placement = placeBelow ? "below" : "above";
     menu.style.maxHeight = `${Math.min(Number.parseFloat(styles.maxHeight), available)}px`;
+    // Constraining the height can add a scrollbar and change the intrinsic width.
+    const edge = Number.parseFloat(styles.marginInlineStart);
+    const width = menu.getBoundingClientRect().width + 2 * edge;
+    const centered = rect.left + (rect.width - width) / 2;
+    menu.style.left = `${Math.max(0, Math.min(centered, viewport - width))}px`;
     menu.style.top = placeBelow ? `${rect.bottom + gap}px` : "auto";
     menu.style.bottom = placeBelow ? "auto" : `${innerHeight - rect.top + gap}px`;
     const label = select.getAttribute("aria-label") || select.labels?.[0]?.textContent;
