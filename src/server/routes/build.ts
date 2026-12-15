@@ -34,7 +34,11 @@ import {
   type PolicyConfig,
   type SSHConfig,
 } from '../../core/config/index.js';
-import { AutoBenchError, ConfigFileConflict, ConfigurationFieldError } from '../../shared/errors.js';
+import {
+  AutoBenchError,
+  ConfigFileConflict,
+  ConfigurationFieldError,
+} from '../../shared/errors.js';
 import { posixDirname } from '../../shared/paths.js';
 import {
   DEFAULT_ROOT,
@@ -598,25 +602,6 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     });
   };
 
-  server.get('/api/build-deploy', async (request, reply) => {
-    // The Python app exposes the newest checkpoint through POST /load; this
-    // read-only variant lets a client poll it without resubmitting the document.
-    const query = request.query as { path?: string };
-    if (query.path === undefined || query.path === '') {
-      await sendJson(reply, { operation: null });
-      return;
-    }
-    const document = await context.files.load(query.path);
-    if (document.parse_error !== null) throw new Error(document.parse_error);
-    if (document.document === null) throw new Error('配置结构错误，请在 YAML 源码中修正');
-    const parsed = buildProjectFromDocument(
-      { path: document.path, document: document.document },
-      { deploy: false },
-      remember,
-    );
-    await sendJson(reply, { operation: latestBuild(parsed, document.path) });
-  });
-
   server.post('/api/build-deploy/workspace-key', async (request, reply) => {
     const body = parseBody(workspaceNameBody, request);
     await sendJson(reply, { key: workspaceKey(body.name) });
@@ -672,11 +657,7 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
       if (item.machine && !existingTargets.has(signature)) softwareTarget(item, parsed);
     }
     for (const builder of draft.builders) restorePasswords(builder, previous.settings, remember);
-    const settings = validateSoftwareList(
-      { software: draft.software, builders: draft.builders },
-      [],
-      validateSshAt,
-    );
+    const settings: SoftwareList = { software: draft.software, builders: draft.builders };
     const saved = await context.files.save(
       softwareFile(project),
       dumpSoftware(settings),

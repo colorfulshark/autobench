@@ -338,8 +338,13 @@ describe('build-deploy settings', () => {
       },
     });
     expect(second.statusCode).toBe(200);
-    expect(((second.json() as { builders: Array<{ ssh: { password: string } }> }).builders)[0]?.ssh.password).toBe('********');
-    expect(readFileSync(`${reference.path}.build-deploy.yaml`, 'utf8')).toContain('secret-password');
+    expect(
+      (second.json() as { builders: Array<{ ssh: { password: string } }> }).builders[0]?.ssh
+        .password,
+    ).toBe('********');
+    expect(readFileSync(`${reference.path}.build-deploy.yaml`, 'utf8')).toContain(
+      'secret-password',
+    );
   });
 
   it('requires a new password when the connection target changes', async () => {
@@ -743,7 +748,7 @@ describe('recover validation', () => {
     return id;
   }
 
-  it('lists the interrupted checkpoint through load and the read-only route', async () => {
+  it('lists the interrupted checkpoint through load', async () => {
     const { reference, state } = await project();
     const saved = await saveSoftware(reference, {
       software: [software({ builder: 'remote' })],
@@ -757,14 +762,7 @@ describe('recover validation', () => {
     });
     const loaded = (await loadSoftware(reference)).json();
     expect(loaded['operation']).toMatchObject({ id, status: 'stopped' });
-    const listed = await inject({
-      method: 'GET',
-      url: `/api/build-deploy?path=${encodeURIComponent(reference.path)}`,
-    });
-    expect(listed.statusCode).toBe(200);
-    expect(listed.json()['operation']).toMatchObject({ id });
-    const empty = await inject({ method: 'GET', url: '/api/build-deploy' });
-    expect(empty.json()).toEqual({ operation: null });
+    expect((loaded['operation'] as { error: string }).error).toBe('控制服务已中断，请核实任务状态');
   });
 
   it('rejects recover with a changed name, action or revision', async () => {
