@@ -6412,7 +6412,7 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
     chat = page.get_by_role("region", name="工作记录会话")
     memory = page.locator(".perf-side > .panel").filter(has_text="Agent 记忆")
     notes = memory.locator(".perf-notes")
-    for width, height in [(1920, 900), (1280, 720)]:
+    for width, height in [(1920, 900), (1280, 720), (1080, 1834)]:
         page.set_viewport_size({"width": width, "height": height})
         left, center, right = [column.bounding_box() for column in work.locator(":scope > *").all()]
         content_top = page.locator("#performance-content").bounding_box()["y"]
@@ -6420,6 +6420,9 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
         assert left["x"] + left["width"] < center["x"]
         assert center["x"] + center["width"] < right["x"]
         assert center["y"] + center["height"] <= height
+        # A stopped task has no composer, so the stream should reach the panel's bottom padding.
+        stream = chat.bounding_box()
+        assert center["y"] + center["height"] - (stream["y"] + stream["height"]) < 32
         assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
         assert page.locator("#performance-view").evaluate("e => e.scrollHeight === e.clientHeight")
         chat.evaluate("e => e.scrollTop = 0")

@@ -5390,7 +5390,6 @@ main:has(#page-performance:not([hidden])) {
   margin-inline-start: var(--ui-space-3);
 }
 .perf-chat {
-  max-block-size: min(44rem, 65dvh);
   padding-inline: var(--ui-space-1) var(--ui-space-2);
 }
 .perf-chat > * + * {
