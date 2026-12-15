@@ -27,11 +27,19 @@ let stateDir: string;
 
 async function cli(args: string[], extraEnv: Record<string, string> = {}): Promise<CliResult> {
   return new Promise<CliResult>((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs'), path.join(process.cwd(), 'src', 'cli', 'entry.ts'), ...args], {
-      cwd: process.cwd(),
-      env: { ...process.env, ...extraEnv },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const child = spawn(
+      process.execPath,
+      [
+        path.join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs'),
+        path.join(process.cwd(), 'src', 'cli', 'entry.ts'),
+        ...args,
+      ],
+      {
+        cwd: process.cwd(),
+        env: { ...process.env, ...extraEnv },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (chunk: Buffer) => {

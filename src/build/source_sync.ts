@@ -209,9 +209,7 @@ function translatePattern(pattern: string): string {
             chunks.splice(index, 1);
           }
         }
-        stuff = chunks
-          .map((piece) => piece.replace(/\\/g, '\\\\').replace(/-/g, '\\-'))
-          .join('-');
+        stuff = chunks.map((piece) => piece.replace(/\\/g, '\\\\').replace(/-/g, '\\-')).join('-');
       }
       // Escape set operations (`&&`, `~~` and `||`).
       stuff = stuff.replace(/([&~|])/g, '\\$1');
@@ -307,7 +305,8 @@ function parseEntry(name: string, raw: unknown): SyncEntry {
 
 /** Read a gzip-compressed build manifest; a missing file means "first build". */
 export function readManifest(file: string): Manifest {
-  if (!existsSync(file)) return { id: null, files: Object.create(null) as Record<string, SyncEntry> };
+  if (!existsSync(file))
+    return { id: null, files: Object.create(null) as Record<string, SyncEntry> };
   let parsed: unknown;
   try {
     parsed = parseJsonLossless(gunzipSync(readFileSync(file)).toString('utf8'));
@@ -699,7 +698,14 @@ export async function inventory(
     }
   }
   checkCancel();
-  writeManifest(path.join(directory, 'next.gz'), previous.id, runId, files, [...changed.keys()], method);
+  writeManifest(
+    path.join(directory, 'next.gz'),
+    previous.id,
+    runId,
+    files,
+    [...changed.keys()],
+    method,
+  );
   let removed = 0;
   for (const name of Object.keys(old)) if (!(name in files)) removed += 1;
   return { changed, stats: { files: count, bytes: size, removed }, commit };
@@ -1037,7 +1043,11 @@ export async function rsyncTransfer(
         pending = lines.pop() ?? '';
         for (const line of lines) {
           const fields = line.trim().split(/\s+/);
-          if (fields.length === 3 && (fields[0] ?? '')[1] === 'f' && /^\d+$/.test(fields[1] ?? '')) {
+          if (
+            fields.length === 3 &&
+            (fields[0] ?? '')[1] === 'f' &&
+            /^\d+$/.test(fields[1] ?? '')
+          ) {
             total += Number(fields[1]);
             progress({ transferred: total });
           }

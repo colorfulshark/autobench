@@ -598,7 +598,6 @@ export function parseRemoteReply(
   return typed.value as Record<string, unknown>;
 }
 
-
 function posixJoin(...parts: string[]): string {
   const joined = parts.filter((part) => part !== '').join('/');
   const normalized = joined.replace(/\/+/g, '/');
