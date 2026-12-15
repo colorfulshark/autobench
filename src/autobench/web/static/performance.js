@@ -68,6 +68,7 @@ const when = (time) => new Date(time * 1000).toLocaleString("zh-CN", { hour12: f
 const view = () => $("performance-view");
 const toolbar = () => $("performance-actions");
 const secondary = (label, fn, symbol) => button(label, fn, "button secondary", symbol);
+const backToList = () => button("返回任务列表", list, "text-button back-to-list", "arrowLeft");
 const primary = (label, fn, symbol) => button(label, fn, "button primary", symbol);
 const row = (...items) => group("actions", ...items);
 const panel = (...items) => group("panel", ...items);
@@ -122,7 +123,7 @@ function transition(screen) {
   const change = currentScreen && currentScreen !== screen;
   currentScreen = screen;
   if (change) {
-    window.scrollTo(0, 0);
+    view().scrollTop = 0;
     playNavigationMotion(view());
     $("page-performance").focus({ preventScroll: true });
   }
@@ -242,7 +243,7 @@ export async function setPerformanceVisible(value) {
       view().replaceChildren();
     }
     reference = saved;
-    toolbar().replaceChildren(modelButton());
+    toolbar().replaceChildren();
     notice("正在读取项目…");
     const data = await Promise.all([api(base + "/project", saved), api(base + "/settings")]);
     if (token !== version) return;
@@ -251,10 +252,7 @@ export async function setPerformanceVisible(value) {
     else await list();
   } catch (e) {
     if (token !== version) return;
-    toolbar().replaceChildren(
-      modelButton(),
-      secondary("刷新", () => setPerformanceVisible(true), "refresh"),
-    );
+    toolbar().replaceChildren(secondary("刷新", () => setPerformanceVisible(true), "refresh"));
     view().replaceChildren();
     currentScreen = null;
     notice(e.message, true);
@@ -381,7 +379,7 @@ async function createForm(tasks) {
   if (token !== version) return;
   project = current;
   transition("form");
-  toolbar().replaceChildren(secondary("返回任务列表", list, "arrowLeft"), modelButton());
+  toolbar().replaceChildren(backToList());
   notice("");
   const template = select([
     ["", "不使用模板（空白配置）"],
@@ -710,10 +708,11 @@ async function detail(id) {
   const token = ++version;
   selected = id;
   transition(id);
-  toolbar().replaceChildren(secondary("返回任务列表", list, "arrowLeft"), modelButton());
+  toolbar().replaceChildren();
   const status = node("span");
   status.setAttribute("role", "status");
   const controls = row();
+  const target = hint("");
   const meta = hint("");
   const goal = node("p", "perf-text");
   const title = node("h2");
@@ -734,11 +733,14 @@ async function detail(id) {
   const assessment = group("perf-name");
   const history = group("perf-history");
   const summary = panel(
-    group("section-heading", group("perf-name", title, meta), row(status, controls)),
+    group("perf-name", backToList(), title, target, meta),
+    row(status, controls),
     goal,
     phase,
     progress,
   );
+  summary.classList.add("perf-summary");
+  const overview = group("perf-overview", summary, questions, review);
   const messages = group("perf-stream");
   messages.tabIndex = 0;
   messages.setAttribute("role", "region");
@@ -750,13 +752,16 @@ async function detail(id) {
   const renderChat = conversation(chat, runLink, statuses);
   const stream = () => (chat.hidden ? messages : chat);
   const guidance = input("textarea", drafts.get(id) || "");
+  guidance.id = "performance-guidance";
+  const guidanceLabel = node("label", "", "向 Agent 补充信息");
+  guidanceLabel.htmlFor = guidance.id;
   guidance.oninput = () => drafts.set(id, guidance.value);
   guidance.rows = 3;
   guidance.placeholder = "补充要求、资料或需要解释的问题";
   const pending = hint("");
   pending.setAttribute("role", "status");
   const send = primary(
-    "发送消息",
+    "",
     async () => {
       const text = guidance.value;
       if (!text.trim()) return;
@@ -770,7 +775,13 @@ async function detail(id) {
     },
     "arrowUp",
   );
-  const composer = group("perf-composer", field("向 Agent 补充信息", guidance), row(pending, send));
+  send.title = "发送消息";
+  send.setAttribute("aria-label", send.title);
+  const composer = group(
+    "perf-composer",
+    group("field-label", guidanceLabel, pending),
+    group("perf-message-input", guidance, send),
+  );
   const memory = group("perf-notes");
   const artifacts = group("perf-notes");
   const proposals = group("perf-notes");
@@ -860,6 +871,7 @@ async function detail(id) {
     messages,
     composer,
   );
+  log.classList.add("perf-records");
   const more = panel(
     heading(
       "Agent 记忆",
@@ -869,17 +881,19 @@ async function detail(id) {
     ),
     memory,
   );
-  const changes = panel(heading("优化方案与产物", null, null, "code"), proposals, artifacts);
-  const formal = panel(heading("正式运行", null, null, "flask"), runs);
-  const side = group("perf-side", panel(history), more, changes, formal);
   const baselines = group("perf-notes");
-  formal.append(baselines);
-  history.append(
-    heading("目标评估", "Agent 根据正式复测数据判断是否达标。"),
-    assessment,
-    iterations,
+  const changes = panel(
+    heading("优化方案与产物", null, null, "code"),
+    group("perf-notes", proposals, artifacts),
   );
-  view().replaceChildren(summary, review, questions, group("perf-work", log, side));
+  const formal = panel(
+    heading("正式运行", null, null, "flask"),
+    group("perf-notes", runs, baselines),
+  );
+  history.append(assessment, iterations);
+  const evaluation = panel(heading("目标评估", "Agent 根据正式复测数据判断是否达标。"), history);
+  const side = group("perf-side", evaluation, more, changes, formal);
+  view().replaceChildren(group("perf-work", overview, log, side));
   let cursor = 0,
     lastStatus,
     lastUpdate,
@@ -986,14 +1000,13 @@ async function detail(id) {
   }
   function update(t) {
     title.textContent = t.name;
+    target.textContent = t.target + " · " + t.benchmark;
+    target.hidden = t.name === target.textContent;
     const seconds = Math.floor(
       t.elapsed + (t.started ? Math.max(0, Date.now() / 1000 - t.started) : 0),
     );
     meta.textContent =
-      t.target +
-      " · " +
-      t.benchmark +
-      " · 第 " +
+      "第 " +
       t.iteration +
       " 轮 · 已运行 " +
       Math.floor(seconds / 3600) +
@@ -1103,7 +1116,6 @@ async function detail(id) {
         add(e);
         cursor = e.seq;
       }
-      if (bottom && events.length) box.scrollTop = box.scrollHeight;
       if (Object.keys(t.baseline).length !== baselines.childElementCount) {
         baselines.replaceChildren(
           ...Object.entries(t.baseline).map(([system, run]) =>
@@ -1118,6 +1130,7 @@ async function detail(id) {
       const waiting = ["pausing", "stopping"].includes(t.status);
       const trackingPaused = t.operation.status === "tracking_paused";
       notice(t.error || (waiting || trackingPaused ? operationNotice(t) : ""), !!t.error);
+      if (bottom && events.length) box.scrollTop = box.scrollHeight;
       again =
         active(t.status) ||
         events.length === 100 ||

@@ -385,7 +385,7 @@
             <div id="runs-list" class="table-scroll"></div>
           </div>
           <div id="run-selection" hidden>
-            <button id="back-to-runs" class="text-button" type="button">
+            <button id="back-to-runs" class="text-button back-to-list" type="button">
               返回运行列表
             </button>
             <p id="run-detail-status" class="callout" role="status" hidden></p>
@@ -455,11 +455,9 @@
         </section>
         <section id="page-performance" class="page" role="tabpanel"
           aria-labelledby="tab-performance" tabindex="0" hidden>
+          <h1 class="visually-hidden">性能工程</h1>
           <div id="performance-content">
-            <header class="section-heading">
-              <h1>性能工程</h1>
-              <div class="actions" id="performance-actions"></div>
-            </header>
+            <div class="actions" id="performance-actions"></div>
             <p id="performance-status" role="status" class="callout" hidden></p>
             <div id="performance-view"></div>
           </div>

@@ -2952,7 +2952,7 @@ main {
 }
 .plan-section .text-button,
 #runs-list .text-button,
-#back-to-runs,
+.back-to-list,
 #use-config-location {
   color: var(--text-accent);
   font-weight: var(--weight-medium);
@@ -4847,11 +4847,11 @@ main {
   white-space: nowrap;
 }
 .wizard-actions .icon,
-#back-to-runs > .icon {
+.back-to-list > .icon {
   inline-size: var(--ui-icon-sm);
   block-size: var(--ui-icon-sm);
 }
-#back-to-runs,
+.back-to-list,
 .plan-section .text-button {
   display: inline-flex;
   align-items: center;
@@ -5008,16 +5008,46 @@ main {
   align-items: center;
   gap: var(--ui-space-2);
 }
+/* Keep the workspace below the actual (possibly wrapped) navigation bar. */
+.app-shell:has(#page-performance:not([hidden])) {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
+  block-size: 100dvh;
+  min-height: 0;
+  overflow: clip;
+}
+main:has(#page-performance:not([hidden])) {
+  min-height: 0;
+}
+#page-performance {
+  block-size: 100%;
+  padding-block: var(--ui-space-4) calc(var(--ui-space-4) + env(safe-area-inset-bottom));
+}
 #performance-content {
-  max-inline-size: 84rem;
-  margin-inline: auto;
+  block-size: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-4);
   overflow-wrap: anywhere;
 }
-#performance-content h1 {
-  font-size: var(--text-xl);
-  line-height: var(--leading-xl);
-  font-weight: var(--weight-semibold);
+#performance-actions {
+  justify-content: end;
+}
+#performance-actions:empty {
+  display: none;
+}
+#performance-content:has(.perf-columns) #performance-actions {
+  justify-content: start;
+}
+#performance-status {
   margin: 0;
+  max-block-size: 20dvh;
+  overflow: auto;
+}
+#performance-view {
+  flex: 1;
+  min-block-size: 0;
+  overflow: auto;
 }
 #performance-content h2 {
   font-size: var(--text-md);
@@ -5052,14 +5082,77 @@ main {
 #model-test {
   margin-inline-end: auto;
 }
-.perf-columns, .perf-work {
+.perf-columns {
   display: grid;
   grid-template-columns: repeat(2,minmax(0,1fr));
   gap: var(--ui-shell-gap);
   align-items: start;
 }
 .perf-work {
-  grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+  display: grid;
+  grid-template-columns: min(24%, 24rem) minmax(0, 1fr) min(27%, 28rem);
+  grid-template-rows: minmax(0, 1fr);
+  block-size: 100%;
+  gap: var(--ui-shell-gap);
+  --ui-card-padding: clamp(14px, 1.4vw, 24px);
+}
+.perf-work .panel {
+  margin: 0;
+}
+.perf-overview, .perf-records {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+}
+.perf-overview, .perf-side {
+  gap: var(--ui-space-4);
+}
+.perf-work > * {
+  overflow: auto;
+}
+.perf-review:empty, .perf-notes:empty {
+  display: none;
+}
+.perf-summary {
+  display: grid;
+  gap: var(--ui-space-4);
+}
+.perf-summary > .actions {
+  justify-content: space-between;
+}
+.perf-summary > .perf-text {
+  margin: 0;
+  max-block-size: 9rem;
+  overflow: auto;
+}
+.perf-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+/* Let the card headers keep their height and share remaining space between bodies. */
+.perf-side > .panel {
+  display: grid;
+  grid-row: span 2;
+  grid-template-rows: subgrid;
+  row-gap: 0;
+}
+.perf-side > .panel > :last-child {
+  min-block-size: var(--ui-height-md);
+  overflow: auto;
+}
+.perf-side > .panel > .perf-history {
+  min-block-size: var(--leading-sm);
+}
+.perf-side > .panel > :last-child:has(details[open]) {
+  min-block-size: min(10rem, 30dvh);
+}
+.perf-records > :not(.perf-stream) {
+  flex: none;
+}
+.perf-records > .section-heading > .actions {
+  justify-content: end;
+  margin-inline-start: auto;
 }
 .perf-name, .perf-notes, .perf-empty {
   display: grid;
@@ -5106,16 +5199,15 @@ main {
   color: var(--text-secondary);
   cursor: not-allowed;
 }
-.perf-review:not(:empty), .perf-composer, .perf-history .perf-notes:not(:empty) {
+#performance-view > .perf-review:not(:empty), .perf-history .perf-notes:not(:empty) {
   margin-block-start: var(--ui-space-4);
 }
 .perf-review .panel {
   margin-block-end: 0;
 }
 .perf-phases {
-  display: flex;
-  gap: var(--ui-space-2);
-  flex-wrap: wrap;
+  display: grid;
+  gap: var(--ui-space-1);
 }
 .perf-phases span {
   padding: var(--ui-space-2) var(--ui-space-3);
@@ -5127,10 +5219,9 @@ main {
   background: var(--ui-selected);
   color: var(--text-interactive);
   font-weight: var(--weight-semibold);
-  box-shadow: inset 0 -2px var(--ui-primary);
+  box-shadow: inset 3px 0 var(--ui-primary);
 }
 .perf-progress {
-  margin-block-start: var(--ui-space-4);
   padding-block-start: var(--ui-space-4);
   border-block-start: 1px solid var(--ui-border-subtle);
 }
@@ -5145,12 +5236,17 @@ main {
   min-width: 0;
   max-inline-size: 100%;
 }
-.perf-scroll, .perf-stream, .perf-notes {
+.perf-scroll {
   overflow: auto;
   max-block-size: 24rem;
 }
+.perf-notes {
+  align-content: start;
+}
 .perf-stream {
-  max-block-size: 32rem;
+  flex: 1;
+  min-block-size: 8rem;
+  overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -5194,18 +5290,65 @@ main {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.perf-composer .actions {
-  justify-content: space-between;
+.perf-composer {
+  border-block-start: 1px solid var(--ui-border-subtle);
+  padding-block-start: var(--ui-space-3);
+  margin-block-start: var(--ui-space-3);
+}
+.perf-composer .field-label {
+  flex-wrap: wrap;
+  row-gap: var(--ui-space-1);
+}
+.perf-message-input {
+  position: relative;
+  --send-size: 2.125rem;
+  /* Leave room for the scrollbar and resize handle. */
+  --send-inset: var(--ui-space-5);
+}
+.perf-message-input textarea {
+  display: block;
+  inline-size: 100%;
+  min-block-size: calc(var(--send-size) + 2 * var(--ui-space-2));
+  max-block-size: 24dvh;
+  padding-inline-end: calc(var(--send-inset) + var(--send-size) + var(--ui-space-2));
+}
+.perf-message-input .button {
+  position: absolute;
+  inset-inline-end: var(--send-inset);
+  inset-block-end: var(--ui-space-2);
+  inline-size: var(--send-size);
+  min-block-size: var(--send-size);
+  padding: 0;
+  border-radius: 50%;
+}
+.perf-message-input .icon {
+  inline-size: var(--ui-icon-md);
+  block-size: var(--ui-icon-md);
+}
+@media (pointer: coarse) {
+  .perf-message-input {
+    --send-size: var(--ui-height-touch);
+  }
 }
 @media (max-width: 1023px) {
-  .perf-columns, .perf-work { grid-template-columns: minmax(0,1fr); gap: 0; }
+  .perf-columns { grid-template-columns: minmax(0,1fr); gap: 0; }
+  .perf-work {
+    grid-template: auto / minmax(0, 1fr);
+    block-size: auto;
+  }
+  .perf-records {
+    block-size: max(36rem, 75dvh);
+  }
+  .perf-stream {
+    overscroll-behavior: auto;
+  }
+  .perf-side > .panel > :last-child {
+    max-block-size: 40dvh;
+  }
   .page-tabs { flex-wrap: wrap; }
 }
-.perf-review:not(:empty) {
-  margin-block-end: var(--ui-space-6);
-}
 #performance-view :is(input, select, textarea, button, summary) {
-  scroll-margin-block-start: calc(var(--header-offset, var(--ui-header-height)) + var(--ui-space-4));
+  scroll-margin-block: var(--ui-space-2);
 }
 #performance-content .perf-stream:empty::before {
   content: "等待任务记录";

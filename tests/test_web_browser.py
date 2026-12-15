@@ -6173,6 +6173,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     page.get_by_role("button", name="新建优化任务").click()
     scope = page.get_by_role("tabpanel", name="性能工程")
     scope.get_by_label("任务名称").fill("对比优化")
+    expect(scope.get_by_role("button", name="模型设置")).to_have_count(0)
     scope.get_by_label("server01/os1").check()
     scope.get_by_label("server01/os2").check()
     scope.get_by_label("优化目标系统").select_option("server01/os2")
@@ -6245,8 +6246,18 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         submit.click()
         expect(submit).not_to_be_attached()
-    scope.get_by_label("向 Agent 补充信息").fill("仅分析调度")
-    scope.get_by_role("button", name="发送消息").click()
+    guidance = scope.get_by_label("向 Agent 补充信息")
+    send = scope.get_by_role("button", name="发送消息")
+    guidance.fill("仅分析调度")
+    expect(send).to_have_text("")
+    expect(send.locator("svg")).to_be_visible()
+    box, arrow = guidance.bounding_box(), send.bounding_box()
+    assert box["x"] + box["width"] / 2 < arrow["x"]
+    assert arrow["x"] + arrow["width"] < box["x"] + box["width"]
+    assert box["y"] < arrow["y"]
+    assert arrow["y"] + arrow["height"] < box["y"] + box["height"]
+    send.click()
+    expect(guidance).to_have_value("")
     scope.get_by_role("button", name="暂停").click()
     scope.get_by_role("button", name="继续优化").wait_for(timeout=8000)
     if width == 1440:
@@ -6356,6 +6367,71 @@ def test_performance_query_history(browser_page, ui_server, monkeypatch):
     trace.locator("summary:visible").last.click()
     expect(trace.locator("pre:visible")).to_contain_text('"current": false')
     expect(trace.locator("pre:visible")).not_to_contain_text('"scores"')
+
+
+def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, monkeypatch):
+    from autobench.performance import goals, harness
+    from autobench.performance.store import Journal, Settings
+
+    page, server = browser_page, ui_server
+    monkeypatch.setattr(harness, "available", lambda: True)
+    journal = Journal(server.config.policy.state_dir)
+    journal.settings(Settings(api_key="fixture"), save=True)
+    spec = goals.TaskSpec(
+        path=str(server.existing),
+        revision="a" * 64,
+        name="文件复制性能",
+        systems=["server01/os1"],
+        target="server01/os1",
+        benchmark="ub",
+        goal="核对测试配置。" * 150,
+    )
+    task = journal.new(spec, "old")
+    with journal.connect() as db:
+        for i in range(35):
+            journal.record(task, "agent", f"核对第 {i} 组配置", db)
+            journal.record(task, "memory", dict(category="环境事实", text=str(i)), db)
+        journal.record(task, "run", "2026-12-15_10-23-29", db)
+    task.update(status="stopped")
+    journal.save(task)
+
+    page.emulate_media(reduced_motion="reduce")
+    page.set_viewport_size({"width": 1920, "height": 900})
+    ready(page, server, server.existing)
+    config = page.locator(".config-workspace").bounding_box()
+    page.get_by_role("tab", name="性能工程").click()
+    page.get_by_role("button", name=spec.name, exact=True).click()
+    page.get_by_role("heading", name="正式运行").wait_for()
+    work = page.locator(".perf-work")
+    back = work.locator(".perf-summary").get_by_role("button", name="返回任务列表")
+    assert back.is_visible()
+    assert page.get_by_role("button", name="模型设置").count() == 0
+    assert work.bounding_box()["x"] == config["x"]
+    assert work.bounding_box()["width"] == config["width"]
+    chat = page.get_by_role("region", name="工作记录会话")
+    memory = page.locator(".perf-side > .panel").filter(has_text="Agent 记忆")
+    notes = memory.locator(".perf-notes")
+    for width, height in [(1920, 900), (1280, 720)]:
+        page.set_viewport_size({"width": width, "height": height})
+        left, center, right = [column.bounding_box() for column in work.locator(":scope > *").all()]
+        content_top = page.locator("#performance-content").bounding_box()["y"]
+        assert left["y"] == center["y"] == right["y"] == content_top
+        assert left["x"] + left["width"] < center["x"]
+        assert center["x"] + center["width"] < right["x"]
+        assert center["y"] + center["height"] <= height
+        assert page.evaluate("document.documentElement.scrollHeight <= innerHeight")
+        assert page.locator("#performance-view").evaluate("e => e.scrollHeight === e.clientHeight")
+        chat.evaluate("e => e.scrollTop = 0")
+        notes.evaluate("e => e.scrollTop = e.scrollHeight")
+        assert notes.evaluate("e => e.scrollTop > 0")
+        assert chat.evaluate("e => e.scrollTop === 0")
+        page.get_by_role("button", name="回到底部").click()
+        assert chat.evaluate("e => e.scrollTop > 0")
+        assert notes.evaluate("e => e.scrollTop > 0")
+        assert page.evaluate("window.scrollY === 0")
+    back.click()
+    page.get_by_role("button", name=spec.name, exact=True).wait_for()
+    assert page.get_by_role("button", name="模型设置").is_visible()
 
 
 def test_performance_conversation(browser_page, ui_server, monkeypatch):
