@@ -11,6 +11,7 @@ TOOLS = (
     "get_benchmark_method",
     "prepare_benchmark",
     "ssh_exec",
+    "resolve_diagnostic",
     "run_quick_check",
     "run_configuration_experiment",
     "submit_proposal",

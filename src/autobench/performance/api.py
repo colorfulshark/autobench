@@ -13,7 +13,7 @@ from autobench import services
 from autobench.build_deploy import SoftwareList
 from autobench.config import Model, inspect_archive, resolve_ssh_paths
 from autobench.errors import AutoBenchError
-from autobench.performance import goals, harness
+from autobench.performance import diagnostics, goals, harness
 from autobench.performance.actions import Actions
 from autobench.performance.controller import Controller, configuration_error
 from autobench.performance.store import (
@@ -234,6 +234,7 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
                 },
                 baseline={k: v["run_id"] for k, v in t["baseline"].items()},
                 pending_assessment=t.get("pending_assessment"),
+                pending_diagnostics=diagnostics.pending(t),
                 assessment=t.get("assessment"),
                 proposal=t["proposal"],
                 changes=t["changes"],

@@ -77,13 +77,26 @@ async def ssh_exec(
     command: str,
     save_as: Literal["text", "svg", "folded"] | None = None,
     description: str = "",
+    retry_of: str | None = None,
 ) -> str:
     """Profile, trace or install tools. Briefly explain the purpose in Chinese in description.
     Runs in a fresh non-interactive Bash in the remote home directory. The shell exit status
     determines success. Use && for dependent commands or set -eo pipefail for strict execution.
     Check intermediate errors. Use run_configuration_experiment for temporary tuning trials.
+    For a corrected rerun of a pending diagnostic on the same system, set retry_of to its latest
+    operation_id. Omit it for separate probes. Check the data before calling resolve_diagnostic.
     No boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact."""
     return await call("ssh_exec", locals())
+
+
+@server.tool()
+async def resolve_diagnostic(
+    operation_id: str, outcome: Literal["verified", "deferred", "abandoned"], reason: str
+) -> str:
+    """Review the latest pending diagnostic attempt. Cite checks and evidence for verified
+    after a successful linked retry. Explain why work must wait (deferred) or is unnecessary
+    (abandoned). Deferral retains the item across system switches. No commands are executed."""
+    return await call("resolve_diagnostic", locals())
 
 
 @server.tool()

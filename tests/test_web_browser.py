@@ -6516,7 +6516,30 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
         record("result", dict(**native, status="completed"))
         record("progress", dict(phase="executing"))
         record("memory", dict(category="失败经验", text="不要重复显示失败经验"))
-        record("result", dict(**ssh, status="failed", error="文件不存在", exit_code=2))
+        diagnostic = dict(
+            operation_id="shell",
+            system=spec.target,
+            description=params["description"],
+            attempts=1,
+            status="failed",
+            detail="FileNotFoundError: missing config",
+        )
+        record(
+            "result",
+            dict(**ssh, status="failed", error="文件不存在", exit_code=2, diagnostic=diagnostic),
+        )
+        record(
+            "memory",
+            dict(
+                category="诊断处理",
+                text=dict(
+                    **diagnostic,
+                    outcome="deferred",
+                    reason="下次启动后补采",
+                ),
+            ),
+        )
+        task["pending_diagnostics"] = {"shell": dict(diagnostic, deferred_reason="下次启动后补采")}
         record(
             "result",
             dict(
@@ -6566,6 +6589,10 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
     expect(failed).to_have_count(1)
     expect(failed).to_contain_text(spec.target)
     expect(failed).to_contain_text("文件不存在")
+    expect(failed).to_contain_text("FileNotFoundError: missing config")
+    expect(chat.get_by_text("诊断已延期", exact=True)).to_be_visible()
+    page.get_by_text("诊断待办 · 1 项", exact=True).click()
+    expect(page.locator(".perf-summary").get_by_text("下次启动后补采", exact=True)).to_be_visible()
     expect(chat).not_to_contain_text("checking")
     chat.get_by_text("需核查", exact=True).click()
     expect(chat.get_by_text("请回读核对实际值", exact=True)).to_be_visible()

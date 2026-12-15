@@ -587,11 +587,13 @@ async def test_ssh_retries_only_before_remote_execution(mcp_controller, monkeypa
     elif failure == "offline":
         assert len(attempts) >= 2 and not scripts
         assert reply["status"] == "failed" and "重连超时" in reply["error"]
+        assert not c.context()["pending_diagnostics"]
     elif failure == "exit":
         assert reply["status"] == "failed" and reply["exit_code"] == 127
         assert reply["result"]["output"] == "[已隐藏]"
     else:
         assert reply["status"] == "unknown" and "核实" in reply["instruction"]
+        assert reply["diagnostic"]["status"] == "unknown"
         assert attempts == ["verified"] and scripts == ["once"]
     assert not c.wake.is_set()
     assert (await c.dispatch("get_task_context", {}))["operation"]["status"] == reply["status"]
@@ -1811,6 +1813,103 @@ async def test_ssh_exec_uses_plain_bash(mcp_controller, performance_target):
     assert reply["result"]["output"] == ""
 
 
+async def test_diagnostic_retry_requires_verification(mcp_controller, performance_target):
+    from autobench.performance.controller import Controller
+
+    c = mcp_controller
+    (performance_target / "schedstat").write_text("domain0 00000000,00000001 9 17\n")
+    command = """python3 - <<'EOF'
+f = open("schedstat").read().split()
+print([int(x) for x in f[1:]])
+EOF"""
+    failed = await c.dispatch(
+        "ssh_exec", dict(system=TARGET, description="采集调度域计数器", command=command)
+    )
+    first = failed["operation_id"]
+    assert failed["status"] == "failed" and "retry_of" in failed["instruction"]
+    assert "ValueError" in failed["diagnostic"]["detail"]
+    assert failed["diagnostic"]["system"] == TARGET
+    probe = await c.dispatch("ssh_exec", dict(system=TARGET, command="head schedstat"))
+    assert probe["status"] == "completed" and "diagnostic" not in probe
+    for n in range(12):
+        c.memory("环境事实", str(n))
+    c.compacted()
+    c = Controller(c.db, c.db.load(c.t["id"]), c.actions, None, ["fixture-secret"])
+    context = await c.dispatch("get_task_context", {})
+    assert context["pending_diagnostics"] == [failed["diagnostic"]]
+    assert first in c.prompt([])
+    assert (await c.dispatch("get_operation_status", dict(operation_id=first)))["params"][
+        "command"
+    ] == command
+    verify = dict(operation_id=first, outcome="verified", reason="核对了原始字段")
+    assert "error" in await c.dispatch("resolve_diagnostic", verify)
+    args = dict(system=TARGET, command=command, retry_of=first)
+    assert "error" in await c.dispatch("ssh_exec", dict(args, system=SYSTEMS[0]))
+    retried = await c.dispatch("ssh_exec", args)
+    assert retried["diagnostic"]["attempts"] == 2
+    assert "error" in await c.dispatch("ssh_exec", args)
+    args.update(command=command.replace("f[1:]", "f[2:]"), retry_of=retried["operation_id"])
+    success = await c.dispatch("ssh_exec", args)
+    assert success["result"]["output"] == "[9, 17]\n"
+    assert success["diagnostic"]["description"] == "采集调度域计数器"
+    assert success["diagnostic"]["status"] == "needs_review"
+    assert c.context()["pending_diagnostics"] == [success["diagnostic"]]
+    verify.update(operation_id=success["operation_id"])
+    assert "error" in await c.dispatch("resolve_diagnostic", dict(verify, reason=" "))
+    assert (await c.dispatch("resolve_diagnostic", verify))["saved"]
+    assert not c.db.load(c.t["id"])["pending_diagnostics"]
+    assert c.context()["memory"][-1]["text"]["outcome"] == "verified"
+    assert "error" in await c.dispatch("resolve_diagnostic", verify)
+    assert len(c.db.records(c.t["id"], "tool")) == 4
+
+
+async def test_review_diagnostics_before_switch_or_job(mcp_controller):
+    c = mcp_controller
+    calls = []
+
+    async def remote(name, system, params, progress):
+        calls.append(name)
+        if name == "switch_system":
+            return dict(system=system)
+        return dict(exit_code=1, output="ValueError: fixture-secret\n")
+
+    c.actions.remote = remote
+    c.t.update(phase="analysis")
+    failed = await c.dispatch(
+        "ssh_exec", dict(system=SYSTEMS[0], command="bad", description="核对 fixture-secret")
+    )
+    operation_id = failed["operation_id"]
+    for name, p in [
+        ("switch_system", dict(system=TARGET)),
+        ("start_benchmark", dict(request_id="first")),
+        ("build_deploy", dict(software="lib", kernel=False, request_id="build")),
+    ]:
+        reply = await c.dispatch(name, p)
+        assert operation_id in reply["error"] and "resolve_diagnostic" in reply["error"]
+    assert calls == ["ssh_exec"]
+    assert c.t["operation"]["id"] == operation_id
+    assert (await c.dispatch("switch_system", dict(system=SYSTEMS[0])))["status"] == "completed"
+    decision = dict(
+        operation_id=operation_id, outcome="deferred", reason="返回后补采 fixture-secret"
+    )
+    assert (await c.dispatch("resolve_diagnostic", decision))["saved"]
+    assert (await c.dispatch("switch_system", dict(system=TARGET)))["status"] == "completed"
+    assert c.context()["pending_diagnostics"][0]["deferred_reason"] == "返回后补采 [已隐藏]"
+    back = await c.dispatch("switch_system", dict(system=SYSTEMS[0]))
+    assert back["result"]["pending_diagnostics"][0]["operation_id"] == operation_id
+    assert "deferred_reason" not in c.context()["pending_diagnostics"][0]
+    assert "error" in await c.dispatch("switch_system", dict(system=TARGET))
+    assert (
+        await c.dispatch(
+            "resolve_diagnostic", dict(decision, outcome="abandoned", reason="已有等价 trace")
+        )
+    )["saved"]
+    assert not c.context()["pending_diagnostics"]
+    assert "fixture-secret" not in json.dumps(c.db.records(c.t["id"]))
+    assert "fixture-secret" not in json.dumps(c.db.load(c.t["id"]))
+    assert calls == ["ssh_exec", "switch_system", "switch_system", "switch_system"]
+
+
 async def test_ssh_exec_reports_masked_write_errors(mcp_controller, performance_target):
     reply = await mcp_controller.dispatch(
         "ssh_exec",
@@ -1820,6 +1919,7 @@ async def test_ssh_exec_reports_masked_write_errors(mcp_controller, performance_
     assert reply["result"]["exit_code"] == 0
     assert reply["result"]["output"].endswith("continued\n")
     assert "回读" in reply["instruction"]
+    assert reply["diagnostic"]["status"] == "suspect"
     assert mcp_controller.context()["memory"][-1]["text"]["operation_id"] == reply["operation_id"]
 
 

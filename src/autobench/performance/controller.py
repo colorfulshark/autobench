@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from autobench import services
 from autobench.errors import AutoBenchError, ConnectionLost, TargetMismatch, UncertainSubmission
-from autobench.performance import goals, harness, tool_policy
+from autobench.performance import diagnostics, goals, harness, tool_policy
 from autobench.performance.actions import SYSTEM_OPERATIONS, method_info
 from autobench.performance.experiment import WRITE_ERROR, validate_experiment
 from autobench.performance.store import ACTIVE, scrub
@@ -253,6 +253,7 @@ class Controller:
                 changes=t["changes"],
                 kernel_candidates=t.get("kernel_candidates"),
                 system_recovery=self.switch_request(),
+                pending_diagnostics=diagnostics.pending(t),
                 operation=t["operation"],
                 memory=self.db.recent_memory(t["id"]),
                 guidance=[
@@ -270,7 +271,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=7,
+            mcp_rules_version=8,
             progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
@@ -318,6 +319,8 @@ class Controller:
                     data["operation"]["result"] = {
                         k: v for k, v in op["result"].items() if k != "kernel_candidates"
                     }
+            if t.get("pending_diagnostics"):
+                data["pending_diagnostics"] = diagnostics.pending(t)
             data = self.clean(data)
         if self.resuming and (t["operation"] or {}).get("resume_required"):
             text += t["operation"]["instruction"]
@@ -652,6 +655,7 @@ class Controller:
             "exit_code",
             "phase",
             "instruction",
+            "diagnostic",
             "resume_required",
         ):
             if key in op:
@@ -779,6 +783,14 @@ class Controller:
                     return dict(self.operation_reply(previous), reused=True)
         if self.db.records(t["id"], "message", t["handled"], 1):
             raise ValueError("有新人工要求，请先调用 get_task_context 读取 new_guidance")
+        if name == "resolve_diagnostic":
+            note = diagnostics.resolve(t, p["operation_id"], p["outcome"], self.clean(p["reason"]))
+            self.db.save(t, "memory", dict(category="诊断处理", text=note))
+            return dict(saved=True, operation_id=p["operation_id"], outcome=p["outcome"])
+        if name == "ssh_exec" and p.get("retry_of") is not None:
+            item = diagnostics.lookup(t, p["retry_of"])
+            if item["system"] != p["system"]:
+                raise ValueError("请在原诊断系统上重试")
         # Only direct machine operations depend on the diagnostic preflight.
         # Official runs and deployments handle their own boot verification.
         if (name in SYSTEM_OPERATIONS or name == "switch_system") and (
@@ -849,6 +861,11 @@ class Controller:
         ):
             raise ValueError("操作内容不能为空")
         if not recover:
+            if name == "switch_system":
+                diagnostics.check_switch(t, [p["system"]], reboot=bool(p.get("candidate_grub")))
+            elif name in JOB_TOOLS:
+                collecting = name == "start_benchmark" and t["phase"] == "collection"
+                diagnostics.check_switch(t, self.missing() if collecting else [spec.target])
             op = dict(
                 id=uuid4().hex,
                 tool=name,
@@ -948,13 +965,21 @@ class Controller:
                         "脚本退出码为 0，但输出包含疑似写入错误。先回读核对实际值，"
                         "核验前不得采用实验结果。临时对照用 run_configuration_experiment。"
                     )
-                    self.memory("失败经验", dict(operation_id=op["id"], reason=op["instruction"]))
                 if name == "switch_system" and t.get("system_recovery"):
                     result.update(
                         retry=t.pop("system_recovery"),
                         instruction="系统已核验，请按 retry 中的工具和原参数重新调用 MCP，"
                         "遵守最新人工指导，不得将脱敏占位符作为实参。",
                     )
+                if name == "switch_system":
+                    outstanding = [d for d in diagnostics.pending(t) if d["system"] == system]
+                    if outstanding:
+                        result["pending_diagnostics"] = [d.copy() for d in outstanding]
+                        for item in outstanding:
+                            item.pop("deferred_reason", None)
+                        op["instruction"] = (
+                            "当前系统有未完成诊断，请查看 pending_diagnostics 并优先补采或核验。"
+                        )
                 if p.get("save_as") and not result["exit_code"] and not result["truncated"]:
                     ext = {"text": "txt", "svg": "svg", "folded": "folded"}[p["save_as"]]
                     file = f"iteration-{t['iteration']}-{uuid4().hex}.{ext}"
@@ -987,6 +1012,11 @@ class Controller:
                     op.update(result=self.clean(result), exit_code=result["exit_code"])
                     raise ValueError(f"{name} 命令失败，退出码 {result['exit_code']}")
             op.update(status="completed", result=self.clean(result))
+            if name == "ssh_exec":
+                if item := diagnostics.track(t, op):
+                    self.memory(
+                        "诊断重试" if item["status"] == "needs_review" else "失败经验", item
+                    )
         except asyncio.CancelledError:
             if t["status"] not in {"pausing", "stopping"}:
                 raise
@@ -1063,7 +1093,8 @@ class Controller:
             self.memory(
                 "配置实验", dict(operation_id=op["id"], error=op["instruction"], verified=False)
             )
-        self.memory("失败经验", dict(tool=name, reason=op["error"], status=op["status"]))
+        item = diagnostics.track(self.t, op) if name == "ssh_exec" else None
+        self.memory("失败经验", item or dict(tool=name, reason=op["error"], status=op["status"]))
         # A failed boot transition requires reconciliation. Storage/controller
         # faults also must not be treated as a routine remote tool failure.
         if op.get("phase") == "switching" or not isinstance(

@@ -749,6 +749,11 @@ async function detail(id) {
   const reply = node("div", "perf-text");
   reply.setAttribute("role", "status");
   const operationStatus = hint("");
+  const diagnostics = node("details", "perf-log");
+  const diagnosticTitle = node("summary");
+  const diagnosticList = group("perf-notes perf-scroll");
+  diagnostics.append(diagnosticTitle, diagnosticList);
+  diagnostics.hidden = true;
   progress.append(row(node("h2", "", "Agent 最新进展"), replyTime), reply, operationStatus);
   progress.hidden = true;
   let latestSeq = 0,
@@ -760,6 +765,7 @@ async function detail(id) {
     row(status, controls),
     goal,
     phase,
+    diagnostics,
     progress,
   );
   summary.classList.add("perf-summary");
@@ -1046,6 +1052,21 @@ async function detail(id) {
           : "";
     if (lastUpdate === t.updated) return;
     lastUpdate = t.updated;
+    const items = t.pending_diagnostics || [];
+    diagnostics.hidden = !items.length;
+    diagnosticTitle.textContent = "诊断待办 · " + items.length + " 项";
+    diagnosticList.replaceChildren(
+      ...items.map((item) => {
+        const labels = { needs_review: "待核验", unknown: "结果未知", suspect: "需核查" };
+        const label = item.deferred_reason ? "已延期" : labels[item.status] || "待修复";
+        return group(
+          "perf-name",
+          hint([item.system, label, "第 " + item.attempts + " 次"].join(" · ")),
+          node("span", "perf-text", item.description),
+          hint(item.deferred_reason || item.detail || item.error || "请核对重试采集结果"),
+        );
+      }),
+    );
     if (questionId !== t.question?.id) {
       questionId = t.question?.id;
       questions.replaceChildren();

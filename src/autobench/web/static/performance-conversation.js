@@ -14,6 +14,7 @@ export const operationPhases = {
 
 const tools = {
   ssh_exec: "远程命令",
+  resolve_diagnostic: "处理诊断待办",
   switch_system: "切换并核验系统",
   build_deploy: "构建部署",
   prepare_benchmark: "准备测试环境",
@@ -192,7 +193,7 @@ function conversationRows(events) {
       kind === "question" ||
       kind === "run" ||
       kind === "iteration" ||
-      (kind === "memory" && body.category === "人工问答")
+      (kind === "memory" && ["人工问答", "诊断处理"].includes(body.category))
     ) {
       rows.push({ event });
     }
@@ -235,6 +236,7 @@ function toolDetails(row, op) {
     detail.append(node("strong", "", title), pre);
   }
   block("命令", params.command);
+  block("重试关联操作", params.retry_of);
   if (op.tool === "run_configuration_experiment") {
     block("两侧配置对比", params.comparison);
     block("实测依据", params.evidence);
@@ -300,6 +302,7 @@ function operation(row, task, item) {
   const details = query?.details || [params.system || params.software];
   const outcome = event.kind === "rejected" ? "rejected" : op.status;
   const warning = outcome === "completed" && op.tool === "ssh_exec" && op.instruction;
+  if (params.retry_of) details.push("修正重试");
   if (op.tool === "run_configuration_experiment" && op.result) {
     details.push(op.result.verified ? "已核验并恢复" : "实验无效");
     if (op.result.restored === false) details.push("未确认恢复");
@@ -310,7 +313,7 @@ function operation(row, task, item) {
   const pending =
     ["running", "pausing", "stopping"].includes(task.status) && (live || call.origin === "Harness");
   const [label, tone] = warning
-    ? ["需核查", "warning"]
+    ? [op.diagnostic?.status === "needs_review" ? "待核验" : "需核查", "warning"]
     : outcomes[outcome] ||
       (pending
         ? [operationPhases[phase] || (live ? "执行中" : "等待结果"), "active"]
@@ -328,6 +331,8 @@ function operation(row, task, item) {
   content.append(caption, meta);
   const error = op.error || op.error_code || (op.exit_code && "退出码 " + op.exit_code);
   if (error) content.append(node("span", "perf-operation-error", error));
+  if (op.diagnostic?.detail)
+    content.append(node("span", "perf-operation-error", op.diagnostic.detail));
   summary.replaceChildren(icon("chevronRight"), content, pill(label, tone));
   item.dataset.tool = name;
   const body = item.lastElementChild;
@@ -347,6 +352,11 @@ function entry({ kind, body, ...event }, runLink, statuses) {
   if (kind === "message") return message(event, "用户", body);
   if (kind === "question")
     return message(event, "Agent 提问", body.questions.map((q) => q.question).join("\n"));
+  if (kind === "memory" && body.category === "诊断处理") {
+    const { outcome, system, description, reason } = body.text;
+    const label = { verified: "已核验", deferred: "已延期", abandoned: "已放弃" }[outcome];
+    return message(event, "诊断" + label, [system, description, reason].join(" · "));
+  }
   if (kind === "memory") {
     const answers = body.text.answers.map((a) =>
       [...(a.selected || []), a.custom].filter(Boolean).join("、"),

@@ -19,6 +19,14 @@ start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id
 修复后另用新 request_id 发起新作业。unknown 表示结果未知，先按 instruction 核实，不盲目重放。
 resume_required 表示原作业可能仍在运行，只能用原请求恢复跟踪。其他命令中断时先只读核实现场。
 仅在确实无法继续时才请求人工干预。
+ssh_exec 返回 diagnostic 时跟踪原采集目标，get_task_context 的 pending_diagnostics 列出未完成项。
+用 get_operation_status 查看完整报错和脚本。先核实副作用，用小样本检查实际格式、字段索引和单位，
+修正后在原系统重跑原分析，ssh_exec 的 retry_of 填待办最新 operation_id。排查格式等辅助命令不填。
+重试退出码为 0 后仍须核对负载、样本、解析结果和可比性，再用 resolve_diagnostic 提交最新
+operation_id、outcome=verified 和核验依据 reason。失败、结果未知或未经核验的样本禁止用作证据。
+切换系统、正式测试或部署前优先完成当前系统采集。确需延期用 deferred 说明原因及补采计划，
+不再需要用 abandoned 说明原因、替代证据或影响。延期后重新进入该系统应继续处理。向用户说明
+未完成项及影响，不要为通过检查直接放弃。结论和达标评估不得依赖这些缺失数据。
 get_performance_data 默认 current=false，读取 baseline 中已有的初始数据，包括用户指定的历史运行。
 首次复测前及查询对照系统时均使用 current=false。仅查询目标系统已完成的最新正式复测时使用 current=true。
 预设基线采集和正式复测直接调用 start_benchmark，AutoBench 按配置自动切换并核验系统。
