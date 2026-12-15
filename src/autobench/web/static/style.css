@@ -5232,6 +5232,10 @@ main:has(#page-performance:not([hidden])) {
   max-block-size: 14rem;
   overflow: auto;
 }
+.perf-progress .perf-prose {
+  margin-block-start: 0;
+  line-height: inherit;
+}
 .perf-side, .perf-notes, .perf-log {
   min-width: 0;
   max-inline-size: 100%;
@@ -5496,7 +5500,7 @@ main:has(#page-performance:not([hidden])) {
 .perf-steps li + li {
   margin-block-start: var(--ui-space-1);
 }
-.perf-chat pre {
+.perf-chat pre, .perf-progress pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-block-size: 18rem;

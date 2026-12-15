@@ -94,7 +94,7 @@ function inline(parent, text) {
   parent.append(text.slice(offset));
 }
 
-function replyText(text) {
+export function replyText(text) {
   const content = node("div", "perf-prose");
   const lines = text.split(/\r?\n/);
   const cells = (line) =>

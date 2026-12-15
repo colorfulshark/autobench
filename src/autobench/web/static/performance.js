@@ -1,7 +1,7 @@
 import { api, savedBody, show } from "./state.js";
 import { $, button, heading, hint, icon, node, perform, pill } from "./ui.js";
 import { playNavigationMotion } from "./navigation-motion.js";
-import { conversation, operationPhases, queryInfo } from "./performance-conversation.js";
+import { conversation, operationPhases, queryInfo, replyText } from "./performance-conversation.js";
 
 const base = "/api/performance";
 const statuses = {
@@ -723,7 +723,7 @@ async function detail(id) {
   const progress = node("section", "perf-progress");
   progress.setAttribute("aria-label", "Agent 最新进展");
   const replyTime = hint("");
-  const reply = node("p", "perf-text");
+  const reply = node("div", "perf-text");
   reply.setAttribute("role", "status");
   const operationStatus = hint("");
   progress.append(row(node("h2", "", "Agent 最新进展"), replyTime), reply, operationStatus);
@@ -984,7 +984,7 @@ async function detail(id) {
     if (latest && latest.seq > latestSeq) {
       latestSeq = latest.seq;
       replyTime.textContent = when(latest.at) + " · 第 " + latest.iteration + " 轮";
-      reply.textContent = latest.body.replace(/^BLOCKED:\s*/, "");
+      reply.replaceChildren(replyText(latest.body.replace(/^BLOCKED:\s*/, "")));
       reply.scrollTop = 0;
       reply.tabIndex = reply.scrollHeight > reply.clientHeight ? 0 : -1;
     }

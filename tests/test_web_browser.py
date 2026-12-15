@@ -6109,7 +6109,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
         assert settings.reasoning_effort == "max"
 
         async def run(prompt):
-            on_message("先检查测试环境，随后采集基线。")
+            on_message("先检查**测试环境**，随后采集基线。")
             on_tool(
                 key,
                 dict(
@@ -6202,6 +6202,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     record_filter = scope.get_by_label("筛选工作记录")
     progress = scope.get_by_role("region", name="Agent 最新进展")
     expect(progress).to_contain_text("先检查测试环境，随后采集基线。")
+    expect(progress.locator("strong")).to_have_text("测试环境")
     chat = scope.get_by_role("region", name="工作记录会话")
     expect(chat.get_by_text("bash · 检查测试环境", exact=True)).to_be_visible()
     scope.get_by_role("button", name="执行轨迹").click()
@@ -6493,6 +6494,8 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
     expect(chat.get_by_text("请先核对运行内核的配置。")).to_be_visible()
     expect(chat.locator("strong").get_by_text("内核配置", exact=True)).to_be_visible()
     expect(chat.get_by_role("cell", name="CONFIG_HZ")).to_be_visible()
+    progress = page.get_by_role("region", name="Agent 最新进展")
+    expect(progress.get_by_role("cell", name="CONFIG_HZ")).to_be_visible()
     expect(chat).not_to_contain_text("不要重复显示失败经验")
     failed = chat.locator("details.perf-operation").filter(has_text="对比运行内核配置")
     expect(failed).to_have_count(1)
