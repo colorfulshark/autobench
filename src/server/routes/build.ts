@@ -68,7 +68,7 @@ import {
   type JournalRecord,
 } from '../services/build-log.js';
 import { parseBody, parseQuery, revisionSchema, sendJson } from './helpers.js';
-import { stringifyYaml } from '../../core/config/yaml.js';
+import YAML from 'yaml';
 
 /** `build_deploy.execute`, loaded lazily so the server boots during the port. */
 interface BuildDeployModule {
@@ -281,8 +281,7 @@ function projectMachine(raw: unknown, position: Array<string | number>): Machine
   } catch (error) {
     throw prefixPath(error, ...position);
   }
-  for (const [index, candidate] of [machine, ...machine.systems].entries()) {
-    void index;
+  for (const candidate of [machine, ...machine.systems]) {
     if (!IDENTIFIER.test(candidate.id)) {
       // The Python validator raises a model-level error, i.e. with no field path.
       throw new ConfigurationFieldError(
@@ -310,21 +309,31 @@ function buildProjectFromDocument(
   const data = document.document;
   const project = document.path;
   remember(data);
-  const rawMachines = data['machines'] ? data['machines'] : [];
-  if (!Array.isArray(rawMachines)) {
-    throw new ConfigurationFieldError('Input should be a valid list', ['machines'], 'list_type');
-  }
+  const rawMachines: unknown = data['machines'] ? data['machines'] : [];
   let machines: MachineConfig[];
   if (options.deploy) {
+    if (!Array.isArray(rawMachines)) {
+      throw new ConfigurationFieldError('Input should be a valid list', ['machines'], 'list_type');
+    }
     machines = rawMachines.map((raw, index) => projectMachine(raw, ['machines', index]));
+    // `Config` rejects duplicate identifiers within a collection.
+    if (new Set(machines.map((machine) => machine.id)).size !== machines.length) {
+      throw new ConfigurationFieldError(
+        'IDs must be unique within their collection',
+        ['machines'],
+        'value_error',
+      );
+    }
   } else {
+    // Source builds tolerate an unusable machine list: no build target is
+    // offered, but a build-only action still runs.
     const valid = new Map<string, MachineConfig | null>();
-    for (const raw of rawMachines) {
+    for (const raw of Array.isArray(rawMachines) ? rawMachines : []) {
       let machine: MachineConfig;
       try {
         machine = projectMachine(raw, ['machines']);
-      } catch (error) {
-        if (error instanceof ConfigurationFieldError || error instanceof TypeError) continue;
+      } catch {
+        // An unusable machine is simply not offered as a build target.
         continue;
       }
       // Ambiguous targets cannot be offered for deployment.
@@ -439,12 +448,22 @@ function buildDirectory(config: Config, project: string): string {
   return path.join(config.policy.state_dir, 'build-deploy', workspaceKey(project));
 }
 
-/** Serialise `.build-deploy.yaml` with PyYAML-compatible block style. */
+/**
+ * Serialise `.build-deploy.yaml` like `yaml.safe_dump(..., sort_keys=False)`.
+ *
+ * The YAML 1.1 schema is required for output too: under the default 1.2 schema
+ * a string such as `yes`, `on`, `0001` or `1:30` would be emitted unquoted and
+ * then read back by the PyYAML-compatible loader as a boolean or a number,
+ * silently changing a saved build command.
+ */
 function dumpSoftware(settings: SoftwareList): string {
-  return stringifyYaml({
-    software: settings.software.map(softwareJson),
-    builders: settings.builders.map(builderJson),
-  });
+  return YAML.stringify(
+    {
+      software: settings.software.map(softwareJson),
+      builders: settings.builders.map(builderJson),
+    },
+    { schema: 'yaml-1.1', sortMapEntries: false, lineWidth: 0 },
+  );
 }
 
 function isDirectory(target: string): boolean {
