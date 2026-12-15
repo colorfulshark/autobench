@@ -19,7 +19,6 @@ import {
   medianScore,
   parseUnixbench,
 } from '../../src/reports/index.js';
-import type { Config } from '../../src/core/config/index.js';
 
 const PYTHON = '/home/rwang/upstream/autobench/.venv/bin/python';
 const PYTHON_SOURCE = '/home/rwang/upstream/autobench/src';
@@ -88,14 +87,6 @@ function pythonReport(payload: Record<string, unknown>): Record<string, unknown>
 
 describe.skipIf(!available)('reports parity with Python', () => {
   let root = '';
-  const config = {
-    machines: [
-      { id: 'host1', systems: [{ id: 'os1' }] },
-      { id: 'host2', systems: [{ id: 'os2' }] },
-    ],
-    benchmarks: [{ id: 'ub' }],
-  } as unknown as Config;
-
   beforeAll(() => {
     root = mkdtempSync(path.join(tmpdir(), 'ab-report-diff-'));
     const rounds: Array<[string, number, boolean]> = [
