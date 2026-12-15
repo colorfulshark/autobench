@@ -5151,6 +5151,10 @@ main {
 }
 .perf-stream {
   max-block-size: 32rem;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
 }
 .perf-table {
   font-variant-numeric: tabular-nums;
@@ -5206,4 +5210,163 @@ main {
 #performance-content .perf-stream:empty::before {
   content: "等待任务记录";
   color: var(--text-secondary);
+}
+
+/* Performance conversation and execution trace */
+.perf-views {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--ui-space-1);
+  padding: var(--ui-space-1);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface-alt);
+}
+.perf-views .button {
+  min-height: var(--ui-height-sm);
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.perf-views .button[aria-pressed="true"] {
+  background: var(--ui-surface);
+  color: var(--text-interactive);
+  border-color: var(--ui-border-subtle);
+  box-shadow: var(--ui-shadow-card);
+}
+.perf-batch > summary {
+  padding-block: var(--ui-space-2);
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: var(--weight-medium);
+}
+.perf-batch > .perf-operation {
+  margin-inline-start: var(--ui-space-3);
+}
+.perf-chat {
+  max-block-size: min(44rem, 65dvh);
+  padding-inline: var(--ui-space-1) var(--ui-space-2);
+}
+.perf-chat > * + * {
+  margin-block-start: var(--ui-space-3);
+}
+.perf-message {
+  margin-block: var(--ui-space-4);
+}
+.perf-message:first-child {
+  margin-block-start: var(--ui-space-1);
+}
+.perf-user {
+  inline-size: fit-content;
+  max-inline-size: 90%;
+  margin-inline-start: auto;
+  padding: var(--ui-space-3) var(--ui-space-4);
+  border-radius: var(--ui-radius-lg);
+  background: var(--ui-selected);
+}
+.perf-user .perf-text {
+  margin-bottom: 0;
+}
+.perf-byline, .perf-event, .perf-steps li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--ui-space-1) var(--ui-space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  color: var(--text-secondary);
+}
+.perf-event {
+  justify-content: center;
+  padding-block: var(--ui-space-1);
+}
+.perf-chat time {
+  font-variant-numeric: tabular-nums;
+}
+.perf-byline > .icon, .perf-message .perf-byline strong {
+  color: var(--text-interactive);
+}
+.perf-message .perf-byline strong {
+  font-size: var(--text-base);
+}
+.perf-prose {
+  margin-block-start: var(--ui-space-2);
+  line-height: var(--leading-lg);
+  white-space: pre-wrap;
+}
+.perf-prose > strong {
+  display: block;
+}
+.perf-break {
+  block-size: var(--ui-space-2);
+}
+.perf-prose code {
+  padding-inline: var(--ui-space-1);
+  background: var(--ui-surface-alt);
+  border-radius: var(--ui-radius-tag);
+}
+.perf-operation {
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-subtle);
+}
+.perf-operation + .perf-operation {
+  margin-block-start: var(--ui-space-2);
+}
+.perf-operation > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  list-style: none;
+  cursor: pointer;
+  border-radius: inherit;
+  padding: var(--ui-space-2) var(--ui-space-3);
+}
+.perf-operation > summary::-webkit-details-marker {
+  display: none;
+}
+.perf-operation > summary:hover {
+  background: var(--ui-hover);
+}
+.perf-operation[open] > summary .icon {
+  transform: rotate(90deg);
+}
+.perf-operation-info {
+  flex: 1;
+  min-width: 0;
+}
+.perf-operation-title {
+  font-weight: var(--weight-medium);
+}
+.perf-operation-error {
+  display: block;
+  font-size: var(--text-sm);
+  color: var(--ui-error);
+}
+.perf-operation-body {
+  padding: var(--ui-space-3);
+  border-top: 1px solid var(--ui-border-subtle);
+}
+.perf-steps {
+  margin: 0 0 var(--ui-space-3);
+  padding-inline-start: var(--ui-space-3);
+  border-inline-start: 2px solid var(--ui-border-subtle);
+}
+.perf-steps li + li {
+  margin-block-start: var(--ui-space-1);
+}
+.perf-chat pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-block-size: 18rem;
+  overflow: auto;
+  border-radius: var(--ui-radius-sm);
+  padding: var(--ui-space-3);
+  background: var(--ui-surface-alt);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  margin-block: var(--ui-space-2);
+}
+@media (forced-colors: active) {
+  .perf-views .button[aria-pressed="true"], .perf-user {
+    border: 1px solid Highlight;
+  }
 }

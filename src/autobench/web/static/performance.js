@@ -1,6 +1,7 @@
 import { api, savedBody, show } from "./state.js";
 import { $, button, heading, hint, icon, node, perform, pill } from "./ui.js";
 import { playNavigationMotion } from "./navigation-motion.js";
+import { conversation, operationPhases } from "./performance-conversation.js";
 
 const base = "/api/performance";
 const statuses = {
@@ -43,16 +44,6 @@ const kinds = {
   rejected: "操作被拒绝",
 };
 const active = (status) => ["running", "pausing", "stopping"].includes(status);
-const operationPhases = {
-  connecting: "连接机器",
-  checking: "核验系统",
-  switching: "切换系统",
-  executing: "执行命令",
-  syncing: "同步源码",
-  building: "构建软件",
-  deploying: "部署软件",
-  reconnecting: "重新连接",
-};
 function operationNotice({ status, operation }) {
   if (operation.status === "tracking_paused") {
     const action = operation.run_id ? "测试调度" : "远程构建跟踪";
@@ -675,7 +666,12 @@ function runLink(id) {
 }
 function disclosure(title, value) {
   const d = node("details", "perf-log");
-  d.append(node("summary", "", title), node("pre", "", stringify(value)));
+  d.append(node("summary", "", title));
+  d.ontoggle = () => {
+    if (!d.open) return;
+    d.ontoggle = null;
+    d.append(node("pre", "", stringify(value)));
+  };
   return d;
 }
 function promptDisclosure(seq, body) {
@@ -744,6 +740,14 @@ async function detail(id) {
   );
   const messages = group("perf-stream");
   messages.tabIndex = 0;
+  messages.setAttribute("role", "region");
+  messages.setAttribute("aria-label", "执行轨迹");
+  const chat = group("perf-stream perf-chat");
+  chat.tabIndex = 0;
+  chat.setAttribute("role", "region");
+  chat.setAttribute("aria-label", "工作记录会话");
+  const renderChat = conversation(chat, runLink, statuses);
+  const stream = () => (chat.hidden ? messages : chat);
   const guidance = input("textarea", drafts.get(id) || "");
   guidance.oninput = () => drafts.set(id, guidance.value);
   guidance.rows = 3;
@@ -778,6 +782,9 @@ async function detail(id) {
     ["prompt", "注入提示词"],
     ["memory", "Agent 记忆"],
     ["tool", "工具调用"],
+    ["result", "执行结果"],
+    ["progress", "操作进度"],
+    ["log", "测试日志"],
     ["message", "人工指导"],
     ["agent", "Agent 回复"],
   ]);
@@ -806,21 +813,48 @@ async function detail(id) {
     const url = promptsOnly ? taskUrl("/prompts") + "&summary=true" : taskUrl("/events");
     const events = await api(url + "&latest=true&before=" + (oldestPrompt || oldest));
     if (token !== version || promptsOnly !== (filter.value === "prompt")) return;
-    const previous = messages.scrollHeight;
+    const box = stream();
+    const previous = box.scrollHeight;
+    if (!promptsOnly) {
+      hasEarlier = events.length === 100;
+      renderChat(events, true);
+    }
     for (const e of events.reverse()) add(e, true, promptsOnly);
-    if (!promptsOnly) hasEarlier = events.length === 100;
     changes.hidden = !proposals.childElementCount && !artifacts.childElementCount;
     formal.hidden = !runs.childElementCount && !baselines.childElementCount;
-    messages.scrollTop += messages.scrollHeight - previous;
+    box.scrollTop += box.scrollHeight - previous;
     earlier.hidden = events.length < 100;
   });
   earlier.hidden = true;
   const follow = secondary("回到底部", () => {
-    messages.scrollTop = messages.scrollHeight;
-  });
+    stream().scrollTop = stream().scrollHeight;
+  }, "arrowDown");
+  const showChat = button("会话", () => switchView(true), "button secondary");
+  const showTrace = button("执行轨迹", () => switchView(false), "button secondary");
+  const views = group("perf-views", showChat, showTrace);
+  views.setAttribute("role", "group");
+  views.setAttribute("aria-label", "工作记录视图");
+  let chatOffset;
+  function switchView(useChat) {
+    if (!chat.hidden && !useChat) {
+      const remaining = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
+      chatOffset = remaining > 24 ? chat.scrollTop : undefined;
+    }
+    showChat.setAttribute("aria-pressed", String(useChat));
+    showTrace.setAttribute("aria-pressed", String(!useChat));
+    chat.hidden = !useChat;
+    messages.hidden = filter.hidden = useChat;
+    if (useChat && filter.value) {
+      filter.value = "";
+      filter.onchange();
+    }
+    stream().scrollTop = useChat ? (chatOffset ?? chat.scrollHeight) : messages.scrollHeight;
+  }
+  switchView(true);
   const log = panel(
-    heading("工作记录", null, row(filter, earlier, follow), "timer"),
+    heading("工作记录", null, row(views, filter, earlier, follow), "timer"),
     promptNote,
+    chat,
     messages,
     composer,
   );
@@ -835,7 +869,7 @@ async function detail(id) {
   );
   const changes = panel(heading("优化方案与产物", null, null, "code"), proposals, artifacts);
   const formal = panel(heading("正式运行", null, null, "flask"), runs);
-  const side = group("perf-side", more, changes, formal);
+  const side = group("perf-side", panel(history), more, changes, formal);
   const baselines = group("perf-notes");
   formal.append(baselines);
   history.append(
@@ -843,7 +877,7 @@ async function detail(id) {
     assessment,
     iterations,
   );
-  view().replaceChildren(summary, review, questions, panel(history), group("perf-work", log, side));
+  view().replaceChildren(summary, review, questions, group("perf-work", log, side));
   let cursor = 0,
     lastStatus,
     lastUpdate,
@@ -902,7 +936,9 @@ async function detail(id) {
       item.append(node("p", "perf-text", body.replace(/^BLOCKED:\s*/, "")));
     } else {
       const purpose = kind === "tool" && body.params?.description;
-      const label = body.tool || body.error || statuses[body.status] || body.phase || "查看详情";
+      const label =
+        body.tool || body.error || statuses[body.status] ||
+        operationPhases[body.phase] || body.phase || "查看详情";
       item.append(disclosure(purpose ? label + " · " + purpose : label, body));
       if (body.tool === "apply_configuration" && kind === "result")
         proposals[position](disclosure("第 " + iteration + " 轮 · 配置变更与恢复", body));
@@ -1053,13 +1089,15 @@ async function detail(id) {
         hasEarlier = events.length === 100;
         earlier.hidden = !hasEarlier;
       }
-      const bottom = messages.scrollHeight - messages.scrollTop <= messages.clientHeight + 24;
+      const box = stream();
+      const bottom = box.scrollHeight - box.scrollTop <= box.clientHeight + 24;
+      renderChat(events, false, t);
       for (const e of events) {
         if (e.seq <= cursor) continue;
         add(e);
         cursor = e.seq;
       }
-      if (bottom && events.length) messages.scrollTop = messages.scrollHeight;
+      if (bottom && events.length) box.scrollTop = box.scrollHeight;
       if (Object.keys(t.baseline).length !== baselines.childElementCount) {
         baselines.replaceChildren(
           ...Object.entries(t.baseline).map(([system, run]) =>

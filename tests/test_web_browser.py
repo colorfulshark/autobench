@@ -6201,7 +6201,9 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     record_filter = scope.get_by_label("筛选工作记录")
     progress = scope.get_by_role("region", name="Agent 最新进展")
     expect(progress).to_contain_text("先检查测试环境，随后采集基线。")
-    expect(scope.get_by_text("bash · 检查测试环境", exact=True)).to_be_visible()
+    chat = scope.get_by_role("region", name="工作记录会话")
+    expect(chat.get_by_text("bash · 检查测试环境", exact=True)).to_be_visible()
+    scope.get_by_role("button", name="执行轨迹").click()
     record_filter.select_option("tool")
     options = check_single_line_options(page, record_filter)
     assert "工具调用" in options.all_text_contents()
@@ -6229,9 +6231,11 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     expect(first_prompt.locator("pre")).to_contain_text("AutoBench 性能工程师")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     record_filter.select_option("")
+    scope.get_by_role("button", name="会话", exact=True).click()
     if width == 1440:
         expect(progress).to_contain_text("正在执行 start_benchmark")
         expect(progress).to_contain_text("正在采集第 1 轮样本")
+        expect(chat.get_by_text("执行中", exact=True)).to_be_visible()
     else:
         submit = scope.get_by_role("button", name="提交回答")
         submit.click()
@@ -6254,6 +6258,7 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     else:
         scope.get_by_text("受阻", exact=True).first.wait_for(timeout=9000)
         expect(progress).to_contain_text("等待补充")
+        scope.get_by_role("button", name="执行轨迹").click()
         record_filter.select_option("prompt")
         latest_prompt = scope.locator('article[data-kind="prompt"]').last
         latest_prompt.locator("summary").click()
@@ -6288,6 +6293,102 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     expect(scope.get_by_role("button", name="新建优化任务")).to_be_focused()
     page.reload()
     page.get_by_text("暂无优化任务", exact=True).wait_for()
+
+
+def test_performance_conversation(browser_page, ui_server, monkeypatch):
+    from playwright.sync_api import expect
+
+    from autobench.performance import goals, harness
+    from autobench.performance.store import Journal, Settings
+
+    page, server = browser_page, ui_server
+    monkeypatch.setattr(harness, "available", lambda: True)
+    journal = Journal(server.config.policy.state_dir)
+    journal.settings(Settings(api_key="fixture"), save=True)
+    spec = goals.TaskSpec(
+        path=str(server.existing),
+        revision="a" * 64,
+        name="内核配置对比",
+        systems=["server01/os1", "server01/os2"],
+        target="server01/os2",
+        benchmark="ub",
+        goal="对比两个系统的内核配置",
+    )
+    task = journal.new(spec, "old")
+    with journal.connect() as db:
+
+        def record(kind, body):
+            journal.record(task, kind, body, db)
+
+        record("message", "请先核对运行内核的配置。")
+        record("agent", "正在核对 **内核配置**，先检查 `/boot`。")
+        params = dict(
+            system=spec.target, description="对比运行内核配置", command="ls /boot/config-*"
+        )
+        ssh = dict(id="shell", tool="ssh_exec", params=params)
+        record("tool", ssh)
+        record("progress", dict(phase="checking"))
+        native = dict(id="file", tool="read", origin="Harness")
+        record("tool", dict(**native, params=dict(path="README.md")))
+        record("progress", dict(phase="connecting"))
+        record("result", dict(**native, status="completed"))
+        record("progress", dict(phase="executing"))
+        record("memory", dict(category="失败经验", text="不要重复显示失败经验"))
+        record("result", dict(**ssh, status="failed", error="文件不存在", exit_code=2))
+        record("agent", "改用 `/proc/config.gz` 导出配置。")
+        for i, description in enumerate(["导出内核配置", "读取调度参数", "检查文件系统"]):
+            call = dict(
+                id=str(i), tool="ssh_exec", params=dict(system=spec.target, description=description)
+            )
+            record("tool", call)
+            record(
+                "result", dict(**call, status="completed", result=dict(output="<b>配置数据</b>"))
+            )
+        record("agent", "已完成对比。\n\n| 配置项 | 当前值 |\n| --- | --- |\n| CONFIG_HZ | 250 |")
+    task.update(status="stopped")
+    journal.save(task)
+    ready(page, server, server.existing)
+    page.get_by_role("tab", name="性能工程").click()
+    page.get_by_role("button", name=spec.name, exact=True).click()
+    chat = page.get_by_role("region", name="工作记录会话")
+    expect(chat.get_by_text("请先核对运行内核的配置。")).to_be_visible()
+    expect(chat.locator("strong").get_by_text("内核配置", exact=True)).to_be_visible()
+    expect(chat.get_by_role("cell", name="CONFIG_HZ")).to_be_visible()
+    expect(chat).not_to_contain_text("不要重复显示失败经验")
+    failed = chat.locator("details.perf-operation").filter(has_text="对比运行内核配置")
+    expect(failed).to_have_count(1)
+    expect(failed).to_contain_text(spec.target)
+    expect(failed).to_contain_text("文件不存在")
+    expect(chat).not_to_contain_text("checking")
+    if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
+        page.set_viewport_size({"width": 1440, "height": 1250})
+        page.mouse.move(0, 0)
+        chat.evaluate("(el) => el.scrollTop = el.scrollHeight")
+        chat.locator("xpath=..").screenshot(
+            path=Path(output) / "conversation.png", animations="disabled"
+        )
+    failed.locator("summary").first.click()
+    expect(failed.get_by_role("listitem")).to_have_count(3)
+    expect(failed).to_contain_text("核验系统")
+    expect(failed).to_contain_text("连接机器")
+    expect(failed).to_contain_text("执行命令")
+    expect(failed).to_contain_text(params["command"])
+    expect(failed).not_to_contain_text("README.md")
+    if output:
+        page.mouse.move(0, 0)
+        chat.evaluate("(el) => el.scrollTop = el.scrollHeight")
+        chat.locator("xpath=..").screenshot(
+            path=Path(output) / "conversation-expanded.png", animations="disabled"
+        )
+    chat.get_by_text("已完成 3 项操作", exact=False).click()
+    chat.get_by_text("远程命令 · 导出内核配置", exact=True).click()
+    expect(chat.get_by_text("<b>配置数据</b>", exact=True)).to_be_visible()
+    expect(chat.locator("b")).to_have_count(0)
+    page.get_by_role("button", name="执行轨迹").click()
+    page.get_by_label("筛选工作记录").select_option("progress")
+    expect(page.get_by_role("region", name="执行轨迹").get_by_role("article")).to_have_count(3)
+    page.get_by_role("button", name="会话", exact=True).click()
+    expect(failed.get_by_text(params["command"], exact=True)).to_be_visible()
 
 
 @pytest.mark.parametrize(("width", "zoom"), [(1440, 100), (320, 100), (768, 200)])
@@ -6339,8 +6440,11 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
                 dict(phase="collection", reasons=["initial"], text="<b>首次注入</b>"),
                 db,
             )
+            call = dict(id="baseline", tool="start_benchmark")
+            journal.record(original, "tool", dict(**call, params=dict(description="运行基线")), db)
             for _ in range(105):
                 journal.record(original, "log", "测试日志", db)
+            journal.record(original, "result", dict(**call, status="completed"), db)
     assessment = dict(
         run_id=run_id,
         iteration=4,
@@ -6385,6 +6489,7 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
     expect(page.get_by_text(assessment["reason"], exact=True).first).to_be_visible()
     expect(page.get_by_role("button", name=run_id, exact=True)).to_have_count(1)
     if width == 1440:
+        page.get_by_role("button", name="执行轨迹").click()
         record_filter = page.get_by_label("筛选工作记录")
         record_filter.select_option("prompt")
         entry = page.locator('article[data-kind="prompt"]')
@@ -6393,6 +6498,11 @@ def test_performance_task_template(browser_page, ui_server, monkeypatch, width, 
         record_filter.select_option("")
         page.get_by_role("button", name="加载较早记录").click()
         expect(entry).to_have_count(1)
+        page.get_by_role("button", name="会话", exact=True).click()
+        chat = page.get_by_role("region", name="工作记录会话")
+        expect(chat.locator("details.perf-operation")).to_have_count(1)
+        chat.get_by_text("正式测试 · 运行基线").click()
+        expect(chat.locator("pre")).to_have_text("\n".join(["测试日志"] * 105))
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
         page.evaluate("window.scrollTo(0, 0)")
