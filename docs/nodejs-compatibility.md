@@ -76,3 +76,56 @@ TypeScript: 字段类型错误）。配置的使用场景不受影响。
    工具名保持一致，但 SDK 特定的辅助方法（如 `RunResult`）在 Node 侧重新实现。
 4. 浏览器端到端测试从 pytest-playwright 迁移到 Playwright Test，选择器沿用
    DOM id 与文案。
+
+## CLI
+
+| 命令 | 参数 | 退出码 | 状态 |
+| --- | --- | --- | --- |
+| `version` | — | 0 | ✅ |
+| `validate <config>` | — | 0 / 1 | ✅ |
+| `discover <config>` | `--machine` | 0 / 1 | ✅ |
+| `doctor <config>` | `--machine` | 0 / 1 | ✅ |
+| `run <config>` | — | 0 / 1 / 130 | ✅ |
+| `resume <run_id>` | `--state-dir` | 同上 | ✅ |
+| `fetch <run_id>` | `--state-dir` | 同上 | ✅ |
+| `cancel <run_id>` | `--state-dir` | 同上 | ✅ |
+| `status <run_id>` | `--state-dir` | 0 / 1 | ✅ |
+| `web` | `--config`、`--state-dir`、`--host`、`--port`、`--open-browser` | 0 / 1 | ✅ |
+
+`web --host` 只接受字面 IPv4/IPv6 地址（与 Python `ip_address()` 校验一致）。
+
+## HTTP API
+
+共 46 条路由，与 Python 一一对应：
+
+- 基础：`GET /`、`GET /favicon.ico`、`GET /api/info`、`GET /api/files`
+- 配置：`POST /api/config/{load,parse,render,save,validate}`
+- 探测：`POST /api/connections/probe`、`POST /api/systems/boot-entries`、`POST /api/inspections`
+- 操作：`GET /api/operations`、`GET /api/operations/{id}`
+- 运行：`GET /api/runs`、`GET /api/runs/{id}`、`GET /api/runs/{id}/{events,artifacts,artifact,archive,report,report.xlsx}`、
+  `POST /api/runs`、`POST /api/runs/merge`、`POST /api/runs/{id}/{rename,delete,start,resume,pause,stop}`
+- 构建部署：`GET /api/build-deploy`、`POST /api/build-deploy/{load,save,probe,run,recover,cancel,workspace-key}`、
+  `GET /api/build-deploy/log/{operation_id}/{phase}`
+- 性能工程：`/api/performance/*`（settings、project、tasks、records、artifacts、messages、answers、action）
+
+## 性能工程
+
+| 项目 | Python | TypeScript | 状态 |
+| --- | --- | --- | --- |
+| 运行时接入 | `deepseek-harness-sdk`（`dsh_bin`） | 直接驱动 `dsh` stdio JSON-RPC | ✅ |
+| Profile | `sdk-preset` + patch YAML | 同左 | ✅ |
+| 权限 | `danger-full-access` | 同左 | ✅ |
+| Agent Preset | `standard` | 同左 | ✅ |
+| MCP 工具 | 17 个 FastMCP 工具 | 17 个官方 SDK 工具（name/description/schema 逐字一致） | ✅ |
+| 任务库 | `performance/tasks.sqlite3` | schema 逐字一致 | ✅ |
+| 记忆/诊断/实验/目标 | 各自模块 | 逐项迁移 | ✅ |
+| request_id 幂等 | `operation.origin IS NULL` 去重 | 同左 | ✅ |
+| resume_required | 持久 ID + 可恢复性判定 | 同左 | ✅ |
+
+## 安装与打包
+
+- `npm ci && npm run build && npm link`（或 `npx autobench`）。
+- `npm pack` 打包内容：`dist/`、`public/`、`remote/`、`templates/`、`binaries/`、`examples/`、
+  `docs/`、`tests/python/`、`README.md`。
+- 已验证在干净目录 `npm install <tarball>` 后 `autobench version` 与 `--help` 正常，
+  远端执行器与 Excel 模板可通过包内相对路径解析（与 cwd 无关）。
