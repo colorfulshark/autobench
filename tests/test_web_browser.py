@@ -6295,6 +6295,69 @@ def test_performance_engineering(browser_page, ui_server, monkeypatch, width, te
     page.get_by_text("暂无优化任务", exact=True).wait_for()
 
 
+def test_performance_query_history(browser_page, ui_server, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from playwright.sync_api import expect
+    from test_performance import complete
+
+    from autobench.performance import harness
+    from autobench.performance.store import Journal, Settings
+    from autobench.storage import Store
+
+    page, server = browser_page, ui_server
+    state = server.config.policy.state_dir
+    with closing(Store(state)) as store:
+        initial = store.create(server.config)
+        complete(store, initial)
+    Journal(state).settings(Settings(api_key="fixture"), save=True)
+    systems = ["server01/os1", "server01/os2"]
+
+    @asynccontextmanager
+    async def session(settings, root, key, dispatch, resume, **kwargs):
+        async def run(prompt):
+            for current in (True, False):
+                for system in systems:
+                    await dispatch("get_performance_data", dict(system=system, current=current))
+            return "BLOCKED: 已读取基线"
+
+        yield run
+
+    monkeypatch.setattr(harness, "available", lambda: True)
+    monkeypatch.setattr(harness, "session", session)
+    ready(page, server, server.existing)
+    page.get_by_role("tab", name="性能工程").click()
+    page.get_by_role("button", name="新建优化任务").click()
+    scope = page.get_by_role("tabpanel", name="性能工程")
+    scope.get_by_label("初始性能数据").select_option(initial)
+    for system in systems:
+        scope.get_by_label(system).check()
+    scope.get_by_label("优化目标系统").select_option(systems[0])
+    scope.get_by_label("优化目标", exact=True).fill("对比初始成绩")
+    scope.get_by_label("我已核对").check()
+    scope.get_by_role("button", name="开始优化").click()
+    chat = scope.get_by_role("region", name="工作记录会话")
+    rejected = chat.locator("summary").filter(has_text="读取性能数据 · 正式复测")
+    expect(rejected).to_have_count(2)
+    expect(rejected.first).to_contain_text("current=false")
+    expect(rejected.last).to_contain_text("对照系统")
+    baselines = chat.locator("summary").filter(has_text="读取性能数据 · 历史基线")
+    expect(baselines).to_have_count(2)
+    for index, system in enumerate(systems):
+        lookup = baselines.nth(index)
+        expect(lookup).to_contain_text(system)
+        expect(lookup).to_contain_text(initial)
+        expect(lookup).to_contain_text("项指标")
+        expect(lookup).to_contain_text("已完成")
+    scope.get_by_role("button", name="执行轨迹").click()
+    scope.get_by_label("筛选工作记录").select_option("query")
+    trace = scope.get_by_role("region", name="执行轨迹")
+    expect(trace.get_by_role("article")).to_have_count(4)
+    trace.locator("summary:visible").last.click()
+    expect(trace.locator("pre:visible")).to_contain_text('"current": false')
+    expect(trace.locator("pre:visible")).not_to_contain_text('"scores"')
+
+
 def test_performance_conversation(browser_page, ui_server, monkeypatch):
     from playwright.sync_api import expect
 

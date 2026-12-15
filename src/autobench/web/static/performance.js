@@ -1,7 +1,7 @@
 import { api, savedBody, show } from "./state.js";
 import { $, button, heading, hint, icon, node, perform, pill } from "./ui.js";
 import { playNavigationMotion } from "./navigation-motion.js";
-import { conversation, operationPhases } from "./performance-conversation.js";
+import { conversation, operationPhases, queryInfo } from "./performance-conversation.js";
 
 const base = "/api/performance";
 const statuses = {
@@ -30,6 +30,7 @@ const kinds = {
   agent: "Agent",
   message: "人工指导",
   tool: "工具调用",
+  query: "查询记录",
   result: "执行结果",
   proposal: "优化方案",
   iteration: "正式验证",
@@ -782,6 +783,7 @@ async function detail(id) {
     ["prompt", "注入提示词"],
     ["memory", "Agent 记忆"],
     ["tool", "工具调用"],
+    ["query", "查询记录"],
     ["result", "执行结果"],
     ["progress", "操作进度"],
     ["log", "测试日志"],
@@ -889,15 +891,19 @@ async function detail(id) {
     const { kind, body, iteration, at, seq } = event;
     const position = older ? "append" : "prepend";
     const item = node("article", "perf-entry");
-    item.dataset.kind = kind;
-    item.hidden = !!filter.value && filter.value !== kind;
+    const query = queryInfo(event);
+    item.dataset.kind = query ? "query" : kind;
+    item.hidden = !!filter.value && filter.value !== item.dataset.kind;
     item.append(hint(when(at) + " · 第 " + iteration + " 轮 · " + (kinds[kind] || kind)));
     if (promptPage) {
       item.dataset.promptPage = "";
       oldestPrompt = seq;
     } else if (!oldest || seq < oldest) oldest = seq;
     if (kind === "message") messageSeq = Math.max(messageSeq, seq);
-    if (kind === "prompt") {
+    if (query) {
+      const label = [query.title, ...query.details, body.error].filter(Boolean).join(" · ");
+      item.append(disclosure(label, body));
+    } else if (kind === "prompt") {
       item.append(promptDisclosure(seq, body));
     } else if (kind === "run") {
       item.append(runLink(body));

@@ -32,6 +32,7 @@ def complete(store, run_id, total=100):
             job["system"],
             job["repetition"],
             unixbench_text(total=total),
+            machine=job["machine"],
         )
         store.update(job["id"], "succeeded")
     return store.summarize(run_id)
@@ -838,6 +839,88 @@ async def test_ssh_description_is_optional_and_scrubbed(mcp_controller, monkeypa
     assert calls[-1]["body"]["params"]["description"] == "检查环境 [已隐藏]"
 
 
+async def test_imported_baseline_queries_and_retest_are_distinct(mcp_controller, config):
+    c = mcp_controller
+    with closing(Store(config.policy.state_dir)) as store:
+        initial = store.create(config)
+        complete(store, initial)
+    c.spec.initial = initial
+    await c.initialize()
+    assert c.t["phase"] == "analysis" and not c.missing()
+    assert "current=false" in c.context()["phase_guidance"]
+    assert "current=true" in c.context()["phase_guidance"]
+
+    async def read(system, **params):
+        return await c.dispatch("get_performance_data", dict(system=system, **params))
+
+    for system in SYSTEMS:
+        denied = await read(system, current=True)
+        assert "current=false" in denied["error"]
+        assert ("仅目标系统" if system != TARGET else "尚无已完成的正式复测") in denied["error"]
+        reply = await read(system)
+        assert reply["run_id"] == initial and reply["scores"]
+    assert c.read_run_id is None
+    rejected = c.db.records(c.t["id"], "rejected")
+    assert [r["body"]["params"] for r in rejected] == [
+        dict(system=system, current=True, offset=0) for system in SYSTEMS
+    ]
+    queries = c.db.records(c.t["id"], "query")
+    assert len(queries) == 2
+    for event, system in zip(queries, SYSTEMS):
+        count = len(c.t["baseline"][system]["scores"])
+        assert event["body"] == dict(
+            tool="get_performance_data",
+            status="completed",
+            params=dict(system=system, current=False, offset=0),
+            result=dict(source="history", run_id=initial, count=min(30, count), total=count),
+        )
+
+    c.t.update(
+        current=dict(run_id="retest", scores=[{"mean": 42}] * 32), pending_assessment="retest"
+    )
+    assert (await read(TARGET, current=False))["run_id"] == initial
+    assert c.read_run_id is None
+    assert (await read(TARGET, current=True, offset=32))["scores"] == []
+    assert c.read_run_id is None
+    assert len((await read(TARGET, current=True, offset=30))["scores"]) == 2
+    assert c.read_run_id == "retest"
+    last = c.db.records(c.t["id"], "query")[-1]["body"]
+    assert last["params"]["offset"] == 30
+    assert last["result"] == dict(source="retest", run_id="retest", count=2, total=32)
+    assert c.t["operation"] is None
+
+    # A selected run can supply only some systems. The others are collected later.
+    c.t["baseline"][SYSTEMS[0]]["run_id"] = "collected"
+    await read(SYSTEMS[0], current=False)
+    last = c.db.records(c.t["id"], "query")[-1]["body"]
+    assert last["result"]["source"] == "baseline"
+    assert last["result"]["run_id"] == "collected"
+
+
+async def test_query_journal_omits_payloads_and_preserves_machine_operation(mcp_controller):
+    c = mcp_controller
+    op = dict(id="active", tool="ssh_exec", status="running", output="private output")
+    c.t["operation"] = op
+    c.memory("分析发现", "private memory")
+    await c.dispatch("read_memory", dict(after=0))
+    await c.dispatch("get_task_context", {})
+    await c.dispatch("get_operation_status", dict(operation_id="active"))
+    missing = await c.dispatch("get_performance_data", dict(system=TARGET))
+    assert "start_benchmark" in missing["error"]
+    denied = await c.dispatch("get_performance_data", dict(system="fixture-secret", text="private"))
+    assert "未获授权" in denied["error"]
+    rejected = c.db.records(c.t["id"], "rejected")[-1]["body"]
+    assert rejected["params"] == dict(system="[已隐藏]", offset=0, current=False)
+    queries = c.db.records(c.t["id"], "query")
+    assert [r["body"]["result"] for r in queries] == [
+        dict(count=2),
+        dict(phase="collection"),
+        dict(tool="ssh_exec", status="running"),
+    ]
+    assert "private" not in json.dumps(queries)
+    assert c.t["operation"] is op and c.db.operation(c.t["id"], operation_id="active") is None
+
+
 async def test_benchmark_method_is_offline_and_read_only(mcp_controller, config, monkeypatch):
     c = mcp_controller
     method = c.actions.method
@@ -878,7 +961,12 @@ async def test_benchmark_method_is_offline_and_read_only(mcp_controller, config,
         assert secret not in json.dumps([other, target])
     assert "cwd" not in other and "binary_dir" not in target
     assert c.t["operation"] is None and c.work is None and "system_recovery" not in c.t
-    assert c.db.records(c.t["id"]) == before
+    queries = c.db.records(c.t["id"])[len(before) :]
+    assert [r["kind"] for r in queries] == ["query"] * 3
+    assert [r["body"]["result"] for r in queries] == [
+        dict(system=system, benchmark="ub") for system in (TARGET, SYSTEMS[0], TARGET)
+    ]
+    assert "source_archive" not in json.dumps(queries)
     assert not config.policy.output_dir.exists()
     denied = await c.dispatch("get_benchmark_method", dict(system="unselected"))
     assert "未获授权" in denied["error"]
@@ -1079,10 +1167,11 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c = controller(task)
     c.prompt([])
     c.received()
-    task["prompt_state"]["mcp_rules_version"] = 1
+    task["prompt_state"]["mcp_rules_version"] = 5
     task["prompt_state"].pop("progress_rules_version")
     upgrade = c.prompt([])
     assert "updated_mcp_rules" in upgrade and "updated_progress_rules" in upgrade
+    assert "current=false" in upgrade and "current=true" in upgrade
     c.received()
     assert c.prompt([]) == "继续执行。"
     c.memory("分析发现", "瓶颈在文件复制")

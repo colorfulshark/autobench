@@ -24,6 +24,9 @@ GUIDANCE = {
         "AutoBench 会自动调度各系统。建议在变更环境前先取得完整基线。"
     ),
     "analysis": (
+        "分析初始性能时，对 baseline 中的目标和对照系统分别调用 get_performance_data"
+        "（current=false），包括用户指定的历史运行。仅在目标系统正式复测完成后，"
+        "才可用 current=true 读取其最新复测数据。"
         "可用 get_benchmark_method 离线查询测试方法。手动分析时可用原生工具或 ssh_exec，"
         "按需用 prepare_benchmark 准备远程工具并获取路径，或直接用 run_quick_check 快速验证。可用 submit_proposal 记录方案。"
         "准备好后用 start_benchmark 正式复测，无需先提交方案。"

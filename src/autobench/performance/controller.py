@@ -13,14 +13,14 @@ from autobench.performance.actions import SYSTEM_OPERATIONS, method_info
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import HISTORY_TERMINAL, FileLock, Store, private_dir
 
-# These handlers never suspend or change the active machine operation.
-CONCURRENT_TOOLS = {
-    "get_task_context",
-    "get_operation_status",
-    "get_performance_data",
-    "get_benchmark_method",
-    "read_memory",
-    "write_memory",
+# Only these query arguments belong in the journal. In particular, never copy
+# memory text, task context or command output into a query record.
+QUERY_PARAMS = {
+    "get_task_context": (),
+    "get_operation_status": ("operation_id",),
+    "get_performance_data": ("system", "current", "offset"),
+    "get_benchmark_method": ("system",),
+    "read_memory": ("after",),
 }
 JOB_TOOLS = {"start_benchmark", "build_deploy"}
 KERNEL_RECHECK = (
@@ -269,7 +269,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=5,
+            mcp_rules_version=6,
             progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
@@ -591,9 +591,40 @@ class Controller:
             self.t["handled"] = self.inbox
             self.db.save(self.t, "received", self.inbox)
 
+    def query_summary(self, name, params, reply):
+        if name == "get_performance_data":
+            source = "retest" if params["current"] else "baseline"
+            if source == "baseline" and reply["run_id"] == self.spec.initial:
+                source = "history"
+            return dict(
+                source=source,
+                run_id=reply["run_id"],
+                count=len(reply["scores"]),
+                total=reply["total"],
+            )
+        if name == "get_operation_status":
+            return dict(tool=reply["tool"], status=reply["status"])
+        if name == "get_benchmark_method":
+            return dict(system=reply["system"], benchmark=reply["id"])
+        if name == "read_memory":
+            return dict(count=len(reply))
+        if name == "get_task_context":
+            return dict(phase=reply["phase"])
+
     async def dispatch(self, name, params):
+        record = dict(tool=name)
         try:
-            if name in CONCURRENT_TOOLS:
+            # Queries and memory writes do not take the machine operation lock.
+            # Keep each lookup in a single record, separate from resumable jobs.
+            if name in QUERY_PARAMS:
+                if name == "get_performance_data":
+                    params = {"current": False, "offset": 0, **params}
+                record["params"] = {k: params[k] for k in QUERY_PARAMS[name] if k in params}
+                reply = await self.tool(name, params)
+                summary = self.query_summary(name, params, reply)
+                self.record("query", dict(**record, status="completed", result=summary))
+                return self.clean(reply)
+            if name == "write_memory":
                 return self.clean(await self.tool(name, params))
             # asyncio.Lock is FIFO. Check policy and the current task state
             # *after* waiting, since an earlier call may have changed both.
@@ -605,7 +636,7 @@ class Controller:
                 return self.clean(await self.tool(name, params))
         except Exception as exc:
             message = self.clean(self.error(exc))
-            self.record("rejected", dict(tool=name, error=message))
+            self.record("rejected", dict(**record, error=message))
             return {"error": message}
 
     def operation_reply(self, op):
@@ -688,11 +719,18 @@ class Controller:
             self.memory(p["category"], p["text"][:4000])
             return {"saved": True}
         if name == "get_performance_data":
-            if p["current"] and p["system"] != spec.target:
-                raise ValueError("仅目标系统有复测数据")
-            data = t.get("current") if p["current"] else t["baseline"].get(p["system"])
+            system = p["system"]
+            if system not in spec.systems:
+                raise ValueError("系统未获授权，请使用 get_task_context 中的完整机器/系统标识。")
+            if p["current"] and system != spec.target:
+                raise ValueError("仅目标系统有复测数据。请使用 current=false 读取对照系统基线。")
+            data = t.get("current") if p["current"] else t["baseline"].get(system)
             if not data:
-                raise ValueError("此系统尚无正式数据")
+                if p["current"] and system in t["baseline"]:
+                    raise ValueError(
+                        "尚无已完成的正式复测，请使用 current=false 读取已有基线数据。"
+                    )
+                raise ValueError("此系统尚无基线数据，请先用 start_benchmark 采集缺失的基线。")
             start = p["offset"]
             if start < 0:
                 raise ValueError("数据偏移量不能为负数")

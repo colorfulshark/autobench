@@ -35,6 +35,45 @@ const outcomes = {
   rejected: ["已拒绝", "error"],
 };
 
+const queries = {
+  get_performance_data: "读取性能数据",
+  get_task_context: "读取任务上下文",
+  get_operation_status: "查询操作状态",
+  get_benchmark_method: "查询测试方法",
+  read_memory: "读取任务记忆",
+};
+
+export function queryInfo({ kind, body }) {
+  if (kind !== "query" && kind !== "rejected") return;
+  const { tool, params = {}, result } = body;
+  if (!Object.hasOwn(queries, tool)) return;
+  const title = queries[tool];
+  if (tool === "get_performance_data") {
+    // Old rejected calls have no parameters. Do not infer what they requested.
+    const source = { history: "历史基线", baseline: "采集基线", retest: "正式复测" }[
+      result?.source
+    ];
+    const requested = params.current == null ? "" : params.current ? "正式复测" : "基线";
+    const count =
+      result &&
+      (result.count === result.total
+        ? result.count + " 项指标"
+        : "本页 " + result.count + " 项，共 " + result.total + " 项指标");
+    return {
+      title: [title, source || requested].filter(Boolean).join(" · "),
+      details: [params.system, result?.run_id, count],
+    };
+  }
+  if (tool === "read_memory") return { title, details: [result && result.count + " 条"] };
+  if (tool === "get_benchmark_method")
+    return { title, details: [params.system || result?.system, result?.benchmark] };
+  if (tool === "get_operation_status") {
+    const status = result?.status === "running" ? "执行中" : outcomes[result?.status]?.[0];
+    return { title, details: [tools[result?.tool] || result?.tool, status, params.operation_id] };
+  }
+  return { title, details: [] };
+}
+
 function timestamp(at) {
   const date = new Date(at * 1000);
   const time = node("time", "", date.toTimeString().slice(0, 8));
@@ -117,7 +156,10 @@ function conversationRows(events) {
   let machine;
   for (const event of events) {
     const { kind, body } = event;
-    if (kind === "tool" || kind === "result" || kind === "rejected") {
+    if (kind === "query" || kind === "rejected") {
+      // A concurrent lookup may arrive between progress updates of a real job.
+      rows.push({ event, steps: [] });
+    } else if (kind === "tool" || kind === "result") {
       const native = body.origin === "Harness";
       const key = body.id && (native ? "native:" : "machine:") + body.id;
       let row = kind === "result" && key && calls.get(key);
@@ -130,7 +172,7 @@ function conversationRows(events) {
         if (key) calls.set(key, row);
         if (!native) machine = row;
       } else {
-        if (kind === "result") row.end = event;
+        row.end = event;
         if (key) calls.delete(key);
         if (machine === row) machine = null;
       }
@@ -218,11 +260,12 @@ function operation(row, task, item) {
     !end && current.id && (call.id === current.id || (row.partial && current.started <= event.at));
   const op = { ...call, ...(live ? current : {}), ...end?.body };
   const params = op.params || {};
+  const query = queryInfo(event);
   const name = tools[op.tool] || op.tool || "操作记录";
   const purpose =
     params.description || op.description || params.file_path || params.filePath || params.path;
-  const title = [name, purpose].filter(Boolean).join(" · ");
-  const target = params.system || params.software;
+  const title = query?.title || [name, purpose].filter(Boolean).join(" · ");
+  const details = query?.details || [params.system || params.software];
   const outcome = event.kind === "rejected" ? "rejected" : op.status;
   const phase = steps.findLast((e) => e.body.phase)?.body.phase || op.phase;
   const pending =
@@ -239,7 +282,7 @@ function operation(row, task, item) {
   const caption = node("span", "perf-operation-title", title);
   const meta = node("span", "perf-byline");
   meta.append(timestamp(start));
-  if (target) meta.append(node("span", "", target));
+  for (const text of details) if (text) meta.append(node("span", "", text));
   if (duration) meta.append(duration);
   const content = node("span", "perf-operation-info");
   content.append(caption, meta);
@@ -333,6 +376,7 @@ export function conversation(stream, runLink, statuses) {
       if (steps) {
         const revision =
           end?.seq ||
+          ((event.kind === "query" || event.kind === "rejected") && event.seq) ||
           [
             steps.at(-1)?.seq,
             task.status,

@@ -34,7 +34,12 @@ async def get_task_context() -> str:
 
 @server.tool()
 async def get_performance_data(system: str, offset: int = 0, current: bool = False) -> str:
-    """Read initial or latest official scores, 30 at a time. System is machine/system."""
+    """Read up to 30 scores from offset for a machine/system listed in task context.
+
+    Use current=false (default) for every baseline, including user-selected history
+    and comparison systems. Before the first retest only baselines are available.
+    Use current=true only for the target's latest completed official retest.
+    """
     return await call("get_performance_data", locals())
 
 
