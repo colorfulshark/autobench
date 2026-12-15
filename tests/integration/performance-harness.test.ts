@@ -18,6 +18,7 @@ import {
   PrivateSocketServer,
   ask,
   defaultMcpArgs,
+  openSession,
   profile,
   responseText,
   runtimePath,
@@ -62,7 +63,10 @@ describeRuntime('real dsh runtime', () => {
   });
 
   /** Create the private cwd/home pair and the patch file for one runtime. */
-  async function runtimeInputs(name: string, socket: string | null): Promise<{
+  async function runtimeInputs(
+    name: string,
+    socket: string | null,
+  ): Promise<{
     cwd: string;
     home: string;
     patch: string;
@@ -76,7 +80,8 @@ describeRuntime('real dsh runtime', () => {
     const patch = path.join(root, 'profile.yml');
     profile(patch, {
       socket,
-      mcp: socket === null ? undefined : { command: process.execPath, args: defaultMcpArgs(socket) },
+      mcp:
+        socket === null ? undefined : { command: process.execPath, args: defaultMcpArgs(socket) },
     });
     return { cwd, home, patch };
   }
@@ -177,6 +182,31 @@ describeRuntime('real dsh runtime', () => {
     }
   }, 120_000);
 
+  it('translates a resume failure into one actionable message', async () => {
+    const inputs = await runtimeInputs('resume', null);
+    const harness = harnessFor(inputs);
+    try {
+      await harness.start();
+      await expect(
+        harness.resumeSession('missing-session-id', { permission_mode: 'danger-full-access' }),
+      ).rejects.toThrow('not found');
+    } finally {
+      await harness.close();
+    }
+    // The session wrapper must not leak that raw runtime text to the controller.
+    const root = path.join(work, 'resume-wrapper');
+    await mkdir(path.join(root, 'workspace'), { recursive: true });
+    await mkdir(path.join(root, 'sdk-home'), { recursive: true });
+    await expect(
+      openSession(
+        { model: 'deepseek-v4-flash', base_url: model.url, api_key: 'invalid-test-key' },
+        root,
+        'missing-session-id',
+        { resume: true },
+      ),
+    ).rejects.toThrow('无法启动或恢复 Harness 会话');
+  }, 120_000);
+
   it('removes its temporary directories after a failed probe', async () => {
     const before = new Set(await readdir(tmpdir()));
     let failure: string | undefined;
@@ -190,6 +220,28 @@ describeRuntime('real dsh runtime', () => {
     }
     expect(failure).toBeTruthy();
     expect(failure).not.toContain('invalid-test-key');
+    const after = await readdir(tmpdir());
+    expect(after.filter((name) => name.startsWith('ab-model-') && !before.has(name))).toEqual([]);
+  }, 180_000);
+
+  it('probes the model connection with a tool-free session and cleans up', async () => {
+    // A loopback 200 stream proves the whole `ask()` path — temp dir, probe
+    // persona, initialize, prompt, shutdown, cleanup — without any paid model.
+    const success = await startFakeModel('success');
+    const before = new Set(await readdir(tmpdir()));
+    try {
+      const answer = await ask(
+        { model: 'deepseek-v4-flash', base_url: success.url, api_key: 'fixture-key' },
+        '只回答 OK。',
+      );
+      expect(answer).toBe('OK');
+      // The probe persona removes every tool and the system prompt prefix, so
+      // the request carries no tools at all.
+      expect(success.requests.length).toBeGreaterThan(0);
+      expect(success.requests[0]?.body.tools).toBeUndefined();
+    } finally {
+      await success.close();
+    }
     const after = await readdir(tmpdir());
     expect(after.filter((name) => name.startsWith('ab-model-') && !before.has(name))).toEqual([]);
   }, 180_000);

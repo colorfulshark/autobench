@@ -118,9 +118,16 @@ export class PrivateSocketServer {
     socket.once('close', () => {
       connected = false;
     });
-    const reply = await this.dispatch(name, request).catch((error: unknown) => ({
-      error: (error as Error).message,
-    }));
+    let reply: unknown;
+    try {
+      reply = await this.dispatch(name, request);
+    } catch {
+      // A dispatcher that throws leaves the connection without a reply, exactly
+      // like the Python server: the MCP client then reports the "operation may
+      // already be committed" warning instead of retrying blindly.
+      socket.destroy();
+      return;
+    }
     if (!connected || socket.destroyed) return;
     socket.write(encodeJsonLine(reply as JsonValue));
     socket.end();

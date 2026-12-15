@@ -19,6 +19,36 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { LineReader } from '../../src/performance/harness/line.js';
 import { DISCONNECT_ERROR } from '../../src/performance/mcp/main.js';
 import { TOOL_DECLARATIONS, TOOL_NAMES } from '../../src/performance/mcp/tools.js';
+import { referencePython, referenceSource } from '../helpers/performance-fixtures.js';
+import { spawnSync } from 'node:child_process';
+
+/** Drop the JSON-Schema dialect marker the SDK adds. */
+function withoutSchema(schema: Record<string, unknown>): Record<string, unknown> {
+  const copy = { ...schema };
+  delete copy.$schema;
+  return copy;
+}
+
+/**
+ * Rewrite `type: [X, "null"]` into the `anyOf: [{type: X}, {type: "null"}]`
+ * spelling pydantic uses. The two are equivalent drafts of the same constraint.
+ */
+function normalizeNullable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => normalizeNullable(item));
+  if (value === null || typeof value !== 'object') return value;
+  const record = value as Record<string, unknown>;
+  const type = record.type;
+  if (Array.isArray(type) && (type as unknown[]).includes('null')) {
+    const rest = (type as unknown[]).filter((entry) => entry !== 'null');
+    const rewritten: Record<string, unknown> = { ...record };
+    delete rewritten.type;
+    rewritten.anyOf = [{ type: rest.length === 1 ? rest[0] : rest }, { type: 'null' }];
+    return normalizeNullable(rewritten);
+  }
+  const result: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(record)) result[key] = normalizeNullable(entry);
+  return result;
+}
 
 /** Absolute path of the MCP entry point; tests run through `tsx`, not `dist`. */
 const ENTRY = path.resolve(process.cwd(), 'src', 'performance', 'mcp', 'main.ts');
@@ -72,7 +102,9 @@ async function startController(socketPath: string): Promise<FakeController> {
 }
 
 /** Launch the real MCP server over stdio and connect a client to it. */
-async function connect(socketPath: string): Promise<{ client: Client; transport: StdioClientTransport }> {
+async function connect(
+  socketPath: string,
+): Promise<{ client: Client; transport: StdioClientTransport }> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ['--import', 'tsx', ENTRY, socketPath],
@@ -102,7 +134,9 @@ describe('AutoBench MCP server', () => {
     try {
       const listing = await client.listTools();
       expect(listing.tools.map((tool) => tool.name)).toEqual([...TOOL_NAMES]);
-      const descriptions = new Map(TOOL_DECLARATIONS.map((entry) => [entry.name, entry.description]));
+      const descriptions = new Map(
+        TOOL_DECLARATIONS.map((entry) => [entry.name, entry.description]),
+      );
       for (const tool of listing.tools) {
         expect(tool.description).toBe(descriptions.get(tool.name));
       }
@@ -120,6 +154,9 @@ describe('AutoBench MCP server', () => {
       const result = await client.callTool({
         name: 'get_performance_data',
         arguments: { system: 'target/os' },
+      });
+      expect(result.structuredContent).toEqual({
+        result: `${JSON.stringify({ ok: true, echo: 'get_performance_data' })}\n`,
       });
       // The controller's line terminator is retained, matching `readline()`
       // in the Python server.
@@ -195,6 +232,69 @@ describe('AutoBench MCP server', () => {
       await transport.close();
     }
   });
+
+  it('matches the Python server tool surface exactly', async () => {
+    const python = referencePython();
+    const source = referenceSource();
+    if (!python || !source) {
+      expect(TOOL_DECLARATIONS).toHaveLength(17);
+      return;
+    }
+    const script = [
+      'import asyncio, json, sys',
+      'sys.path.insert(0, sys.argv[1])',
+      'import autobench.performance.mcp as mcp',
+      'async def main():',
+      '    tools = await mcp.server.list_tools()',
+      "    print(json.dumps([{'name': t.name, 'description': t.description,",
+      "                      'schema': t.inputSchema} for t in tools], ensure_ascii=False))",
+      'asyncio.run(main())',
+    ].join('\n');
+    const result = spawnSync(python, ['-c', script, source], {
+      encoding: 'utf8',
+      timeout: 120_000,
+    });
+    expect(result.status).toBe(0);
+    const reference = JSON.parse(result.stdout) as Array<{
+      name: string;
+      description: string;
+      schema: Record<string, unknown>;
+    }>;
+    const { client, transport } = await connect(controller.socketPath);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.map((tool) => tool.name)).toEqual(reference.map((tool) => tool.name));
+      for (const [index, tool] of listing.tools.entries()) {
+        const expected = reference[index];
+        expect(expected).toBeDefined();
+        expect(tool.description).toBe(expected?.description);
+        // The SDK adds `$schema`; every other member must be identical modulo
+        // one equivalent spelling: zod-v4 emits `type: ["string","null"]` where
+        // pydantic emits `anyOf: [{type:"string"},{type:"null"}]`. Both accept
+        // exactly the same values, so normalize the union spelling.
+        const actual = normalizeNullable(
+          withoutSchema(tool.inputSchema as Record<string, unknown>),
+        );
+        expect(actual).toEqual(normalizeNullable(expected?.schema ?? {}));
+        // FastMCP wraps `str` returns as `{result}`; the Node server must
+        // advertise and return the same structured shape.
+        // `additionalProperties: false` is a zod-v4 artifact; the accepted
+        // result shape is the same object FastMCP advertises.
+        expect(
+          normalizeNullable(withoutSchema(tool.outputSchema as Record<string, unknown>)),
+        ).toEqual({
+          type: 'object',
+          properties: { result: { type: 'string', title: 'Result' } },
+          required: ['result'],
+          additionalProperties: false,
+          title: `${tool.name}Output`,
+        });
+      }
+    } finally {
+      await client.close();
+      await transport.close();
+    }
+  }, 120_000);
 
   it('rejects calls with invalid arguments before reaching the controller', async () => {
     const { client, transport } = await connect(controller.socketPath);

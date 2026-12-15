@@ -20,8 +20,16 @@ export interface ToolDeclaration {
   description: string;
   /** Zod object schema; the MCP SDK renders it as JSON Schema for `tools/list`. */
   schema: z.ZodObject<z.ZodRawShape>;
+  /**
+   * Result schema. FastMCP wraps every `str` return value as `{result: <text>}`,
+   * so the Python server advertises exactly this output schema; matching it keeps
+   * the tool surface identical for clients that validate results.
+   */
+  outputSchema: z.ZodObject<z.ZodRawShape>;
   /** Turn validated arguments into the controller's `params` object. */
   params: (args: Record<string, unknown>) => Record<string, unknown>;
+  /** Wrap the controller reply the way FastMCP's `str` result conversion does. */
+  result: (text: string) => { result: string };
 }
 
 /** Categories accepted by `write_memory`, in the Python literal's order. */
@@ -58,7 +66,11 @@ function tool(
     name,
     description,
     schema: z.object(shape).meta({ title: `${name}Arguments` }),
+    outputSchema: z
+      .object({ result: z.string().meta({ title: 'Result' }) })
+      .meta({ title: `${name}Output` }),
     params: (args) => overrides?.(args) ?? { ...args },
+    result: (text) => ({ result: text }),
   };
 }
 
@@ -90,11 +102,7 @@ function nullableEnum<T extends readonly [string, ...string[]]>(
   title: string,
   values: T,
 ): z.ZodType<T[number] | null> {
-  return z
-    .enum(values)
-    .nullable()
-    .default(null)
-    .meta({ title }) as z.ZodType<T[number] | null>;
+  return z.enum(values).nullable().default(null).meta({ title }) as z.ZodType<T[number] | null>;
 }
 
 /**
@@ -111,7 +119,7 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   ),
   tool(
     'get_performance_data',
-    'Read up to 30 scores from offset for a machine/system listed in task context.\n\nUse current=false (default) for every baseline, including user-selected history\nand comparison systems. Before the first retest only baselines are available.\nUse current=true only for the target\'s latest completed official retest.\n',
+    "Read up to 30 scores from offset for a machine/system listed in task context.\n\nUse current=false (default) for every baseline, including user-selected history\nand comparison systems. Before the first retest only baselines are available.\nUse current=true only for the target's latest completed official retest.\n",
     {
       system: z.string().meta({ title: 'System' }),
       offset: integer('Offset', 0),
@@ -250,18 +258,14 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
       hypothesis_id: nullableInteger('Hypothesis Id'),
     },
   ),
-  tool(
-    'submit_proposal',
-    'Optionally record a proposal and the evidence supporting it.',
-    {
-      evidence: z.string().meta({ title: 'Evidence' }),
-      hypothesis: z.string().meta({ title: 'Hypothesis' }),
-      changes: z.string().meta({ title: 'Changes' }),
-      benefit: z.string().meta({ title: 'Benefit' }),
-      risks: z.string().meta({ title: 'Risks' }),
-      verification: z.string().meta({ title: 'Verification' }),
-    },
-  ),
+  tool('submit_proposal', 'Optionally record a proposal and the evidence supporting it.', {
+    evidence: z.string().meta({ title: 'Evidence' }),
+    hypothesis: z.string().meta({ title: 'Hypothesis' }),
+    changes: z.string().meta({ title: 'Changes' }),
+    benefit: z.string().meta({ title: 'Benefit' }),
+    risks: z.string().meta({ title: 'Risks' }),
+    verification: z.string().meta({ title: 'Verification' }),
+  }),
 ];
 
 /** Lookup by tool name (the MCP SDK already guarantees registration uniqueness). */

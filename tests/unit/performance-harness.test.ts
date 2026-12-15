@@ -16,10 +16,13 @@ import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import {
   DEFAULT_MAX_LINE_BYTES,
+  DEPENDENCY_ERROR,
+  MCP_RULES,
   LineReader,
   LineTooLongError,
   MODEL_ERRORS,
   PROBE_PREFIX,
+  PROGRESS_RULES,
   RETRY_POLICY,
   RunActivity,
   SdkProtocolError,
@@ -31,6 +34,7 @@ import {
   profileRows,
   profileText,
   responseText,
+  RULES,
 } from '../../src/performance/harness/index.js';
 import { TOOL_DECLARATIONS, TOOL_NAMES } from '../../src/performance/mcp/tools.js';
 import type { JsonObject, RunResult } from '../../src/performance/harness/index.js';
@@ -93,7 +97,13 @@ function pythonProfile(socket: string | null): unknown[] | undefined {
     ].join('\n');
     const result = spawnSync(
       PYTHON,
-      ['-c', script, SOURCE, path.join(directory, 'profile.yml'), ...(socket === null ? [] : [socket])],
+      [
+        '-c',
+        script,
+        SOURCE,
+        path.join(directory, 'profile.yml'),
+        ...(socket === null ? [] : [socket]),
+      ],
       { encoding: 'utf8', timeout: 60_000 },
     );
     if (result.status !== 0) {
@@ -136,21 +146,29 @@ describe('profile generation', () => {
         };
       });
     expect(normalise(ours)).toEqual(normalise(reference));
-    const mcpRow = (ours.find((row) => 'insert' in row) as {
-      insert: Array<{ config: { command: string; args: string[] } }>;
-    }).insert[0];
+    const mcpRow = (
+      ours.find((row) => 'insert' in row) as {
+        insert: Array<{ config: { command: string; args: string[] } }>;
+      }
+    ).insert[0];
     expect(mcpRow?.config.command).toBe(process.execPath);
     expect(mcpRow?.config.args.at(-1)).toBe('/tmp/agent.sock');
-    expect(mcpRow?.config.args[0]?.endsWith(path.join('performance', 'mcp', 'main.js'))).toBe(true);
+    // The entry is the compiled build when it exists, otherwise the TypeScript
+    // source started through the tsx loader (whose specifier occupies args[0]).
+    const entry = mcpRow?.config.args.find((arg) => /main\.(js|ts)$/.test(arg));
+    expect(entry).toBeDefined();
+    expect(path.resolve(entry as string)).toMatch(
+      new RegExp(`performance[/\\\\]mcp[/\\\\]main\\.(js|ts)$`),
+    );
   });
 
   it('always extends the provider retry policy and never the agent rows', () => {
     for (const rows of [profileRows(), profileRows({ socket: '/tmp/a.sock' })]) {
       const provider = rows.find((row) => 'id' in row && row.id === 'llm-deepseek');
       expect(provider).toBeDefined();
-      expect((provider as unknown as { config: { retryPolicy: unknown } }).config.retryPolicy).toEqual(
-        RETRY_POLICY,
-      );
+      expect(
+        (provider as unknown as { config: { retryPolicy: unknown } }).config.retryPolicy,
+      ).toEqual(RETRY_POLICY);
       expect(RETRY_POLICY.mode).toBe('normal');
       expect([...RETRY_POLICY.retryableCodes].sort()).toEqual(
         [
@@ -230,6 +248,38 @@ describe('profile generation', () => {
   });
 });
 
+describe('message constants', () => {
+  it('match the reference Python harness byte for byte', () => {
+    if (!PYTHON || !SOURCE) {
+      // Without the reference interpreter only existence can be asserted.
+      expect(RULES.length).toBeGreaterThan(1000);
+      return;
+    }
+    const script = [
+      'import json, sys',
+      'sys.path.insert(0, sys.argv[1])',
+      'from autobench.performance import harness',
+      'print(json.dumps({',
+      "  'MCP_RULES': harness.MCP_RULES,",
+      "  'PROGRESS_RULES': harness.PROGRESS_RULES,",
+      "  'RULES': harness.RULES,",
+      "  'MODEL_ERRORS': harness.MODEL_ERRORS,",
+      "  'RETRY_POLICY': harness.RETRY_POLICY,",
+      "  'DEPENDENCY_ERROR': harness.DEPENDENCY_ERROR,",
+      '}, ensure_ascii=False))',
+    ].join('\n');
+    const result = spawnSync(PYTHON, ['-c', script, SOURCE], { encoding: 'utf8', timeout: 60_000 });
+    expect(result.status).toBe(0);
+    const reference = JSON.parse(result.stdout) as Record<string, unknown>;
+    expect(MCP_RULES).toBe(reference.MCP_RULES);
+    expect(PROGRESS_RULES).toBe(reference.PROGRESS_RULES);
+    expect(RULES).toBe(reference.RULES);
+    expect(MODEL_ERRORS).toEqual(reference.MODEL_ERRORS);
+    expect(RETRY_POLICY).toEqual(reference.RETRY_POLICY);
+    expect(DEPENDENCY_ERROR).toBe(reference.DEPENDENCY_ERROR);
+  });
+});
+
 describe('response text mapping', () => {
   const result = (overrides: Partial<RunResult>): RunResult => ({
     sessionId: 'root',
@@ -287,9 +337,9 @@ describe('response text mapping', () => {
     expect(() => responseText(result({ finalResponse: '' }))).toThrow(
       MODEL_ERRORS.EMPTY_RESPONSE as string,
     );
-    expect(() => responseText(result({ finishReason: 'max-tokens', finalResponse: 'partial' }))).toThrow(
-      '模型输出达到长度上限',
-    );
+    expect(() =>
+      responseText(result({ finishReason: 'max-tokens', finalResponse: 'partial' })),
+    ).toThrow('模型输出达到长度上限');
     expect(() => responseText(result({ finishReason: 'error' }))).toThrow('模型未正常完成');
     expect(() => responseText(result({ finishReason: null }))).toThrow('模型未正常完成');
   });
@@ -303,11 +353,9 @@ describe('run activity', () => {
 
   it('waits for the inbox receipt before collecting root events', () => {
     const activity = new RunActivity('root', 'prompt', 'message-1');
-    expect(
-      activity.record(
-        notification('root', { type: 'turn/start', data: { turn: 1 } }),
-      ),
-    ).toBe(false);
+    expect(activity.record(notification('root', { type: 'turn/start', data: { turn: 1 } }))).toBe(
+      false,
+    );
     expect(
       activity.record({
         method: 'session.event',
@@ -335,7 +383,15 @@ describe('run activity', () => {
     activity.record(notification('root', { type: 'command/run', data: { commandId: 'cmd-1' } }));
     expect(
       completedCommand(
-        { method: 'session.query.completed', payload: { sessionId: 'root', commandId: 'other', finishReason: 'completed', finalResponse: 'x' } },
+        {
+          method: 'session.query.completed',
+          payload: {
+            sessionId: 'root',
+            commandId: 'other',
+            finishReason: 'completed',
+            finalResponse: 'x',
+          },
+        },
         'root',
         execution,
       ),
@@ -343,7 +399,12 @@ describe('run activity', () => {
     const completed = completedCommand(
       {
         method: 'session.query.completed',
-        payload: { sessionId: 'root', commandId: 'cmd-1', finishReason: 'completed', finalResponse: 'done' },
+        payload: {
+          sessionId: 'root',
+          commandId: 'cmd-1',
+          finishReason: 'completed',
+          finalResponse: 'done',
+        },
       },
       'root',
       execution,
@@ -483,7 +544,10 @@ describe('MCP tool declarations', () => {
     const required = (name: string): string[] => {
       const schema = byName.get(name)?.schema;
       if (!schema) throw new Error(`missing ${name}`);
-      const shape = schema.shape as unknown as Record<string, { safeParse: (value: unknown) => { success: boolean } }>;
+      const shape = schema.shape as unknown as Record<
+        string,
+        { safeParse: (value: unknown) => { success: boolean } }
+      >;
       return Object.entries(shape)
         .filter(([, field]) => !field.safeParse(undefined).success)
         .map(([key]) => key)
@@ -815,6 +879,41 @@ describe('private controller socket', () => {
       expect(finished).toBe(true);
     } finally {
       await server.close();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runtime resolution', () => {
+  it('honours AUTOBENCH_DSH_BIN and rejects a missing override', async () => {
+    const { available, expandHome, runtimePath } =
+      await import('../../src/performance/harness/runtime.js');
+    const fake = await fakeRuntime('prompt');
+    const directory = await mkdtemp(path.join(tmpdir(), 'ab-runtime-'));
+    try {
+      expect(runtimePath({ env: { AUTOBENCH_DSH_BIN: fake.bin }, projectRoot: directory })).toBe(
+        path.resolve(fake.bin),
+      );
+      expect(available({ env: { AUTOBENCH_DSH_BIN: fake.bin }, projectRoot: directory })).toBe(
+        true,
+      );
+      expect(() =>
+        runtimePath({
+          env: { AUTOBENCH_DSH_BIN: path.join(directory, 'missing-dsh') },
+          projectRoot: directory,
+        }),
+      ).toThrow('AUTOBENCH_DSH_BIN 不可执行');
+      expect(available({ env: { PATH: '', HOME: directory }, projectRoot: directory })).toBe(false);
+      // The reference deployment's runtime is found without configuration.
+      const resolved = runtimePath({
+        env: { PATH: '', HOME: directory },
+        projectRoot: process.cwd(),
+      });
+      expect(resolved).toMatch(/dsh$/);
+      expect(expandHome('~/x', '/home/u')).toBe('/home/u/x');
+      expect(expandHome('/abs', '/home/u')).toBe('/abs');
+    } finally {
+      await fake.dispose();
       await rm(directory, { recursive: true, force: true });
     }
   });

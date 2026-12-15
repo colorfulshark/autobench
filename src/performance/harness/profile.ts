@@ -42,14 +42,11 @@ export interface ProfileOptions {
 
 /** One patch row: either a row override or an `insert` list. */
 export type ProfileRow =
-  | { id: string; config: Record<string, unknown> }
-  | { insert: Record<string, unknown>[] };
+  { id: string; config: Record<string, unknown> } | { insert: Record<string, unknown>[] };
 
 /** Build the patch document in `sort_keys=false` order, as PyYAML emits it. */
 export function profileRows(options: ProfileOptions = {}): ProfileRow[] {
-  const rows: ProfileRow[] = [
-    { id: 'agent-preset-registry', config: { default: 'standard' } },
-  ];
+  const rows: ProfileRow[] = [{ id: 'agent-preset-registry', config: { default: 'standard' } }];
   if (!options.socket) {
     // Only the isolated connection probe gets a tool-free declaration.
     rows.push({

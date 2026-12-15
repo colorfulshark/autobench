@@ -16,7 +16,6 @@
 import { randomUUID } from 'node:crypto';
 import { TimeoutError } from '../../shared/async.js';
 import { HarnessClient, isCommandExecution, type NotificationSubscription } from './client.js';
-import { SdkProtocolError } from './errors.js';
 import { completedCommand, RunActivity } from './result.js';
 import type {
   AgentRunOptions,
@@ -131,7 +130,11 @@ export class DeepSeekHarness {
   /** Create a fresh session identity and return its handle. */
   async startSession(sessionId?: string): Promise<HarnessSession> {
     await this.start();
-    return new HarnessSession(this, this.client, sessionId ?? `session-${randomUUID().replaceAll('-', '')}`);
+    return new HarnessSession(
+      this,
+      this.client,
+      sessionId ?? `session-${randomUUID().replaceAll('-', '')}`,
+    );
   }
 
   /** Restore a persisted session without enqueueing a prompt. */
@@ -243,6 +246,3 @@ export class HarnessSession {
     }
   }
 }
-
-/** Export the protocol error type so callers can classify malformed frames. */
-export { SdkProtocolError };

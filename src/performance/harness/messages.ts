@@ -125,8 +125,7 @@ export const MODEL_ERRORS: Readonly<Record<string, string>> = {
 };
 
 export const MAX_TOKENS_ERROR = '模型输出达到长度上限，未能完成本轮回复。';
-export const UNFINISHED_ERROR =
-  '模型未正常完成，请稍后重试。若问题持续，请检查模型服务状态。';
+export const UNFINISHED_ERROR = '模型未正常完成，请稍后重试。若问题持续，请检查模型服务状态。';
 export const MODEL_REQUEST_ERROR = '模型请求失败，请检查服务地址、密钥及模型名称';
 export const API_KEY_REQUIRED = '请先在模型设置中保存 API Key';
 export const SESSION_START_ERROR =

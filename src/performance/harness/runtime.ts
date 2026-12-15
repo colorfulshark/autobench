@@ -6,9 +6,10 @@
  * the resolver searches, in order (see docs/nodejs-migration-plan.md):
  *
  * 1. `AUTOBENCH_DSH_BIN` (explicit override, same variable name as Python);
- * 2. the local project's `node_modules/.bin/dsh`;
- * 3. the Python deployment's bundled runtime under `$VIRTUAL_ENV` or a sibling
- *    `autobench` checkout's `.venv` (the legacy controller's location);
+ * 2. the Python deployment's bundled runtime under `$VIRTUAL_ENV` or a sibling
+ *    `autobench` checkout's `.venv` (the legacy controller's location, and the
+ *    only layout known to ship a `sdk-preset`-capable runtime);
+ * 3. the local project's `node_modules/.bin/dsh`;
  * 4. `dsh` on `PATH`.
  *
  * There is no fallback profile: a runtime without `sdk-preset` support fails the
@@ -72,7 +73,17 @@ function pythonVenvRuntime(env: NodeJS.ProcessEnv, projectRoot: string): string 
   const home = env.HOME;
   if (home) {
     candidates.push(
-      path.join(home, 'upstream', 'autobench', '.venv', 'share', 'autobench', 'node_modules', '.bin', 'dsh'),
+      path.join(
+        home,
+        'upstream',
+        'autobench',
+        '.venv',
+        'share',
+        'autobench',
+        'node_modules',
+        '.bin',
+        'dsh',
+      ),
     );
   }
   return candidates.find(executable);
@@ -95,10 +106,10 @@ export function runtimePath(options: RuntimeSearchOptions = {}): string {
     }
     return resolved;
   }
-  const local = path.join(projectRoot, 'node_modules', '.bin', 'dsh');
-  if (executable(local)) return local;
   const venv = pythonVenvRuntime(env, projectRoot);
   if (venv) return path.resolve(venv);
+  const local = path.join(projectRoot, 'node_modules', '.bin', 'dsh');
+  if (executable(local)) return local;
   const onPath = findOnPath('dsh', env);
   if (onPath) return path.resolve(onPath);
   throw new HarnessError(DEPENDENCY_ERROR);

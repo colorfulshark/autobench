@@ -20,7 +20,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { privateDir } from '../../core/storage/locks.js';
 import { TimeoutError } from '../../shared/async.js';
-import { SdkProtocolError } from './errors.js';
 import { DeepSeekHarness, type HarnessSession } from './harness.js';
 import {
   API_KEY_REQUIRED,
@@ -30,6 +29,7 @@ import {
   PERMISSION_ERROR,
   SESSION_START_ERROR,
 } from './messages.js';
+import { HarnessError } from './errors.js';
 import { defaultMcpArgs } from './launcher.js';
 import { profile } from './profile.js';
 import { available, runtimePath } from './runtime.js';
@@ -84,10 +84,10 @@ export async function openSession(
   options: SessionOptions = {},
 ): Promise<SessionHandle> {
   if (!available()) {
-    throw new Error(DEPENDENCY_ERROR);
+    throw new HarnessError(DEPENDENCY_ERROR);
   }
   if (!settings.api_key) {
-    throw new Error(API_KEY_REQUIRED);
+    throw new HarnessError(API_KEY_REQUIRED);
   }
   const temporary = await mkdtemp(path.join(tmpdir(), 'ab-mcp-'));
   const workspace = privateDir(path.join(root, 'workspace'));
@@ -137,12 +137,12 @@ export async function openSession(
       let result: RunResult;
       try {
         result = await session.run(prompt, { onNotification: observe });
-      } catch (error) {
-        if (error instanceof SdkProtocolError) {
-          throw new Error(`${MODEL_REQUEST_ERROR}（${error.message}）`);
-        }
-        throw new Error(MODEL_REQUEST_ERROR);
+      } catch {
+        // Mirrors `harness.py:run`: transport, protocol and observer failures all
+        // collapse into one actionable message, so no wire content leaks.
+        throw new HarnessError(MODEL_REQUEST_ERROR);
       }
+      // Error mapping happens outside the catch: its Chinese text is the reply.
       return responseText(result);
     };
     let closed = false;
@@ -183,14 +183,16 @@ async function startOrResume(
     const session = await harness.startSession(key);
     if (options.dispatch) {
       const permission = await session.run('/permission danger-full-access');
-      if (permission.finishReason !== 'completed') throw new Error(PERMISSION_ERROR);
+      if (permission.finishReason !== 'completed') throw new HarnessError(PERMISSION_ERROR);
     }
     return session;
   } catch (error) {
     // A missing/occupied session log, an unsupported preset or a missing
     // `sdk-preset` profile all fail here; one actionable message covers them.
-    if (error instanceof Error && error.message === PERMISSION_ERROR) throw error;
-    throw new Error(SESSION_START_ERROR);
+    // `PERMISSION_ERROR` is reported verbatim; everything else collapses into
+    // the session-start message.
+    if (error instanceof HarnessError && error.message === PERMISSION_ERROR) throw error;
+    throw new HarnessError(SESSION_START_ERROR);
   }
 }
 
@@ -254,38 +256,36 @@ export async function withSession<T>(
 export async function ask(settings: ModelSettings, prompt: string): Promise<string> {
   const temporary = await mkdtemp(path.join(tmpdir(), 'ab-model-'));
   const sessionPromise = openSession(settings, temporary, 'preview');
-  let timer: NodeJS.Timeout | undefined;
+  let handle: SessionHandle | undefined;
   try {
-    const handle = await Promise.race([
-      sessionPromise,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new TimeoutError(MODEL_TIMEOUT_ERROR)), ASK_TIMEOUT_MS);
-        timer.unref?.();
-      }),
-    ]);
+    handle = await Promise.race([sessionPromise, timeoutAfter(ASK_TIMEOUT_MS)]);
     try {
-      return await Promise.race([
-        handle.run(prompt),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new TimeoutError(MODEL_TIMEOUT_ERROR)), ASK_TIMEOUT_MS);
-          timer.unref?.();
-        }),
-      ]);
+      return await Promise.race([handle.run(prompt), timeoutAfter(ASK_TIMEOUT_MS)]);
     } finally {
       await handle.close();
     }
   } catch (error) {
-    // A session that lost the race still exists; close it once it settles.
-    void sessionPromise.then(
-      (handle) => handle.close(),
-      () => undefined,
-    );
-    if (error instanceof TimeoutError) throw new Error(MODEL_TIMEOUT_ERROR);
+    // A session that lost the race still exists; wait for it and close it so no
+    // runtime outlives the probe. Closing has its own bounded budget.
+    if (!handle) {
+      await sessionPromise.then(
+        (late) => late.close(),
+        () => undefined,
+      );
+    }
+    if (error instanceof TimeoutError) throw new HarnessError(MODEL_TIMEOUT_ERROR);
     throw error;
   } finally {
-    if (timer) clearTimeout(timer);
     await rm(temporary, { recursive: true, force: true }).catch(() => undefined);
   }
+}
+
+/** Reject with the probe timeout error; the timer never keeps the loop alive. */
+function timeoutAfter(ms: number): Promise<never> {
+  return new Promise<never>((_, reject) => {
+    const timer = setTimeout(() => reject(new TimeoutError(MODEL_TIMEOUT_ERROR)), ms);
+    timer.unref?.();
+  });
 }
 
 /** Convert a `RunResult` to text using the shared error mapping. */

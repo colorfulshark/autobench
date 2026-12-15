@@ -97,13 +97,21 @@ export async function call(
   }
 }
 
-/** Wrap a declaration as an MCP tool returning the controller's reply text. */
+/**
+ * Wrap a declaration as an MCP tool returning the controller's reply text.
+ *
+ * `structuredContent` mirrors FastMCP's conversion of a `str` return value, so
+ * clients that read structured results see the same shape as before.
+ */
 function handler(declaration: ToolDeclaration, socketPath: string) {
   return async (
     args: Record<string, unknown>,
-  ): Promise<{ content: Array<{ type: 'text'; text: string }> }> => {
+  ): Promise<{
+    content: Array<{ type: 'text'; text: string }>;
+    structuredContent: { result: string };
+  }> => {
     const text = await call(socketPath, declaration.name, declaration.params(args));
-    return { content: [{ type: 'text', text }] };
+    return { content: [{ type: 'text', text }], structuredContent: declaration.result(text) };
   };
 }
 
@@ -113,7 +121,11 @@ export function buildServer(socketPath: string): McpServer {
   for (const declaration of TOOL_DECLARATIONS) {
     server.registerTool(
       declaration.name,
-      { description: declaration.description, inputSchema: declaration.schema },
+      {
+        description: declaration.description,
+        inputSchema: declaration.schema,
+        outputSchema: declaration.outputSchema,
+      },
       handler(declaration, socketPath),
     );
   }

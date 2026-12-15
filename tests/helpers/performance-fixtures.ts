@@ -22,7 +22,9 @@ export type FakeModelMode =
   /** Accept the request but close the stream before `message_stop`. */
   | 'stream-closed'
   /** Reply with an empty assistant message. */
-  | 'empty';
+  | 'empty'
+  /** Reply with a complete assistant message carrying `text`. */
+  | 'success';
 
 export interface CapturedModelRequest {
   url: string;
@@ -80,6 +82,11 @@ export async function startFakeModel(mode: FakeModelMode = 'auth'): Promise<Fake
       response.end(sse(emptyMessage()));
       return;
     }
+    if (mode === 'success') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(sse(successMessage('OK')));
+      return;
+    }
     // stream-closed: a valid start followed by a dropped connection.
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.write(sse([messageStart()]));
@@ -98,7 +105,9 @@ export async function startFakeModel(mode: FakeModelMode = 'auth'): Promise<Fake
 }
 
 function sse(events: Array<Record<string, unknown>>): string {
-  return events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join('');
+  return events
+    .map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join('');
 }
 
 function messageStart(): Record<string, unknown> {
@@ -113,6 +122,18 @@ function messageStart(): Record<string, unknown> {
       usage: { input_tokens: 8, output_tokens: 0 },
     },
   };
+}
+
+/** A complete assistant reply, used to exercise the success path without a model. */
+function successMessage(text: string): Array<Record<string, unknown>> {
+  return [
+    messageStart(),
+    { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ];
 }
 
 function emptyMessage(): Array<Record<string, unknown>> {
@@ -136,7 +157,9 @@ export function harnessRuntime(): string | undefined {
 }
 
 /** Create a temporary task root, cleaned up by the caller. */
-export async function taskRoot(prefix = 'ab-test-'): Promise<{ root: string; remove: () => Promise<void> }> {
+export async function taskRoot(
+  prefix = 'ab-test-',
+): Promise<{ root: string; remove: () => Promise<void> }> {
   const root = await mkdtemp(path.join(tmpdir(), prefix));
   return {
     root,

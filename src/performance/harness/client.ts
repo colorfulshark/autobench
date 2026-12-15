@@ -169,8 +169,8 @@ export class HarnessClient {
   private readonly sessionParents = new Map<string, string>();
   private readonly questionTasks = new Map<string, QuestionTask>();
   private readonly stderrTail: string[] = [];
-  private readonly requests = new AsyncQueue<IncomingRequest | StoredError>();
-  private readonly unmatched = new AsyncQueue<Notification | StoredError>();
+  private requests = new AsyncQueue<IncomingRequest | StoredError>();
+  private unmatched = new AsyncQueue<Notification | StoredError>();
   private closing = false;
   private userQuestionHandler: UserQuestionHandler | undefined;
   private approvalHandler: ApprovalHandler | undefined;
@@ -185,6 +185,10 @@ export class HarnessClient {
     this.writeFailed = undefined;
     this.sessionParents.clear();
     this.questionTasks.clear();
+    // A previous run may have failed these queues permanently; a restarted
+    // runtime needs fresh ones.
+    this.requests = new AsyncQueue<IncomingRequest | StoredError>();
+    this.unmatched = new AsyncQueue<Notification | StoredError>();
     this.userQuestionHandler = this.config.onUserQuestion;
     this.approvalHandler = this.config.onApprovalRequest;
     const env: NodeJS.ProcessEnv = { ...process.env, ...(this.config.env ?? {}) };
@@ -226,11 +230,15 @@ export class HarnessClient {
     if (!child) return;
     const budget = this.config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     let shutdownCompleted = false;
-    try {
-      await this.request('shutdown', undefined, { timeoutMs: budget });
-      shutdownCompleted = true;
-    } catch (error) {
-      this.stderrTail.push(`shutdown request failed: ${(error as Error).message}`);
+    // A child that already exited cannot answer; asking would only burn the
+    // shutdown budget on a doomed wait.
+    if (child.exitCode === null) {
+      try {
+        await this.request('shutdown', undefined, { timeoutMs: budget });
+        shutdownCompleted = true;
+      } catch (error) {
+        this.stderrTail.push(`shutdown request failed: ${(error as Error).message}`);
+      }
     }
     try {
       child.stdin.end();
@@ -638,7 +646,8 @@ export class HarnessClient {
       }
       return;
     }
-    if (typeof method === 'string') this.dispatchNotification({ method, payload: objectPayload(message.params) });
+    if (typeof method === 'string')
+      this.dispatchNotification({ method, payload: objectPayload(message.params) });
   }
 
   private dispatchNotification(notification: Notification): void {
