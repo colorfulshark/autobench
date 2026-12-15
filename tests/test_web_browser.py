@@ -6517,6 +6517,29 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
         record("progress", dict(phase="executing"))
         record("memory", dict(category="失败经验", text="不要重复显示失败经验"))
         record("result", dict(**ssh, status="failed", error="文件不存在", exit_code=2))
+        record(
+            "result",
+            dict(
+                tool="ssh_exec",
+                id="masked",
+                status="completed",
+                instruction="请回读核对实际值",
+                result=dict(output="echo: write error: Invalid argument", exit_code=0),
+            ),
+        )
+        record(
+            "result",
+            dict(
+                tool="run_configuration_experiment",
+                id="trial",
+                params=dict(comparison="两侧配置一致", hypothesis="迁移过多", evidence="迁移计数上升"),
+                status="failed",
+                error="恢复后回读与预期值不符",
+                result=dict(
+                    verified=False, restored=False, restore_check=dict(exit_code=0, output="unexpected")
+                ),
+            ),
+        )
         record("agent", "改用 `/proc/config.gz` 导出配置。")
         for i, description in enumerate(["导出内核配置", "读取调度参数", "检查文件系统"]):
             call = dict(
@@ -6544,6 +6567,13 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
     expect(failed).to_contain_text(spec.target)
     expect(failed).to_contain_text("文件不存在")
     expect(chat).not_to_contain_text("checking")
+    chat.get_by_text("需核查", exact=True).click()
+    expect(chat.get_by_text("请回读核对实际值", exact=True)).to_be_visible()
+    chat.get_by_text("配置对照实验 · 迁移过多", exact=True).click()
+    expect(chat.get_by_text("未确认恢复", exact=True)).to_be_visible()
+    expect(chat.get_by_text("两侧配置一致", exact=True)).to_be_visible()
+    expect(chat.get_by_text("迁移计数上升", exact=True)).to_be_visible()
+    expect(chat.get_by_text("unexpected", exact=True)).to_be_visible()
     if output := os.getenv("AUTOBENCH_PERFORMANCE_SCREENSHOTS"):
         page.set_viewport_size({"width": 1440, "height": 1250})
         page.mouse.move(0, 0)

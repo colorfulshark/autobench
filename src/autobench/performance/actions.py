@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from autobench import build_deploy, remote_build, remote_runner
 from autobench.adapters import get_adapter
+from autobench.performance.experiment import run_experiment
 from autobench.performance.store import sensitive_env
 from autobench.scheduler import SystemSwitcher
 from autobench.storage import machine_lock, private_dir
@@ -16,6 +17,7 @@ SYSTEM_OPERATIONS = {
     "ssh_exec",
     "prepare_benchmark",
     "run_quick_check",
+    "run_configuration_experiment",
     "apply_configuration",
 }
 
@@ -201,7 +203,9 @@ class Actions:
                         truncated=total > limit,
                     )
 
-                if tool == "apply_configuration":
+                if tool == "run_configuration_experiment":
+                    result.update(await run_experiment(args, run))
+                elif tool == "apply_configuration":
                     for key, command in [
                         ("before", args["inspect_command"]),
                         ("apply", args["command"]),

@@ -12,6 +12,7 @@ TOOLS = (
     "prepare_benchmark",
     "ssh_exec",
     "run_quick_check",
+    "run_configuration_experiment",
     "submit_proposal",
     "build_deploy",
     "apply_configuration",
@@ -29,11 +30,13 @@ GUIDANCE = {
         "才可用 current=true 读取其最新复测数据。"
         "可用 get_benchmark_method 离线查询测试方法。手动分析时可用原生工具或 ssh_exec，"
         "按需用 prepare_benchmark 准备远程工具并获取路径，或直接用 run_quick_check 快速验证。可用 submit_proposal 记录方案。"
+        "先对两侧做同口径 profiling 或 tracing，区分现象和根因。调度问题优先采集调度事件。"
+        "用 run_configuration_experiment 验证有实测依据的单变量假设，结果不稳定时返回剖析。"
         "准备好后用 start_benchmark 正式复测，无需先提交方案。"
     ),
     "validation": (
-        "可直接修改源码或系统配置。apply_configuration 可选，inspect_command 用于预检，"
-        "verify_command 用于应用后核验，任一步失败时请核对实际状态。"
+        "临时配置对照用 run_configuration_experiment，核验恢复后再继续。需要保留配置时用 "
+        "apply_configuration，inspect_command 读取原值，verify_command 断言生效值。核验失败则样本作废。"
         "已关联软件直接用 build_deploy，AutoBench 在部署前自动切换系统。构建内核时传 kernel=true，"
         "再通过 switch_system 的 candidate_grub 启动并核验候选内核。用 start_benchmark 正式复测。"
     ),

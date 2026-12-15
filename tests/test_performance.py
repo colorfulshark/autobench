@@ -1168,11 +1168,13 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c = controller(task)
     c.prompt([])
     c.received()
-    task["prompt_state"]["mcp_rules_version"] = 5
+    task["prompt_state"]["mcp_rules_version"] = 6
     task["prompt_state"].pop("progress_rules_version")
     upgrade = c.prompt([])
     assert "updated_mcp_rules" in upgrade and "updated_progress_rules" in upgrade
     assert "current=false" in upgrade and "current=true" in upgrade
+    assert "sched_switch" in upgrade and "run_configuration_experiment" in upgrade
+    assert "phase_tools" in upgrade
     c.received()
     assert c.prompt([]) == "继续执行。"
     c.memory("分析发现", "瓶颈在文件复制")
@@ -1807,6 +1809,167 @@ async def test_ssh_exec_uses_plain_bash(mcp_controller, performance_target):
     reply = await run("set -eo pipefail; false | cat; echo unreachable")
     assert reply["status"] == "failed" and reply["exit_code"] == 1
     assert reply["result"]["output"] == ""
+
+
+async def test_ssh_exec_reports_masked_write_errors(mcp_controller, performance_target):
+    reply = await mcp_controller.dispatch(
+        "ssh_exec",
+        dict(system=TARGET, command="echo test > /dev/full; echo continued"),
+    )
+    assert reply["status"] == "completed"
+    assert reply["result"]["exit_code"] == 0
+    assert reply["result"]["output"].endswith("continued\n")
+    assert "回读" in reply["instruction"]
+    assert mcp_controller.context()["memory"][-1]["text"]["operation_id"] == reply["operation_id"]
+
+
+@pytest.fixture
+def experiment(performance_target):
+    (performance_target / "setting").write_text("original\n")
+    return dict(
+        comparison="两侧均为 original，临时改值验证假设",
+        evidence="sched_switch 显示空闲 CPU，参见采样 123",
+        hypothesis="任务放置不均",
+        expected_effect="等待时长降低，否则重新分析",
+        inspect_command="cat setting",
+        original_value="original",
+        trial_value="candidate",
+        write_command='echo "$AUTOBENCH_VALUE" > setting',
+        measure_command="cat setting >> samples; cat setting; echo fixture-secret",
+    )
+
+
+async def test_verified_experiment_and_memory(mcp_controller, performance_target, experiment):
+    c = mcp_controller
+    for i in range(2):
+        reply = await c.dispatch("run_configuration_experiment", experiment)
+        assert reply["status"] == "completed", reply
+        assert ("停止扫参" in reply["instruction"]) == bool(i)
+        result = reply["result"]
+        assert result["verified"] and result["restored"]
+        assert result["control"]["output"] == "original\n[已隐藏]\n"
+        assert result["trial"]["output"] == "candidate\n[已隐藏]\n"
+        assert result["restore_check"]["output"] == "original\n"
+        assert (performance_target / "setting").read_text() == "original\n"
+    assert not c.t["changes"] and not c.t["deployed"]
+    assert not c.t.get("pending_assessment")
+    await c.dispatch("write_memory", dict(category="剖析证据", text="复查调度延迟"))
+    assert c.t["experiments_since_profile"] == 0
+    await c.dispatch("write_memory", dict(category="实验结论", text="未复现"))
+    for i in range(12):
+        c.memory("失败经验", str(i))
+    c.compacted()
+    context = await c.dispatch("get_task_context", {})
+    assert "sched_wakeup" in context["rules"]
+    notes = context["memory"]
+    assert [m["category"] for m in notes[:3]] == ["配置实验", "剖析证据", "实验结论"]
+    assert notes[0]["text"]["operation_id"] == reply["operation_id"]
+    assert notes[0]["text"]["comparison"] == experiment["comparison"]
+    assert "fixture-secret" not in json.dumps(c.db.records(c.t["id"]))
+
+
+@pytest.mark.parametrize(
+    "stage,patch,samples,restored",
+    [
+        ("原值预检", dict(original_value="stale"), [], None),
+        ("对照组测量", dict(measure_command="true"), [], None),
+        (
+            "实验值写入",
+            dict(
+                write_command='echo "$AUTOBENCH_VALUE" > setting; '
+                'if [ "$AUTOBENCH_VALUE" = candidate ]; then false; echo masked; fi'
+            ),
+            ["original"],
+            True,
+        ),
+        (
+            "实验值回读",
+            dict(write_command='echo "$AUTOBENCH_VALUE" > /dev/null'),
+            ["original"],
+            True,
+        ),
+        (
+            "实验组测量",
+            dict(measure_command="cat setting | tee -a samples; grep original setting"),
+            ["original", "candidate"],
+            True,
+        ),
+        (
+            "实验组回读",
+            dict(
+                measure_command="cat setting | tee -a samples; "
+                "if grep -q candidate setting; then echo drift > setting; fi"
+            ),
+            ["original", "candidate"],
+            True,
+        ),
+        (
+            "恢复后回读",
+            dict(
+                write_command='if [ "$AUTOBENCH_VALUE" = candidate ]; then echo candidate > setting; fi'
+            ),
+            ["original", "candidate"],
+            False,
+        ),
+    ],
+)
+async def test_invalid_experiment(
+    mcp_controller, performance_target, experiment, stage, patch, samples, restored
+):
+    c = mcp_controller
+    reply = await c.dispatch("run_configuration_experiment", {**experiment, **patch})
+    assert reply["status"] == "failed" and stage in reply["error"], reply
+    assert not reply["result"]["verified"]
+    assert reply["result"]["restored"] is restored
+    path = performance_target / "samples"
+    assert (path.read_text().splitlines() if path.exists() else []) == samples
+    setting = (performance_target / "setting").read_text().strip()
+    assert setting == ("candidate" if restored is False else "original")
+    note = next(m["text"] for m in c.context()["memory"] if m["category"] == "配置实验")
+    assert not note["verified"] and "trial" not in note and stage in note["error"]
+    assert not c.t["changes"] and not c.t["deployed"]
+
+
+async def test_experiment_disconnect_after_write(
+    mcp_controller, performance_target, experiment, monkeypatch
+):
+    from test_scheduler import FakeRemote
+
+    run = FakeRemote.run_deploy_command
+    attempts = []
+
+    async def disconnect(self, connection, script, env, *args, **kwargs):
+        value = env.get("AUTOBENCH_VALUE")
+        if value:
+            attempts.append(value)
+        if value != "original":
+            code = await run(self, connection, script, env, *args, **kwargs)
+            if not value:
+                return code
+        raise ConnectionLost("写入后断线")
+
+    monkeypatch.setattr(FakeRemote, "run_deploy_command", disconnect)
+    reply = await mcp_controller.dispatch("run_configuration_experiment", experiment)
+    assert reply["status"] == "unknown" and "恢复状态未确认" in reply["instruction"]
+    assert attempts == ["candidate", "original"]
+    assert (performance_target / "setting").read_text() == "candidate\n"
+    notes = mcp_controller.context()["memory"]
+    note = next(m["text"] for m in notes if m["category"] == "配置实验")
+    assert not note["verified"] and "勿重放" in note["error"]
+
+
+async def test_experiment_requires_distinct_values_and_evidence(mcp_controller, experiment):
+    for patch in (
+        dict(comparison=""),
+        dict(evidence=" "),
+        dict(trial_value="original"),
+        dict(write_command="true"),
+    ):
+        result = await mcp_controller.dispatch(
+            "run_configuration_experiment", {**experiment, **patch}
+        )
+        assert "error" in result
+    assert mcp_controller.t["operation"] is None
 
 
 async def test_apply_configuration_keeps_strict_bash(mcp_controller, performance_target):

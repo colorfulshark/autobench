@@ -18,6 +18,7 @@ const tools = {
   build_deploy: "构建部署",
   prepare_benchmark: "准备测试环境",
   run_quick_check: "快速验证",
+  run_configuration_experiment: "配置对照实验",
   apply_configuration: "应用配置",
   start_benchmark: "正式测试",
   read: "读取文件",
@@ -234,6 +235,32 @@ function toolDetails(row, op) {
     detail.append(node("strong", "", title), pre);
   }
   block("命令", params.command);
+  if (op.tool === "run_configuration_experiment") {
+    block("两侧配置对比", params.comparison);
+    block("实测依据", params.evidence);
+    block("待验证假设", params.hypothesis);
+    block("预期变化和判断依据", params.expected_effect);
+    block("回读命令", params.inspect_command);
+    block("写入和恢复命令", params.write_command);
+    block("测量命令", params.measure_command);
+    for (const [key, label] of [
+      ["before", "原值预检"],
+      ["control", "对照组测量"],
+      ["control_check", "对照组回读"],
+      ["apply", "写入实验值 " + params.trial_value],
+      ["after", "实验值回读"],
+      ["trial", "实验组测量"],
+      ["trial_check", "实验组回读"],
+      ["restore", "恢复原值 " + params.original_value],
+      ["restore_check", "恢复后回读"],
+    ]) {
+      const step = op.result?.[key];
+      if (step) {
+        const suffix = step.truncated ? " · 输出已截断" : "";
+        block(label + " · 退出码 " + step.exit_code + suffix, step.output || "无输出");
+      }
+    }
+  }
   block("运行日志", logs.join("\n"));
   block("输出", op.result?.output || op.output);
   if (op.result?.truncated) detail.append("输出已截断");
@@ -263,18 +290,31 @@ function operation(row, task, item) {
   const query = queryInfo(event);
   const name = tools[op.tool] || op.tool || "操作记录";
   const purpose =
-    params.description || op.description || params.file_path || params.filePath || params.path;
+    params.description ||
+    params.hypothesis ||
+    op.description ||
+    params.file_path ||
+    params.filePath ||
+    params.path;
   const title = query?.title || [name, purpose].filter(Boolean).join(" · ");
   const details = query?.details || [params.system || params.software];
   const outcome = event.kind === "rejected" ? "rejected" : op.status;
+  const warning = outcome === "completed" && op.tool === "ssh_exec" && op.instruction;
+  if (op.tool === "run_configuration_experiment" && op.result) {
+    details.push(op.result.verified ? "已核验并恢复" : "实验无效");
+    if (op.result.restored === false) details.push("未确认恢复");
+  } else if (op.tool === "run_configuration_experiment" && outcome === "unknown") {
+    details.push("实验无效", "未确认恢复");
+  }
   const phase = steps.findLast((e) => e.body.phase)?.body.phase || op.phase;
   const pending =
     ["running", "pausing", "stopping"].includes(task.status) && (live || call.origin === "Harness");
-  const [label, tone] =
-    outcomes[outcome] ||
-    (pending
-      ? [operationPhases[phase] || (live ? "执行中" : "等待结果"), "active"]
-      : ["未记录结果", "neutral"]);
+  const [label, tone] = warning
+    ? ["需核查", "warning"]
+    : outcomes[outcome] ||
+      (pending
+        ? [operationPhases[phase] || (live ? "执行中" : "等待结果"), "active"]
+        : ["未记录结果", "neutral"]);
   const start = op.started || event.at;
   const elapsed = end && (op.started || event.kind === "tool") ? Math.max(0, end.at - start) : null;
   const duration = elapsed == null ? "" : elapsed < 1 ? "不到 1 秒" : Math.round(elapsed) + " 秒";
@@ -389,7 +429,7 @@ export function conversation(stream, runLink, statuses) {
           item.dataset.revision = revision;
         }
       }
-      if (end?.body.status === "completed") completed.push(item);
+      if (end?.body.status === "completed" && !end.body.instruction) completed.push(item);
       else {
         flush();
         visible.push(item);

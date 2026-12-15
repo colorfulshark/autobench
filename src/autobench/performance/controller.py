@@ -10,6 +10,7 @@ from autobench import services
 from autobench.errors import AutoBenchError, ConnectionLost, TargetMismatch, UncertainSubmission
 from autobench.performance import goals, harness, tool_policy
 from autobench.performance.actions import SYSTEM_OPERATIONS, method_info
+from autobench.performance.experiment import WRITE_ERROR, validate_experiment
 from autobench.performance.store import ACTIVE, scrub
 from autobench.storage import HISTORY_TERMINAL, FileLock, Store, private_dir
 
@@ -269,7 +270,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=6,
+            mcp_rules_version=7,
             progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
@@ -292,12 +293,13 @@ class Controller:
         else:
             text = "继续执行。"
             data = {k: v for k, v in state.items() if v != previous.get(k)}
-            if data.pop("mcp_rules_version", None):
+            rules_changed = data.pop("mcp_rules_version", None)
+            if rules_changed:
                 # Refresh the MCP rules once for sessions created before the upgrade.
                 data["updated_mcp_rules"] = harness.MCP_RULES
             if data.pop("progress_rules_version", None):
                 data["updated_progress_rules"] = harness.PROGRESS_RULES
-            if "phase" in data or "pending_assessment" in data:
+            if rules_changed or "phase" in data or "pending_assessment" in data:
                 data.update(
                     tool_policy.phase_context(t["phase"], bool(t.get("pending_assessment")))
                 )
@@ -716,7 +718,12 @@ class Controller:
         if name == "read_memory":
             return self.db.records(t["id"], "memory", p["after"], limit=12)
         if name == "write_memory":
+            if not p["text"].strip():
+                raise ValueError("请填写记忆内容")
             self.memory(p["category"], p["text"][:4000])
+            if p["category"] == "剖析证据":
+                t["experiments_since_profile"] = 0
+                self.db.save(t)
             return {"saved": True}
         if name == "get_performance_data":
             system = p["system"]
@@ -740,6 +747,10 @@ class Controller:
             return dict(run_id=data["run_id"], scores=scores, total=len(data["scores"]))
         if "system" in p and p["system"] not in spec.systems:
             raise ValueError("系统未获授权")
+        if name == "run_configuration_experiment":
+            if p.get("system", spec.target) != spec.target:
+                raise ValueError("配置实验只能在优化目标系统上执行")
+            validate_experiment(p)
         if "software" in p and p["software"] not in spec.software:
             raise ValueError("软件未获授权")
         recover = False
@@ -855,6 +866,41 @@ class Controller:
             self.sent_state = self.prompt_state()
         return self.operation_reply(op)
 
+    def record_experiment(self, op, result):
+        t = self.t
+        params = op["params"]
+        count = t.get("experiments_since_profile", 0) + 1
+        t["experiments_since_profile"] = count
+        note = dict(
+            operation_id=op["id"],
+            system=self.spec.target,
+            comparison=params["comparison"][:500],
+            hypothesis=params["hypothesis"][:500],
+            evidence=params["evidence"][:500],
+            expected_effect=params["expected_effect"][:500],
+            original_value=params["original_value"],
+            trial_value=params["trial_value"],
+            verified=result["verified"],
+            restored=result["restored"],
+        )
+        if result["verified"]:
+            for key in ("control", "trial"):
+                note[key] = self.clean(result[key]["output"])[:500]
+            op["instruction"] = (
+                "配置和恢复已核验。比较两组指标、波动和反例，记录实验结论，不能以单次结果认定根因。"
+            )
+        else:
+            note["error"] = op["instruction"] = result["error"]
+        if count >= 2:
+            op["instruction"] += (
+                f" 已连续进行 {count} 组配置实验。若结果不稳定或与预测矛盾，请停止扫参，"
+                "补做针对性 tracing 或 profiling 并用 write_memory 记录剖析证据。"
+            )
+        self.memory("配置实验", note)
+        if not result["verified"]:
+            op["result"] = self.clean(result)
+            raise ValueError(result["error"])
+
     async def operate(self, op, recover=False, params=None):
         t = self.t
         name = op["tool"]
@@ -891,6 +937,18 @@ class Controller:
             else:
                 system = p.get("system", self.spec.target)
                 result = await self.actions.remote(name, system, p, self.progress)
+                if name == "run_configuration_experiment":
+                    self.record_experiment(op, result)
+                if (
+                    name == "ssh_exec"
+                    and not result["exit_code"]
+                    and WRITE_ERROR.search(result["output"])
+                ):
+                    op["instruction"] = (
+                        "脚本退出码为 0，但输出包含疑似写入错误。先回读核对实际值，"
+                        "核验前不得采用实验结果。临时对照用 run_configuration_experiment。"
+                    )
+                    self.memory("失败经验", dict(operation_id=op["id"], reason=op["instruction"]))
                 if name == "switch_system" and t.get("system_recovery"):
                     result.update(
                         retry=t.pop("system_recovery"),
@@ -993,6 +1051,17 @@ class Controller:
             op.update(
                 status="unknown",
                 instruction="命令可能已执行，AutoBench 未重放。请先只读核实现状，再决定下一步，勿盲目重试。",
+            )
+        if (
+            name == "run_configuration_experiment"
+            and op.get("phase") == "executing"
+            and "result" not in op
+        ):
+            op["instruction"] = (
+                "配置实验中断，本组无效，恢复状态未确认。请先只读核对原值和现场，勿重放实验。"
+            )
+            self.memory(
+                "配置实验", dict(operation_id=op["id"], error=op["instruction"], verified=False)
             )
         self.memory("失败经验", dict(tool=name, reason=op["error"], status=op["status"]))
         # A failed boot transition requires reconciliation. Storage/controller

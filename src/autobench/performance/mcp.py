@@ -18,7 +18,8 @@ async def call(tool, params):
         reply = await reader.readline()
         if not reply:
             raise ConnectionError(
-                "AutoBench 连接中断，操作可能已提交。请核对任务并用原请求 ID 重试。"
+                "AutoBench 连接中断，操作可能已提交。先用 get_task_context 核对操作。"
+                "作业重试须复用原 request_id，其他操作先只读核实现场，勿直接重放。"
             )
         return reply.decode()
     finally:
@@ -80,6 +81,7 @@ async def ssh_exec(
     """Profile, trace or install tools. Briefly explain the purpose in Chinese in description.
     Runs in a fresh non-interactive Bash in the remote home directory. The shell exit status
     determines success. Use && for dependent commands or set -eo pipefail for strict execution.
+    Check intermediate errors. Use run_configuration_experiment for temporary tuning trials.
     No boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact."""
     return await call("ssh_exec", locals())
 
@@ -118,10 +120,40 @@ async def build_deploy(software: str, kernel: bool, request_id: str) -> str:
 
 
 @server.tool()
+async def run_configuration_experiment(
+    comparison: str,
+    evidence: str,
+    hypothesis: str,
+    expected_effect: str,
+    inspect_command: str,
+    original_value: str,
+    trial_value: str,
+    write_command: str,
+    measure_command: str,
+) -> str:
+    """Run one unofficial A/B pair on the optimization target under one lock.
+
+    In comparison, report both systems' effective settings or why comparison is unavailable.
+    Distinguish a measured difference from a deliberate perturbation to test a hypothesis.
+    Cite measured evidence and operation IDs, the causal hypothesis, the predicted metric
+    change and what would refute it. Use only reversible, non-secret, single settings.
+    inspect_command must print exactly one normalized value. Supply the observed original_value
+    and a distinct trial_value. write_command must set that setting from "$AUTOBENCH_VALUE"
+    for BOTH application and restoration. For sched/features write one feature token at a time.
+    measure_command runs unchanged on each side. Leave settings untouched, print concise metrics
+    and fail on errors.
+    AutoBench checks values before and after each sample and restores after attempting the change.
+    verified only confirms execution and readback. Repeat to check variance before concluding.
+    """
+    return await call("run_configuration_experiment", locals())
+
+
+@server.tool()
 async def apply_configuration(
     command: str, inspect_command: str, restore: str, verify_command: str | None = None
 ) -> str:
-    """Run read-only inspect_command, then command, then read-only verify_command (defaults
+    """Retain a change for retesting. Use run_configuration_experiment for temporary trials.
+    Run read-only inspect_command, then command, then read-only verify_command (defaults
     to inspect_command). Stop at any nonzero exit. For new files, report expected absence
     before applying and explicitly verify the new state afterwards. Only record restore."""
     return await call("apply_configuration", locals())
@@ -135,7 +167,10 @@ async def read_memory(after: int = 0) -> str:
 
 @server.tool()
 async def write_memory(
-    category: Literal["环境事实", "分析发现", "失败经验", "当前进度"], text: str
+    category: Literal[
+        "环境事实", "分析发现", "失败经验", "当前进度", "剖析证据", "待验证假设", "实验结论"
+    ],
+    text: str,
 ) -> str:
     """Save a compact, factual note and evidence references for future steps."""
     return await call("write_memory", locals())
