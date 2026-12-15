@@ -1,0 +1,4 @@
+# Test dependencies for the standalone remote-executor suite.
+# The remote helpers themselves (remote/remote_runner.py, remote/build_worker.py)
+# only need the Python 3.8+ standard library; this file is for the test runner.
+pytest>=8,<10
