@@ -105,9 +105,13 @@ describe('revisions and hypothesis links', () => {
     const journal = new JournalLike();
     const first = journal.add(HYPOTHESIS, '迁移成本过高', { system: TARGET });
     const evidence = journal.add('剖析证据', 'PERF 数据', { system: TARGET });
-    const trial = journal.add('配置实验', { operation_id: 'op-1', verified: true }, {
-      system: TARGET,
-    });
+    const trial = journal.add(
+      '配置实验',
+      { operation_id: 'op-1', verified: true },
+      {
+        system: TARGET,
+      },
+    );
     const memory = journal.memory();
     expect(memory.current.size).toBe(3);
     const key = first.memory_id as number;
@@ -132,7 +136,14 @@ describe('revisions and hypothesis links', () => {
     // The reviewed revision is the current one; the old one only shows in history.
     const after = new Memory([
       ...journal.records,
-      memoryRecord(5, { category: HYPOTHESIS, text: '迁移成本过高未获数据支持', memory_id: key, status: 'refuted', supersedes: key, system: TARGET }),
+      memoryRecord(5, {
+        category: HYPOTHESIS,
+        text: '迁移成本过高未获数据支持',
+        memory_id: key,
+        status: 'refuted',
+        supersedes: key,
+        system: TARGET,
+      }),
     ]);
     expect([...after.search({ status: 'pending' })]).toEqual([]);
     const history = [...after.search({ include_history: true, category: HYPOTHESIS })];
@@ -177,10 +188,14 @@ describe('revisions and hypothesis links', () => {
     // `memory_id` is stamped by Memory on construction; the creating row's seq is it.
     const key = 1;
     journal.add('剖析证据', 'PERF 数据', { system: TARGET, hypothesis_id: key });
-    journal.add('配置实验', { operation_id: 'op-1', verified: true }, {
-      system: TARGET,
-      hypothesis_id: key,
-    });
+    journal.add(
+      '配置实验',
+      { operation_id: 'op-1', verified: true },
+      {
+        system: TARGET,
+        hypothesis_id: key,
+      },
+    );
     journal.add(HYPOTHESIS, '迁移成本过高未获数据支持', {
       memory_id: key,
       status: 'refuted',
@@ -372,8 +387,10 @@ describe('focus and recovery', () => {
 
   it('shows the newest progress note and per-bucket evidence limits', () => {
     const journal = new JournalLike();
-    for (let index = 0; index < 5; index += 1) journal.add('剖析证据', `证据 ${index}`, { system: TARGET });
-    for (let index = 0; index < 5; index += 1) journal.add('实验结论', `结论 ${index}`, { system: TARGET });
+    for (let index = 0; index < 5; index += 1)
+      journal.add('剖析证据', `证据 ${index}`, { system: TARGET });
+    for (let index = 0; index < 5; index += 1)
+      journal.add('实验结论', `结论 ${index}`, { system: TARGET });
     for (let index = 0; index < 3; index += 1) journal.add(HYPOTHESIS, `假设 ${index}`);
     const rows = journal.memory().focus();
     expect(
@@ -431,7 +448,10 @@ describe('focus and recovery', () => {
     for (let index = 0; index < 3; index += 1) journal.add('失败经验', 'A', { system: TARGET });
     for (let index = 0; index < 5; index += 1) journal.add('失败经验', 'B', { system: TARGET });
     journal.add('失败经验', 'C', { system: TARGET });
-    const failures = journal.memory().focus().filter((row) => row.body.category === '失败经验');
+    const failures = journal
+      .memory()
+      .focus()
+      .filter((row) => row.body.category === '失败经验');
     expect(failures).toHaveLength(2);
     // The last recorded failure is always kept, plus the most frequent summary;
     // the returned selection is ordered by journal position like Python's
@@ -461,5 +481,26 @@ describe('focus and recovery', () => {
     expect(recovery.memory.map((note) => note.category)).toEqual(['分析发现', '失败经验']);
     expect(recovery.memory[1]!.occurrences).toBe(1);
     expect(recovery.memory_summary['失败记录数']).toBe(1);
+  });
+});
+
+describe('Python slicing and truthiness parity', () => {
+  it('truncates by code points, not UTF-16 units', () => {
+    const memory = new JournalLike().memory();
+    // 4001 emoji are 4001 Python characters but 8002 UTF-16 units; the limit is
+    // 4000 characters, so exactly one emoji is dropped.
+    const note = write(memory, '分析发现', '😀'.repeat(4001));
+    expect(note.text).toBe('😀'.repeat(4000));
+    const journal = new JournalLike();
+    journal.add('分析发现', '😀'.repeat(200));
+    const summary = journal.memory().summary()['分析发现'] as Record<string, unknown>;
+    expect([...(summary.excerpt as string)]).toHaveLength(180);
+  });
+
+  it('treats an empty system string like an omitted one', () => {
+    const memory = new JournalLike().memory();
+    const note = write(memory, '分析发现', '没有系统', { system: '' });
+    expect('system' in note).toBe(false);
+    expect(memory.search({ system: '' })).toEqual([]);
   });
 });

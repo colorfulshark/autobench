@@ -57,12 +57,21 @@ function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
+/** Slice by code points, matching Python `str` slicing. */
+function truncate(value: string, limit: number): string {
+  const characters = [...value];
+  return characters.length <= limit ? value : characters.slice(0, limit).join('');
+}
+
 /**
  * Record an operation that needs review, or update the retry it replaces.
  * Only scrubbed operation data is stored; a linked retry replaces its
  * predecessor so the pending list always has one item per investigation.
  */
-export function track(task: DiagnosticTask, operation: DiagnosticOperation): DiagnosticItem | undefined {
+export function track(
+  task: DiagnosticTask,
+  operation: DiagnosticOperation,
+): DiagnosticItem | undefined {
   const params = operation.params;
   const result = operation.result ?? {};
   const previous = text(params.retry_of) || null;
@@ -82,7 +91,7 @@ export function track(task: DiagnosticTask, operation: DiagnosticOperation): Dia
     operation_id: operation.id,
     system: text(params.system),
     description:
-      oldItem.description || text(params.description).trim().slice(0, 200) || '远程命令',
+      oldItem.description || truncate(text(params.description).trim(), 200) || '远程命令',
     attempts: (oldItem.attempts ?? 0) + 1,
     status: 'failed',
   };
@@ -101,7 +110,7 @@ export function track(task: DiagnosticTask, operation: DiagnosticOperation): Dia
       item.status = operation.status;
       item.error = operation.error;
       const last = tail[tail.length - 1];
-      item.detail = last ? last.slice(0, 400) : '';
+      item.detail = last ? truncate(last, 400) : '';
     }
     operation.instruction =
       (warning ?? '') +
@@ -130,22 +139,18 @@ export function resolve(
     throw new Error('须先通过 ssh_exec(retry_of=...) 修正并成功重试，再核验采集结果');
   }
   if (outcome === 'deferred') {
-    item.deferred_reason = reason.trim().slice(0, 1000);
+    item.deferred_reason = truncate(reason.trim(), 1000);
   } else {
     delete task.pending_diagnostics?.[operationId];
   }
-  return { ...item, outcome, reason: reason.trim().slice(0, 1000) };
+  return { ...item, outcome, reason: truncate(reason.trim(), 1000) };
 }
 
 /**
  * Review work on the same machine before switching away or forcing a reboot.
  * Only diagnostics belonging to the machines being left are blocking.
  */
-export function checkSwitch(
-  task: DiagnosticTask,
-  systems: string[],
-  reboot = false,
-): void {
+export function checkSwitch(task: DiagnosticTask, systems: string[], reboot = false): void {
   for (const system of systems) {
     for (const item of pending(task)) {
       const source = item.system;

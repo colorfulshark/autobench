@@ -20,6 +20,8 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import {
   ACTIVE,
@@ -140,13 +142,15 @@ describe('settings', () => {
 describe('scrub', () => {
   it('redacts secrets, bearer tokens and private key blocks', () => {
     // Assertion copied from tests/test_performance.py::test_goal_privacy_and_authorization.
-    expect(scrub('password=secret\nBearer abc\nprivate', ['private']).match(/已隐藏/g)).toHaveLength(3);
+    expect(
+      scrub('password=secret\nBearer abc\nprivate', ['private']).match(/已隐藏/g),
+    ).toHaveLength(3);
     expect(scrub('password=secret\nBearer abc\nprivate', ['private'])).toBe(
       'password=[已隐藏]\nBearer [已隐藏]\n[已隐藏]',
     );
-    expect(
-      scrub('-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----'),
-    ).toBe('[已隐藏]');
+    expect(scrub('-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----')).toBe(
+      '[已隐藏]',
+    );
     // An unterminated block is redacted to the end of the string.
     expect(scrub('-----BEGIN OPENSSH PRIVATE KEY-----\nabc')).toBe('[已隐藏]');
     expect(scrub('Authorization: Bearer abc')).toBe('Authorization: [已隐藏]');
@@ -225,9 +229,9 @@ describe('journal schema', () => {
         const info = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
         expect(info.map((column) => column.name)).toEqual(columns);
       }
-      const index = db
-        .prepare("SELECT sql FROM sqlite_master WHERE name='by_task'")
-        .get() as { sql: string };
+      const index = db.prepare("SELECT sql FROM sqlite_master WHERE name='by_task'").get() as {
+        sql: string;
+      };
       expect(index.sql.replace(/\s+/g, ' ')).toContain('CREATE INDEX by_task ON records(task,seq)');
     } finally {
       db.close();
@@ -236,9 +240,7 @@ describe('journal schema', () => {
 
   it('refuses to open a missing database read-only and rejects symlinked roots', async () => {
     const fixture = await performanceFixture();
-    expect(() => new Journal(fixture.stateDir, { create: false })).toThrow(
-      '未找到性能工程数据库',
-    );
+    expect(() => new Journal(fixture.stateDir, { create: false })).toThrow('未找到性能工程数据库');
     const root = path.join(fixture.stateDir, 'performance');
     mkdirSync(root, { recursive: true });
     const target = path.join(fixture.directory, 'elsewhere');
@@ -386,10 +388,16 @@ describe('records', () => {
     const all = journal.records(task.id, { kind: 'log' });
     expect(all.map((row) => row.body)).toEqual([0, 1, 2, 3, 4]);
     expect(all.map((row) => row.seq)).toEqual([...all.map((row) => row.seq)].sort((a, b) => a - b));
-    expect(journal.records(task.id, { kind: 'log', after: all[2]!.seq }).map((row) => row.body)).toEqual([3, 4]);
-    expect(journal.records(task.id, { kind: 'log', limit: 2, latest: true }).map((row) => row.body)).toEqual([3, 4]);
     expect(
-      journal.records(task.id, { kind: 'log', before: all[3]!.seq, limit: 10 }).map((row) => row.body),
+      journal.records(task.id, { kind: 'log', after: all[2]!.seq }).map((row) => row.body),
+    ).toEqual([3, 4]);
+    expect(
+      journal.records(task.id, { kind: 'log', limit: 2, latest: true }).map((row) => row.body),
+    ).toEqual([3, 4]);
+    expect(
+      journal
+        .records(task.id, { kind: 'log', before: all[3]!.seq, limit: 10 })
+        .map((row) => row.body),
     ).toEqual([0, 1, 2]);
     expect(journal.records(task.id, { kind: 'log', after: all[4]!.seq })).toEqual([]);
     expect(journal.records(task.id, { after: 0, limit: -1 })).toHaveLength(7);
@@ -401,9 +409,9 @@ describe('records', () => {
     journal.record(task, 'prompt', { text: 'a long prompt', reasons: ['initial'] });
     journal.record(task, 'agent', 'reply');
     expect(
-      journal.records(task.id, { prompt_summary: true, after: journal.records(task.id)[1]!.seq }).map(
-        (row) => row.body,
-      ),
+      journal
+        .records(task.id, { prompt_summary: true, after: journal.records(task.id)[1]!.seq })
+        .map((row) => row.body),
     ).toEqual([{ reasons: ['initial'] }, 'reply']);
     expect(journal.records(task.id, { kind: 'prompt' }).map((row) => row.body)).toEqual([
       { text: 'a long prompt', reasons: ['initial'] },
@@ -561,9 +569,9 @@ describe('delete', () => {
     // Replace the real directory with a symlink to an unrelated one.
     rmSync(root, { recursive: true, force: true });
     symlinkSync(elsewhere, root);
-    await expect(journal.delete(key, '/project/project.yaml', task.updated!)).rejects.toBeInstanceOf(
-      JournalPermissionError,
-    );
+    await expect(
+      journal.delete(key, '/project/project.yaml', task.updated!),
+    ).rejects.toBeInstanceOf(JournalPermissionError);
     expect(existsSync(elsewhere)).toBe(true);
   });
 
@@ -769,6 +777,193 @@ describe('journal internals used by the controller', () => {
     const after = lstatSync(journal.path);
     expect(after.mtimeMs).toBeCloseTo(past.getTime(), -2);
     expect(readFileSync(journal.path).length).toBe(before);
+  });
+});
+
+describe('Python parity', () => {
+  const python = '/home/rwang/upstream/autobench/.venv/bin/python';
+  const sourceRoot = '/home/rwang/upstream/autobench/src';
+  const available = existsSync(python);
+
+  /** Run one expression against the checked-out Python implementation. */
+  async function pythonJson(script: string): Promise<unknown> {
+    const { stdout } = await promisify(execFile)(
+      python,
+      [
+        '-c',
+        'import sys, json\n' +
+          `sys.path.insert(0, ${JSON.stringify(sourceRoot)})\n` +
+          'from autobench.performance.store import Journal, Settings, scrub, sensitive_env\n' +
+          script,
+      ],
+      { maxBuffer: 4 * 1024 * 1024 },
+    );
+    return JSON.parse(stdout);
+  }
+
+  it.skipIf(!available)('scrubs exactly like the Python implementation', async () => {
+    const cases = [
+      'password=secret\nBearer abc\nprivate',
+      'PASSWORD: x\nnext',
+      'my_token = abc',
+      'api-key: 123',
+      'api_key="quoted"\nmore',
+      'Secret : s',
+      'authorization: Basic xyz',
+      'Bearer\nnext',
+      'prefixBearer tok',
+      'user-passwording=1',
+      '-----BEGIN PRIVATE KEY-----\nA\nB\n-----END PRIVATE KEY-----\ntail',
+      '-----BEGIN X-----\nno end',
+      'x api-key=y trailing',
+      'TOKEN',
+      'a=1&token=abc',
+      'plain text 中文',
+    ];
+    const expected = (await pythonJson(
+      `cases = ${JSON.stringify(cases)}\nprint(json.dumps([scrub(c, ["private"]) for c in cases]))`,
+    )) as string[];
+    expect(cases.map((value) => scrub(value, ['private']))).toEqual(expected);
+  });
+
+  it.skipIf(!available)('accepts and normalises the same base URLs', async () => {
+    const cases = [
+      'https://api.deepseek.com/anthropic',
+      'http://127.0.0.1:8080',
+      'https://example.invalid/',
+      'https://example.invalid//',
+      'ftp://example.invalid',
+      'https://user:pass@example.invalid',
+      'https://example.invalid?q=1',
+      'https://example.invalid#f',
+      'not-a-url',
+      '/relative',
+      'https://',
+      'https://[::1]:8080/',
+      'HTTP://EXAMPLE.invalid/Path',
+      'https://example.invalid:abc',
+      '//example.invalid',
+      'https://example.invalid/path/',
+    ];
+    const expected = (await pythonJson(
+      `cases = ${JSON.stringify(cases)}\n` +
+        'out = []\n' +
+        'for value in cases:\n' +
+        '    try:\n' +
+        '        out.append(Settings(base_url=value).base_url)\n' +
+        '    except Exception:\n' +
+        '        out.append(None)\n' +
+        'print(json.dumps(out))',
+    )) as Array<string | null>;
+    const actual = cases.map((value) => {
+      try {
+        return new Settings({ base_url: value }).base_url;
+      } catch {
+        return null;
+      }
+    });
+    expect(actual).toEqual(expected);
+  });
+
+  it.skipIf(!available)('classifies sensitive environment entries identically', async () => {
+    const pairs: Array<[string, string]> = [
+      ['DB_PASSWORD', 'x'],
+      ['API_TOKEN', 'x'],
+      ['PUBLIC', 'x'],
+      ['URL', 'http://u:p@h'],
+      ['QUERY', 'https://h/x?token=x'],
+      ['ANY', 'password=hidden'],
+      ['AUTH', 'y'],
+      ['COOKIE', 'z'],
+      ['SHARED', 'benchmark'],
+      ['HTTP_PROXY', 'socks5://proxy:1080'],
+      ['SSH_KEY', 'x'],
+    ];
+    const expected = (await pythonJson(
+      `pairs = ${JSON.stringify(pairs)}\n` +
+        'print(json.dumps([bool(sensitive_env(n, v)) for n, v in pairs]))',
+    )) as boolean[];
+    expect(pairs.map(([name, value]) => sensitiveEnv(name, value))).toEqual(expected);
+  });
+
+  it.skipIf(!available)('shares the journal database with the Python controller', async () => {
+    const journal = performanceFixtureJournal();
+    journal.settings(new Settings({ api_key: 'fixture-key', reasoning_effort: 'max' }), {
+      save: true,
+    });
+    const task = journal.new(taskSpec() as never, 'digest');
+    task.status = 'paused';
+    task.iteration = 2;
+    journal.save(task, 'state', '暂停');
+    journal.record(task, 'memory', { category: '分析发现', text: '瓶颈在文件复制' });
+    journal.record(task, 'tool', {
+      id: 'op-1',
+      tool: 'ssh_exec',
+      status: 'completed',
+      params: { system: 'host1/os2', command: 'true' },
+    });
+    const script = [
+      'from pathlib import Path',
+      `j = Journal(Path(${JSON.stringify(journal.state)}))`,
+      'print(json.dumps({',
+      '  "settings": j.settings().model_dump(),',
+      `  "task": j.load(${JSON.stringify(task.id)}),`,
+      `  "records": j.records(${JSON.stringify(task.id)}),`,
+      `  "operation": j.operation(${JSON.stringify(task.id)}, operation_id="op-1"),`,
+      `  "memory": [n["text"] for n in j.memory(${JSON.stringify(task.id)}).recovery()["memory"]],`,
+      '}))',
+    ].join('\n');
+    const output = (await pythonJson(script)) as {
+      settings: Record<string, unknown>;
+      task: Record<string, unknown>;
+      records: Array<Record<string, unknown>>;
+      operation: Record<string, unknown>;
+      memory: string[];
+    };
+    expect(output.settings).toEqual({
+      base_url: 'https://api.deepseek.com/anthropic',
+      model: 'deepseek-v4-flash',
+      reasoning_effort: 'max',
+      api_key: 'fixture-key',
+    });
+    expect(output.task).toMatchObject({
+      id: task.id,
+      status: 'paused',
+      iteration: 2,
+      digest: 'digest',
+      harness_profile: 'sdk-preset',
+    });
+    expect(output.task.spec).toEqual(taskSpec());
+    // No context in the spec, so only the goal note is written by `new()`.
+    expect(output.records.map((row) => row.kind)).toEqual([
+      'state',
+      'memory',
+      'state',
+      'memory',
+      'tool',
+    ]);
+    expect(output.operation).toEqual({
+      id: 'op-1',
+      tool: 'ssh_exec',
+      status: 'completed',
+      params: { system: 'host1/os2', command: 'true' },
+    });
+    expect(output.memory).toEqual(['瓶颈在文件复制']);
+
+    // A task deleted from Node is gone for Python too, with no orphan records.
+    await journal.delete(task.id, '/project/project.yaml', journal.load(task.id).updated!);
+    const remainingScript = [
+      'from pathlib import Path',
+      `j = Journal(Path(${JSON.stringify(journal.state)}))`,
+      `print(json.dumps({"records": j.records(${JSON.stringify(task.id)}),`,
+      '  "tasks": j.tasks("/project/project.yaml")}))',
+    ].join('\n');
+    const remaining = (await pythonJson(remainingScript)) as {
+      records: unknown[];
+      tasks: unknown[];
+    };
+    expect(remaining.records).toEqual([]);
+    expect(remaining.tasks).toEqual([]);
   });
 });
 

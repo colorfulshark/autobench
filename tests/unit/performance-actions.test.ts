@@ -42,7 +42,16 @@ import {
   type ExperimentStepResult,
 } from '../../src/performance/experiment.js';
 import { ASSESSMENT, GUIDANCE, TOOLS, phaseContext } from '../../src/performance/tool-policy.js';
-import { subset, validateTaskSpec, type GoalDeps } from '../../src/performance/goals.js';
+import {
+  collect,
+  groupIdentity,
+  subset,
+  validateTaskSpec,
+  type CollectStore,
+  type GoalDeps,
+  type ReportGroup,
+  type RoundProfile,
+} from '../../src/performance/goals.js';
 import { scrub } from '../../src/performance/store.js';
 import { performanceFixture, SYSTEMS, TARGET } from '../helpers/performance-data-fixtures.js';
 
@@ -119,11 +128,15 @@ describe('task spec validation', () => {
   });
 
   it('rejects duplicates, unknown fields and malformed values', () => {
-    expect(() => validateTaskSpec({ ...base, systems: [TARGET, TARGET] })).toThrow('系统或软件重复');
+    expect(() => validateTaskSpec({ ...base, systems: [TARGET, TARGET] })).toThrow(
+      '系统或软件重复',
+    );
     expect(() => validateTaskSpec({ ...base, extra: 1 })).toThrow(
       'Extra inputs are not permitted: extra',
     );
-    expect(() => validateTaskSpec({ ...base, revision: 'xyz' })).toThrow('String should match pattern');
+    expect(() => validateTaskSpec({ ...base, revision: 'xyz' })).toThrow(
+      'String should match pattern',
+    );
     expect(() => validateTaskSpec({ ...base, initial: 'not-a-run' })).toThrow(
       'String should match pattern',
     );
@@ -246,14 +259,12 @@ describe('Actions metadata', () => {
     // to `scrub` are removed by the controller's `clean()` before a reply is
     // recorded or returned, which the Python test asserts on the dispatch reply.
     const serialized = JSON.stringify(
-      scrub([other, target], ['fixture-secret', 'example-token', 'example-password', 'example-proxy']),
+      scrub(
+        [other, target],
+        ['fixture-secret', 'example-token', 'example-password', 'example-proxy'],
+      ),
     );
-    for (const secret of [
-      'fixture-secret',
-      'example-token',
-      'example-password',
-      'example-proxy',
-    ]) {
+    for (const secret of ['fixture-secret', 'example-token', 'example-password', 'example-proxy']) {
       expect(serialized).not.toContain(secret);
     }
     expect('cwd' in other).toBe(false);
@@ -311,9 +322,9 @@ describe('Actions metadata', () => {
   it('rejects remote operations that are not system tools', async () => {
     const fixture = await performanceFixture();
     const actions = fixtureActions(fixture);
-    await expect(
-      actions.remote('start_benchmark', TARGET, {}, () => undefined),
-    ).rejects.toThrow('此工具不执行远程操作');
+    await expect(actions.remote('start_benchmark', TARGET, {}, () => undefined)).rejects.toThrow(
+      '此工具不执行远程操作',
+    );
   });
 });
 
@@ -398,8 +409,11 @@ describe('Actions.remote command semantics', () => {
       write_command: 'echo "$AUTOBENCH_VALUE" > setting',
       measure_command: 'cat setting >> samples; cat setting; echo fixture-secret',
     };
-    const reply = await actions.remote('run_configuration_experiment', TARGET, params, () =>
-      undefined,
+    const reply = await actions.remote(
+      'run_configuration_experiment',
+      TARGET,
+      params,
+      () => undefined,
     );
     expect(reply.verified).toBe(true);
     expect(reply.restored).toBe(true);
@@ -485,11 +499,20 @@ describe('diagnostics tracking', () => {
     const op = operation({
       id: 'op-2',
       status: 'completed',
-      params: { system: TARGET, command: 'python3 fixed.py', retry_of: 'op-1', description: '采集调度域计数器' },
+      params: {
+        system: TARGET,
+        command: 'python3 fixed.py',
+        retry_of: 'op-1',
+        description: '采集调度域计数器',
+      },
       result: { exit_code: 0, output: '[9, 17]\n', truncated: false },
     });
     const item = track(task, op);
-    expect(item).toMatchObject({ status: 'needs_review', attempts: 2, description: '采集调度域计数器' });
+    expect(item).toMatchObject({
+      status: 'needs_review',
+      attempts: 2,
+      description: '采集调度域计数器',
+    });
     expect(op.instruction).toContain('resolve_diagnostic(verified)');
     expect(pending(task)).toEqual([item]);
   });
@@ -505,7 +528,10 @@ describe('diagnostics tracking', () => {
         result: { exit_code: 0, output: '', truncated: true },
       }),
     );
-    expect(truncated).toMatchObject({ status: 'suspect', error: '重试输出被截断，无法确认采集完整' });
+    expect(truncated).toMatchObject({
+      status: 'suspect',
+      error: '重试输出被截断，无法确认采集完整',
+    });
     const warned = track(
       task,
       operation({
@@ -542,6 +568,17 @@ describe('diagnostics tracking', () => {
     expect(() => resolve(task, 'op-1', 'abandoned', 'again')).toThrow(
       '未知或已处理的诊断，请用 get_task_context 核对 pending_diagnostics 的最新 operation_id',
     );
+  });
+
+  it('truncates long descriptions and reasons by code points', () => {
+    const task: DiagnosticTask = {};
+    const op = operation();
+    (op.params as Record<string, unknown>).description = '😀'.repeat(300);
+    const item = track(task, op)!;
+    expect([...item.description]).toHaveLength(200);
+    const resolved = resolve(task, op.id, 'deferred', '😀'.repeat(1500));
+    expect([...(resolved.deferred_reason as string)]).toHaveLength(1000);
+    expect([...(resolved.reason as string)]).toHaveLength(1000);
   });
 
   it('blocks switching away from unresolved diagnostics on the same machine', () => {
@@ -651,26 +688,23 @@ describe('experiment validation and execution', () => {
       false,
       'candidate',
     ],
-  ])(
-    'reports the failing stage %s',
-    async (stage, patch, samples, restored, finalSetting) => {
-      const directory = mkdtempSync(path.join(tmpdir(), 'autobench-experiment-'));
-      writeFileSync(path.join(directory, 'setting'), 'original\n');
-      const params = { ...valid, ...patch };
-      const result = await runExperiment(params, fakeRunner(directory));
-      expect(result.verified).toBe(false);
-      expect(result.restored).toBe(restored);
-      expect(String(result.error)).toContain(stage);
-      const sampleFile = path.join(directory, 'samples');
-      const lines = existsSync(sampleFile)
-        ? readFileSync(sampleFile, 'utf8')
-            .split('\n')
-            .filter((line) => line !== '')
-        : [];
-      expect(lines).toEqual(samples);
-      expect(readFileSync(path.join(directory, 'setting'), 'utf8').trim()).toBe(finalSetting);
-    },
-  );
+  ])('reports the failing stage %s', async (stage, patch, samples, restored, finalSetting) => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'autobench-experiment-'));
+    writeFileSync(path.join(directory, 'setting'), 'original\n');
+    const params = { ...valid, ...patch };
+    const result = await runExperiment(params, fakeRunner(directory));
+    expect(result.verified).toBe(false);
+    expect(result.restored).toBe(restored);
+    expect(String(result.error)).toContain(stage);
+    const sampleFile = path.join(directory, 'samples');
+    const lines = existsSync(sampleFile)
+      ? readFileSync(sampleFile, 'utf8')
+          .split('\n')
+          .filter((line) => line !== '')
+      : [];
+    expect(lines).toEqual(samples);
+    expect(readFileSync(path.join(directory, 'setting'), 'utf8').trim()).toBe(finalSetting);
+  });
 });
 
 /* ---------------------------------------------------------------- helpers */
@@ -766,5 +800,386 @@ function fakeDeps(cwd: string): ActionDeps {
   };
 }
 
-/** Keep the GoalDeps type exported through this module for the collect tests. */
-export type { GoalDeps };
+describe('goals.collect', () => {
+  interface FakeJob {
+    id: string;
+    machine: string;
+    system: string;
+    benchmark: string;
+    repetition: number;
+    status: string;
+    details: Record<string, unknown>;
+  }
+
+  function fakeStore(
+    status: string,
+    jobs: FakeJob[],
+    options: { config?: unknown } = {},
+  ): CollectStore {
+    return {
+      run: () => ({ status }),
+      config: () => (options.config ?? {}) as never,
+      jobs: () => jobs as never,
+      resultDirectory: () => '/results/run',
+      runLock: async () => ({ release: async () => undefined }),
+    };
+  }
+
+  function deps(options: {
+    expected: Map<string, string>;
+    actual?: Map<string, string>;
+    groups?: ReportGroup[];
+    rounds?: Record<string, Map<number, RoundProfile>>;
+  }): GoalDeps {
+    return {
+      groupFingerprints: (_config, sourceKey) =>
+        sourceKey === 'current' ? options.expected : (options.actual ?? options.expected),
+      reportGroups: () => options.groups ?? [],
+      readRound: (_root, relative, readOptions) => {
+        const key = `${relative}:${readOptions.metric}`;
+        return options.rounds?.[key] ?? new Map<number, RoundProfile>();
+      },
+      meanScore: (values) => values.reduce((sum, value) => sum + value, 0) / values.length,
+      medianScore: (values) => {
+        const ordered = [...values].sort((left, right) => left - right);
+        const middle = Math.floor(ordered.length / 2);
+        return ordered.length % 2
+          ? ordered[middle]!
+          : (ordered[middle - 1]! + ordered[middle]!) / 2;
+      },
+    };
+  }
+
+  function job(overrides: Partial<FakeJob> = {}): FakeJob {
+    return {
+      id: 'job-1',
+      machine: 'host1',
+      system: 'os2',
+      benchmark: 'ub',
+      repetition: 1,
+      status: 'succeeded',
+      details: {},
+      ...overrides,
+    };
+  }
+
+  it('keys groups the same way as the history fingerprint map', async () => {
+    // `core/history.groupKeyId` joins with NUL, so its fingerprint map can be
+    // passed straight to `GoalDeps.groupFingerprints`.
+    expect(groupIdentity('host1', 'os2', 'ub')).toBe('host1\u0000os2\u0000ub');
+    const { groupKeyId } = await import('../../src/core/history/index.js');
+    expect(groupIdentity('host1', 'os2', 'ub')).toBe(groupKeyId(['host1', 'os2', 'ub']));
+  });
+
+  it('rejects runs that have not finished', async () => {
+    const fixture = await performanceFixture();
+    for (const status of ['pending', 'running', 'paused']) {
+      await expect(
+        collect(
+          fixture.config,
+          '2024-01-02_03-04-05',
+          fakeStore(status, []),
+          deps({ expected: new Map() }),
+        ),
+      ).rejects.toThrow('请选择已结束的运行记录');
+    }
+  });
+
+  it('collects index and result scores with mean and median', async () => {
+    const fixture = await performanceFixture();
+    const identity = groupIdentity('host1', 'os2', 'ub');
+    const expected = new Map([[identity, 'fp-current']]);
+    const groups: ReportGroup[] = [
+      {
+        key: 'host1/os2/ub',
+        label: 'host1 / os2 / ub',
+        group: [[job() as never, 'host1/os2/ub/round-001']],
+      },
+    ];
+    const rounds = {
+      'host1/os2/ub/round-001:index': new Map([
+        [1, { tests: { fstime: 100, 'system call': 200 }, total: 150, partial: false }],
+      ]),
+      'host1/os2/ub/round-001:result': new Map([
+        [1, { tests: { fstime: 10, 'system call': 20 }, total: 15, partial: false }],
+      ]),
+    };
+    const collected = await collect(
+      fixture.config,
+      '2024-01-02_03-04-05',
+      fakeStore('succeeded', [job() as never], { config: fixture.config as never }),
+      deps({ expected, groups, rounds }),
+    );
+    expect(Object.keys(collected)).toEqual(['host1/os2']);
+    const group = collected['host1/os2']!;
+    expect(group).toMatchObject({ run_id: '2024-01-02_03-04-05', group: 'host1/os2/ub' });
+    // The synthetic `test: null` row carries the total; the others carry each test.
+    const total = group.scores.find((score) => score.test === null && score.metric === 'index');
+    expect(total).toMatchObject({
+      copies: 1,
+      partial: false,
+      samples: [150],
+      mean: 150,
+      median: 150,
+      scope: ['fstime', 'system call'],
+    });
+    const single = group.scores.find(
+      (score) => score.test === 'fstime' && score.metric === 'result',
+    );
+    expect(single).toMatchObject({ samples: [10], mean: 10, median: 10, scope: ['fstime'] });
+    expect(group.scores).toHaveLength(5);
+  });
+
+  it('skips groups whose fingerprints or repetitions do not match', async () => {
+    const fixture = await performanceFixture();
+    const identity = groupIdentity('host1', 'os2', 'ub');
+    const groups: ReportGroup[] = [
+      { key: 'host1/os2/ub', label: 'host1 / os2 / ub', group: [[job() as never, 'round']] },
+    ];
+    const rounds = {
+      'round:index': new Map([[1, { tests: {}, total: 100, partial: false }]]),
+      'round:result': new Map([[1, { tests: {}, total: 100, partial: false }]]),
+    };
+    // Unknown identity is never collected.
+    expect(
+      await collect(
+        fixture.config,
+        '2024-01-02_03-04-05',
+        fakeStore('succeeded', [job() as never], { config: fixture.config as never }),
+        deps({ expected: new Map(), groups, rounds }),
+      ),
+    ).toEqual({});
+    // A mismatching frozen fingerprint is excluded.
+    expect(
+      await collect(
+        fixture.config,
+        '2024-01-02_03-04-05',
+        fakeStore('succeeded', [job() as never], { config: fixture.config as never }),
+        deps({
+          expected: new Map([[identity, 'expected']]),
+          actual: new Map([[identity, 'actual']]),
+          groups,
+          rounds,
+        }),
+      ),
+    ).toEqual({});
+    // A failed job is excluded even when the fingerprint matches.
+    expect(
+      await collect(
+        fixture.config,
+        '2024-01-02_03-04-05',
+        fakeStore('succeeded', [job({ status: 'failed' }) as never], {
+          config: fixture.config as never,
+        }),
+        deps({
+          expected: new Map([[identity, 'expected']]),
+          actual: new Map([[identity, 'expected']]),
+          groups: [
+            {
+              key: 'host1/os2/ub',
+              label: 'host1 / os2 / ub',
+              group: [[job({ status: 'failed' }) as never, 'round']],
+            },
+          ],
+          rounds,
+        }),
+      ),
+    ).toEqual({});
+  });
+
+  it('uses the job fingerprint for merged snapshots and enforces repetitions', async () => {
+    const fixture = await performanceFixture();
+    const identity = groupIdentity('host1', 'os2', 'ub');
+    const groups: ReportGroup[] = [
+      {
+        key: 'host1/os2/ub',
+        label: 'host1 / os2 / ub',
+        group: [[job({ details: { group_fingerprint: 'fp' } }) as never, 'round']],
+      },
+    ];
+    const rounds = {
+      'round:index': new Map([[1, { tests: {}, total: 100, partial: false }]]),
+      'round:result': new Map([[1, { tests: {}, total: 100, partial: false }]]),
+    };
+    // A merged run has no frozen config; the stored job fingerprint is compared.
+    const merged = await collect(
+      fixture.config,
+      '2024-01-02_03-04-05',
+      fakeStore('merged', [job({ details: { group_fingerprint: 'fp' } }) as never]),
+      deps({ expected: new Map([[identity, 'fp']]), groups, rounds }),
+    );
+    expect(Object.keys(merged)).toEqual(['host1/os2']);
+    expect(merged['host1/os2']!.group).toBe('host1/os2/ub');
+    // Requiring more repetitions than the group has excludes it.
+    const config = structuredClone(fixture.config);
+    config.benchmarks[0]!.repetitions = 2;
+    expect(
+      await collect(
+        config,
+        '2024-01-02_03-04-05',
+        fakeStore('merged', [job({ details: { group_fingerprint: 'fp' } }) as never]),
+        deps({ expected: new Map([[identity, 'fp']]), groups, rounds }),
+      ),
+    ).toEqual({});
+  });
+
+  it('releases the run lock even when collection fails', async () => {
+    const fixture = await performanceFixture();
+    let released = false;
+    const store: CollectStore = {
+      run: () => ({ status: 'succeeded' }),
+      config: () => fixture.config as never,
+      jobs: () => [],
+      resultDirectory: () => '/results',
+      runLock: async () => ({
+        release: async () => {
+          released = true;
+        },
+      }),
+    };
+    const throwing: GoalDeps = {
+      ...deps({ expected: new Map() }),
+      groupFingerprints: () => {
+        throw new Error('boom');
+      },
+    };
+    await expect(collect(fixture.config, '2024-01-02_03-04-05', store, throwing)).rejects.toThrow(
+      'boom',
+    );
+    expect(released).toBe(true);
+  });
+});
+
+describe('Actions.build dependency wiring', () => {
+  it('forwards the build pipeline contract with auto_switch forced on', async () => {
+    const fixture = await performanceFixture();
+    const source = path.join(fixture.directory, 'software');
+    mkdirSync(source, { recursive: true });
+    const seen: {
+      remote: RemoteBuildOptions | null;
+      built: { root: string; runId: string } | null;
+      execute: BuildDeployOptions | null;
+    } = { remote: null, built: null, execute: null };
+    const deps: ActionDeps = {
+      ...fakeDeps(fixture.directory),
+      createRemoteBuild(options) {
+        seen.remote = options;
+        // The returned handle is what `build()` mutates on resume.
+        seen.built = { root: '/remote/builds/run', runId: options.runId };
+        return seen.built;
+      },
+      async executeBuildDeploy(options) {
+        seen.execute = options;
+      },
+    };
+    const actions = new Actions(
+      path.join(fixture.stateDir, 'performance', 'task'),
+      fixture.config,
+      {
+        software: [
+          {
+            name: 'lib',
+            source_dir: source,
+            machine: 'host1',
+            system: 'os2',
+            builder: 'builder1',
+            sync_method: 'git',
+            excludes: [],
+            build_command: 'make',
+            deploy_files: [],
+            deploy_command: 'true',
+            auto_switch: false,
+          },
+        ],
+        builders: [
+          {
+            name: 'builder1',
+            ssh: {
+              host: 'builder.example',
+              port: 22,
+              username: 'bench',
+              password: null,
+              client_keys: [],
+              agent: false,
+              verify_host_key: true,
+              known_hosts: '/tmp/known_hosts',
+              host_key_alias: null,
+              proxy: null,
+            },
+            root: '/builds',
+          },
+        ],
+      },
+      new Set(['/protected']),
+      deps,
+    );
+    const op = { id: 'op-1', work_dir: '/remote/builds/run/jobs/x/source' };
+    await actions.build('lib', op, () => undefined);
+    expect(seen.remote).toMatchObject({
+      requireCleanGit: true,
+      runId: 'op-1',
+      root: actions.root,
+      software: { name: 'lib', auto_switch: true },
+    });
+    expect(seen.remote?.builder.name).toBe('builder1');
+    expect(seen.execute).toMatchObject({
+      action: 'build_and_deploy',
+      source,
+      resume: false,
+      retryConnections: true,
+      protected: new Set(['/protected']),
+      remote: { root: '/remote/builds/run', runId: 'op-1' },
+    });
+    // The saved software keeps auto_switch=false; only the run copy is changed.
+    expect(seen.execute?.software.auto_switch).toBe(true);
+    // Resuming continues inside the existing remote work directory.
+    await actions.build('lib', op, () => undefined, true);
+    expect(seen.execute?.resume).toBe(true);
+    expect(seen.built?.root).toBe('/remote/builds/run/jobs/x');
+    await expect(actions.build('missing', op, () => undefined)).rejects.toThrow(
+      '找不到已保存的软件',
+    );
+  });
+
+  it('builds locally when no builder is configured', async () => {
+    const fixture = await performanceFixture();
+    const source = path.join(fixture.directory, 'software');
+    mkdirSync(source, { recursive: true });
+    const captured: { options: BuildDeployOptions | null } = { options: null };
+    const deps: ActionDeps = {
+      ...fakeDeps(fixture.directory),
+      createRemoteBuild() {
+        throw new Error('a local software must not create a remote build');
+      },
+      async executeBuildDeploy(options) {
+        captured.options = options;
+      },
+    };
+    const actions = new Actions(
+      path.join(fixture.stateDir, 'performance', 'task'),
+      fixture.config,
+      {
+        software: [
+          {
+            name: 'local',
+            source_dir: source,
+            machine: '',
+            system: '',
+            builder: null,
+            sync_method: 'rsync',
+            excludes: [],
+            build_command: 'true',
+            deploy_files: [],
+            deploy_command: '',
+            auto_switch: false,
+          },
+        ],
+        builders: [],
+      },
+      new Set(),
+      deps,
+    );
+    await actions.build('local', { id: 'op-2' }, () => undefined);
+    expect(captured.options?.remote).toBeNull();
+  });
+});

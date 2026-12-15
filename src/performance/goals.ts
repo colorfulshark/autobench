@@ -8,7 +8,7 @@
  */
 
 import { ConfigurationFieldError } from '../shared/errors.js';
-import { connectionFor, type Config, type MachineConfig } from '../core/config/index.js';
+import type { Config, MachineConfig } from '../core/config/index.js';
 import type { Job } from '../core/storage/store.js';
 
 const RUN_ID_PATTERN =
@@ -47,7 +47,11 @@ function fail(field: string, message: string, code = 'value_error'): never {
   throw new ConfigurationFieldError(message, field === '' ? [] : [field], code);
 }
 
-function requiredText(value: unknown, field: string, options: { maxLength?: number; minLength?: number } = {}): string {
+function requiredText(
+  value: unknown,
+  field: string,
+  options: { maxLength?: number; minLength?: number } = {},
+): string {
   if (typeof value !== 'string') fail(field, 'Input should be a valid string', 'string_type');
   const length = [...value].length;
   if (options.minLength !== undefined && length < options.minLength) {
@@ -66,7 +70,11 @@ function stringList(value: unknown, field: string): string[] {
   }
   return value.map((item, index) => {
     if (typeof item !== 'string') {
-      throw new ConfigurationFieldError('Input should be a valid string', [field, index], 'string_type');
+      throw new ConfigurationFieldError(
+        'Input should be a valid string',
+        [field, index],
+        'string_type',
+      );
     }
     return item;
   });
@@ -93,7 +101,8 @@ export function validateTaskSpec(value: unknown): TaskSpec {
   if (object.goal === undefined) fail('goal', 'Field required', 'missing');
   const path = requiredText(object.path, 'path', { minLength: 1 });
   const revision = requiredText(object.revision, 'revision');
-  if (!SHA256.test(revision)) fail('revision', 'String should match pattern', 'string_pattern_mismatch');
+  if (!SHA256.test(revision))
+    fail('revision', 'String should match pattern', 'string_pattern_mismatch');
   const systems = stringList(object.systems, 'systems');
   const target = requiredText(object.target, 'target');
   const benchmark = requiredText(object.benchmark, 'benchmark');
@@ -106,10 +115,15 @@ export function validateTaskSpec(value: unknown): TaskSpec {
   }
   let software: string[] = [];
   if (object.software !== undefined) {
-    if (!Array.isArray(object.software)) fail('software', 'Input should have a valid list', 'list_type');
+    if (!Array.isArray(object.software))
+      fail('software', 'Input should have a valid list', 'list_type');
     software = object.software.map((item, index) => {
       if (typeof item !== 'string') {
-        throw new ConfigurationFieldError('Input should be a valid string', ['software', index], 'string_type');
+        throw new ConfigurationFieldError(
+          'Input should be a valid string',
+          ['software', index],
+          'string_type',
+        );
       }
       return item;
     });
@@ -120,8 +134,11 @@ export function validateTaskSpec(value: unknown): TaskSpec {
   }
   const goal = requiredText(object.goal, 'goal', { minLength: 1, maxLength: 8000 });
   const context =
-    object.context === undefined ? '' : requiredText(object.context, 'context', { maxLength: 64000 });
-  const name = object.name === undefined ? '' : requiredText(object.name, 'name', { maxLength: 128 });
+    object.context === undefined
+      ? ''
+      : requiredText(object.context, 'context', { maxLength: 64000 });
+  const name =
+    object.name === undefined ? '' : requiredText(object.name, 'name', { maxLength: 128 });
   if (!systems.includes(target) || goal.trim() === '') {
     fail('', '请选择优化目标系统并填写优化目标');
   }
@@ -168,6 +185,10 @@ export function subset(config: Config, systems: string[], benchmark: string): Co
 
 /* ------------------------------------------------------ report collection */
 
+/**
+ * `reports.Profile`: one `N parallel copies` table of a round. Structurally
+ * identical to `src/reports/types.ts` so `readRound` can be wired directly.
+ */
 export interface RoundProfile {
   tests: Record<string, number | null>;
   total: number | null;
@@ -181,9 +202,16 @@ export interface ReportGroup {
   group: Array<[Job, string]>;
 }
 
-/** Stable identity key shared with the history fingerprint map. */
+/**
+ * Stable map key for a `(machine, system, benchmark)` group.
+ *
+ * Deliberately identical to `core/history.groupKeyId` so
+ * `history.groupFingerprints(...)` can be passed as `GoalDeps.groupFingerprints`
+ * without an adapter (the same role Python's `(machine, system, benchmark)`
+ * tuple plays in the fingerprint dict).
+ */
 export function groupIdentity(machine: string, system: string, benchmark: string): string {
-  return `${machine}/${system}/${benchmark}`;
+  return [machine, system, benchmark].join('\u0000');
 }
 
 /**
@@ -198,7 +226,11 @@ export interface GoalDeps {
   /** Map from `groupIdentity(...)` to the frozen group fingerprint. */
   groupFingerprints(config: Config, sourceKey: string): Map<string, string>;
   reportGroups(config: Config | null, jobs: Job[]): ReportGroup[];
-  readRound(root: string, relative: string, options: { metric: 'index' | 'result' }): Map<number, RoundProfile>;
+  readRound(
+    root: string,
+    relative: string,
+    options: { metric: 'index' | 'result' },
+  ): Map<number, RoundProfile>;
   meanScore(values: number[]): number;
   medianScore(values: number[]): number;
 }
@@ -250,7 +282,8 @@ export async function collect(
     const original = status === 'merged' ? null : store.config(runId);
     const jobs = store.jobs(runId);
     const expected = deps.groupFingerprints(config, 'current');
-    const actual = original === null ? new Map<string, string>() : deps.groupFingerprints(original, 'old');
+    const actual =
+      original === null ? new Map<string, string>() : deps.groupFingerprints(original, 'old');
     const root = store.resultDirectory(runId);
     const method = config.benchmarks[0];
     const result: Record<string, CollectedGroup> = {};
@@ -263,7 +296,11 @@ export async function collect(
       const system = `${job.machine}/${job.system}`;
       const mismatched = group.some(([item]) => {
         const details = item.details as Record<string, unknown>;
-        const fingerprint = details.group_fingerprint ?? actual.get(identity);
+        // Python: `details.get("group_fingerprint", actual.get(identity))`; an
+        // explicit null fingerprint is a mismatch rather than a fallback.
+        const fingerprint = Object.hasOwn(details, 'group_fingerprint')
+          ? details.group_fingerprint
+          : actual.get(identity);
         return item.status !== 'succeeded' || fingerprint !== expected.get(identity);
       });
       if (
@@ -281,13 +318,18 @@ export async function collect(
           const testSets = rows.map((row) => new Set(Object.keys(row.tests)));
           const shared = new Set(intersectSets(testSets));
           const tests = new Set<string | null>(shared);
-          if (metric === 'index' && rows.every((row) => sameSet(new Set(Object.keys(row.tests)), shared))) {
+          if (
+            metric === 'index' &&
+            rows.every((row) => sameSet(new Set(Object.keys(row.tests)), shared))
+          ) {
             tests.add(null);
           }
           const row0 = rows[0];
           if (row0 === undefined) continue;
           for (const test of tests) {
-            const values = rows.map((row) => (test === null ? row.total : (row.tests[test] ?? null)));
+            const values = rows.map((row) =>
+              test === null ? row.total : (row.tests[test] ?? null),
+            );
             if (values.some((value) => value === null || !Number.isFinite(value))) continue;
             const samples = values as number[];
             const scope = test === null ? Object.keys(row0.tests).sort() : [test];
@@ -338,11 +380,4 @@ function sameSet(left: Set<string>, right: Set<string>): boolean {
   if (left.size !== right.size) return false;
   for (const item of left) if (!right.has(item)) return false;
   return true;
-}
-
-/** Resolved connection identity for one system, used by `benchmark_method`. */
-export function systemConnection(machine: MachineConfig, systemId: string) {
-  const system = machine.systems.find((item) => item.id === systemId);
-  if (!system) throw new ConfigurationFieldError('系统未获授权', []);
-  return connectionFor(machine, system);
 }

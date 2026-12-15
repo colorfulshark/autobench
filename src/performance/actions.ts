@@ -19,11 +19,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { basename, posix } from 'node:path';
-import {
-  AutoBenchError,
-  ConfigurationFieldError,
-  RemoteError,
-} from '../shared/errors.js';
+import { AutoBenchError, ConfigurationFieldError } from '../shared/errors.js';
 import { shellJoin, shellQuote } from '../shared/shell.js';
 import {
   connectionFor,
@@ -184,8 +180,28 @@ export function methodInfo(method: BenchmarkConfig): Record<string, unknown> {
   };
 }
 
+/**
+ * POSIX path join matching `pathlib`'s `/` operator: duplicate separators and
+ * `.` segments collapse, `..` is preserved (it is never resolved here), and an
+ * absolute segment restarts the path.
+ */
 function remotePath(...parts: string[]): string {
-  return posix.join(...parts.filter((part) => part !== ''));
+  const segments: string[] = [];
+  let absolute = false;
+  for (const part of parts) {
+    if (part === '') continue;
+    if (part.startsWith('/')) {
+      absolute = true;
+      segments.length = 0;
+    }
+    for (const segment of part.split('/')) {
+      if (segment === '' || segment === '.') continue;
+      segments.push(segment);
+    }
+  }
+  const joined = segments.join('/');
+  if (absolute) return `/${joined}`;
+  return joined === '' ? '.' : joined;
 }
 
 function systemKey(machine: MachineConfig, system: SystemConfig): string {
@@ -276,9 +292,11 @@ export class Actions {
   sources(): Record<string, Record<string, unknown>> {
     const sources: Record<string, Record<string, unknown>> = {};
     for (const [name, software] of this.packages) {
+      // Python uses `or` / truthiness here, so an empty builder means "local".
+      const builder = software.builder || 'local';
       const info: Record<string, unknown> = {
         source_dir: software.source_dir,
-        builder: software.builder ?? 'local',
+        builder,
         sync_method: software.builder ? software.sync_method : null,
         target: `${software.machine}/${software.system}`,
       };
@@ -366,7 +384,7 @@ export class Actions {
       }
       const menu = (probe.grub ?? {}) as { entries?: Array<Record<string, unknown>> };
       return (menu.entries ?? [])
-        .filter((entry) => entry.selectable === true && entry.same_os === true)
+        .filter((entry) => Boolean(entry.selectable) && Boolean(entry.same_os))
         .map((entry) => ({
           id: String(entry.id),
           kernel: String(entry.kernel),
@@ -557,7 +575,12 @@ export class Actions {
             });
           }
         } else {
-          Object.assign(result, await run(String(args.command)));
+          // The controller validates non-empty params before dispatch; this guard
+          // keeps a missing command from silently running `undefined`.
+          if (typeof args.command !== 'string' || args.command.trim() === '') {
+            throw new ConfigurationFieldError('操作内容不能为空', []);
+          }
+          Object.assign(result, await run(args.command));
         }
       };
 
@@ -573,9 +596,4 @@ export class Actions {
       await machineLock.release();
     }
   }
-}
-
-/** Guard helper used by the controller before a remote operation. */
-export function requireSystem(systems: Set<string>, system: string): void {
-  if (!systems.has(system)) throw new RemoteError('系统未获授权');
 }

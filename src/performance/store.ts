@@ -10,10 +10,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, lstatSync, rmSync } from 'node:fs';
+import { chmodSync, lstatSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
-import { AutoBenchError, ConfigurationFieldError } from '../shared/errors.js';
+import { AutoBenchError, ConfigFileConflict, ConfigurationFieldError } from '../shared/errors.js';
 import { acquireFileLock, privateDir, type FileLock } from '../core/storage/locks.js';
 import { Memory, type MemoryRecord } from './memory.js';
 
@@ -44,11 +44,11 @@ export const DEFAULT_MODEL = 'deepseek-v4-flash';
 /* ------------------------------------------------------------------ errors */
 
 /**
- * The task directory is owned by a live controller (HTTP 409 in the Web layer).
- * Extends `ConfigFileConflict` so the existing Web error mapper already reports
- * the right status code.
+ * Task state changed underneath the caller or the directory is in use; the Web
+ * layer answers 409 (Python raised `ConflictError(ValueError)`). Extending
+ * `ConfigFileConflict` reuses the existing status mapping.
  */
-export class JournalConflictError extends AutoBenchError {}
+export class JournalConflictError extends ConfigFileConflict {}
 
 /** The task id is unknown or belongs to another project (HTTP 404). */
 export class JournalNotFoundError extends AutoBenchError {
@@ -62,7 +62,11 @@ export class JournalPermissionError extends AutoBenchError {
 
 /* ---------------------------------------------------------------- settings */
 
-function settingsFailure(pathSegments: Array<string | number>, message: string, code = 'value_error'): never {
+function settingsFailure(
+  pathSegments: Array<string | number>,
+  message: string,
+  code = 'value_error',
+): never {
   throw new ConfigurationFieldError(message, pathSegments, code);
 }
 
@@ -76,10 +80,18 @@ function settingsText(
   }
   const length = [...value].length;
   if (options.minLength !== undefined && length < options.minLength) {
-    settingsFailure([field], `String should have at least ${options.minLength} characters`, 'string_too_short');
+    settingsFailure(
+      [field],
+      `String should have at least ${options.minLength} characters`,
+      'string_too_short',
+    );
   }
   if (options.maxLength !== undefined && length > options.maxLength) {
-    settingsFailure([field], `String should have at most ${options.maxLength} characters`, 'string_too_long');
+    settingsFailure(
+      [field],
+      `String should have at most ${options.maxLength} characters`,
+      'string_too_long',
+    );
   }
   return value;
 }
@@ -96,7 +108,8 @@ interface SplitUrl {
 /** A close port of `urllib.parse.urlsplit` for the fields the validator reads. */
 function splitUrl(value: string): SplitUrl {
   const match = /^(?:([^:/?#]+):)?(?:\/\/([^/?#]*))?([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/s.exec(value);
-  if (match === null) return { scheme: '', netloc: '', hostname: null, username: null, query: '', fragment: '' };
+  if (match === null)
+    return { scheme: '', netloc: '', hostname: null, username: null, query: '', fragment: '' };
   const scheme = (match[1] ?? '').toLowerCase();
   const netloc = match[2] ?? '';
   const query = match[4] ?? '';
@@ -121,7 +134,14 @@ function splitUrl(value: string): SplitUrl {
     }
   }
   if (hostname === '') hostname = null;
-  return { scheme, netloc, hostname: hostname === null ? null : hostname.toLowerCase(), username, query, fragment };
+  return {
+    scheme,
+    netloc,
+    hostname: hostname === null ? null : hostname.toLowerCase(),
+    username,
+    query,
+    fragment,
+  };
 }
 
 /** Validated model settings; mirrors the Pydantic `Settings` model. */
@@ -203,7 +223,12 @@ export class Settings {
   }
 
   /** Public form: never includes the API key. */
-  public(): { base_url: string; model: string; reasoning_effort: ReasoningEffort | null; configured: boolean } {
+  public(): {
+    base_url: string;
+    model: string;
+    reasoning_effort: ReasoningEffort | null;
+    configured: boolean;
+  } {
     return {
       base_url: this.base_url,
       model: this.model,
@@ -372,6 +397,14 @@ function lstatOrNull(target: string): import('node:fs').Stats | null {
   }
 }
 
+function statOrNull(target: string): import('node:fs').Stats | null {
+  try {
+    return statSync(target);
+  } catch {
+    return null;
+  }
+}
+
 export class Journal {
   readonly state: string;
   readonly root: string;
@@ -382,8 +415,9 @@ export class Journal {
     this.state = path.resolve(state);
     this.root = path.join(this.state, 'performance');
     this.path = path.join(this.root, 'tasks.sqlite3');
-    const exists = existsSync(this.path);
-    if (!create && (!exists || !lstatOrNull(this.path)?.isFile())) {
+    // `Path.is_file()` follows symlinks, and the symlink check below runs after
+    // it in the Python constructor; keep that order.
+    if (!create && !statOrNull(this.path)?.isFile()) {
       throw new JournalNotFoundError('未找到性能工程数据库');
     }
     const rootInfo = lstatOrNull(this.root);
@@ -449,8 +483,7 @@ export class Journal {
     return this.withConnection(
       (db) => {
         const row = db.prepare('SELECT data FROM settings WHERE id=1').get() as
-          | { data: string }
-          | undefined;
+          { data: string } | undefined;
         const current = row ? Settings.fromJSON(row.data) : new Settings();
         if (update === undefined) return current;
         let value = update;
@@ -461,7 +494,9 @@ export class Journal {
           value = new Settings({ ...value.toJSON(), api_key: current.api_key });
         }
         if (save) {
-          db.prepare('INSERT OR REPLACE INTO settings VALUES(1,?)').run(JSON.stringify(value.toJSON()));
+          db.prepare('INSERT OR REPLACE INTO settings VALUES(1,?)').run(
+            JSON.stringify(value.toJSON()),
+          );
         }
         return value;
       },
@@ -559,7 +594,11 @@ export class Journal {
     const lockPath = path.join(root, 'controller.lock');
     const rootInfo = lstatOrNull(root);
     const lockInfo = lstatOrNull(lockPath);
-    if (rootInfo?.isSymbolicLink() || lockInfo?.isSymbolicLink() || (rootInfo !== null && !rootInfo.isDirectory())) {
+    if (
+      rootInfo?.isSymbolicLink() ||
+      lockInfo?.isSymbolicLink() ||
+      (rootInfo !== null && !rootInfo.isDirectory())
+    ) {
       throw new JournalPermissionError('任务目录或锁文件异常，已阻止删除');
     }
     let lock: FileLock | null = null;
@@ -609,9 +648,13 @@ export class Journal {
     this.withConnection(
       (db) => {
         if (previous === undefined || previous === null) {
+          const project = (task.spec as { path?: unknown }).path;
+          if (typeof project !== 'string') {
+            throw new AutoBenchError('任务快照缺少项目路径');
+          }
           db.prepare('INSERT INTO tasks VALUES(?,?,?,?)').run(
             task.id,
-            String((task.spec as { path: unknown }).path),
+            project,
             task.updated as number,
             data,
           );
@@ -631,7 +674,8 @@ export class Journal {
   }
 
   record(task: TaskRecord, kind: string, body: unknown, db?: DatabaseSync): number {
-    if (db === undefined) return this.withConnection((inner) => this.record(task, kind, body, inner), { begin: true });
+    if (db === undefined)
+      return this.withConnection((inner) => this.record(task, kind, body, inner), { begin: true });
     const result = db
       .prepare(
         'INSERT INTO records(task,at,kind,body,iteration) ' +
@@ -648,7 +692,9 @@ export class Journal {
     const match = byRequest
       ? "json_extract(body, '$.params.request_id')"
       : "json_extract(body, '$.id')";
-    const value: SQLInputValue = byRequest ? (query.request_id as string) : (query.operation_id ?? null);
+    const value: SQLInputValue = byRequest
+      ? (query.request_id as string)
+      : (query.operation_id ?? null);
     const row = this.withConnection((db) =>
       db
         .prepare(
@@ -663,7 +709,9 @@ export class Journal {
 
   /** Only read this task's notes, never tool logs, sessions or prompt bodies. */
   memory(key: string): Memory {
-    return new Memory(this.records(key, { kind: 'memory', limit: -1 }) as unknown as MemoryRecord[]);
+    return new Memory(
+      this.records(key, { kind: 'memory', limit: -1 }) as unknown as MemoryRecord[],
+    );
   }
 
   recentMemory(key: string): Array<Record<string, unknown>> {
@@ -686,7 +734,13 @@ export class Journal {
       ? "CASE WHEN kind='prompt' THEN json_remove(body, '$.text') ELSE body END AS body"
       : 'body';
     const clauses = ['task=?', 'seq>?', 'seq<?'];
-    const args: SQLInputValue[] = [key, after, before === null || before === 0 ? MAX_SQLITE_INTEGER : before];
+    const args: SQLInputValue[] = [
+      key,
+      after,
+      // Python: `before or 2**63 - 1`, so an unset or zero bound means "no upper
+      // bound" and must be a BigInt (the value exceeds Number.MAX_SAFE_INTEGER).
+      before === null || before === 0 ? MAX_SQLITE_INTEGER : before,
+    ];
     if (kind !== null) {
       clauses.push('kind=?');
       args.push(kind);

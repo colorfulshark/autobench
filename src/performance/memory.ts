@@ -166,6 +166,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/**
+ * Slice by Unicode code points so a limit counts the same characters Python's
+ * `str` slicing does (a surrogate pair is one character, not two).
+ */
+function truncate(text: string, limit: number): string {
+  const characters = [...text];
+  return characters.length <= limit ? text : characters.slice(0, limit).join('');
+}
+
 /** Group equal summaries, not all failures with the same exit code. */
 export function failureKey(note: MemoryNote): string {
   let text: unknown = note.text;
@@ -203,13 +212,16 @@ export class Memory {
     this.current = new Map();
     for (const row of records) {
       const note = row.body;
-      // Legacy notes predate stable IDs; the creating record's sequence is the ID.
-      if (note.memory_id === undefined || note.memory_id === null) note.memory_id = row.seq;
+      // Legacy notes predate stable IDs; the creating record's sequence is the ID
+      // (`setdefault`, so an existing key is never overwritten).
+      if (!('memory_id' in note) || note.memory_id === undefined || note.memory_id === null) {
+        note.memory_id = row.seq;
+      }
       if (isRecord(note.text) && note.text.system && !('system' in note)) {
         note.system = note.text.system as string;
       }
       if (note.category === HYPOTHESIS && !('status' in note)) note.status = 'pending';
-      const key = note.memory_id;
+      const key = note.memory_id ?? row.seq;
       const previous = this.current.get(key);
       if (previous) previous.body.superseded_by = row.seq;
       // Re-inserting moves the revision to the end, matching Python's
@@ -242,19 +254,18 @@ export class Memory {
     ) {
       throw new Error('请填写有效的记忆分类及内容');
     }
+    // Python tests `if system:` (truthiness), so an empty string behaves like
+    // "not provided" everywhere below.
     let system = options.system ?? null;
+    if (system === '') system = null;
     let status = options.status ?? null;
     let hypothesisId = options.hypothesis_id ?? null;
     const supersedes = options.supersedes ?? null;
-    const note: MemoryNote = { category, text: text.trim().slice(0, 4000) };
+    const note: MemoryNote = { category, text: truncate(text.trim(), 4000) };
     if (supersedes !== null) {
       const previousRow = [...this.current.values()].find((row) => row.seq === supersedes);
       const previous = previousRow?.body;
-      if (
-        !previous ||
-        previous.category !== category ||
-        typeof previous.text !== 'string'
-      ) {
+      if (!previous || previous.category !== category || typeof previous.text !== 'string') {
         throw new Error('只能更新本任务同分类的最新文本记忆，请用 read_memory 核对 seq');
       }
       if (system !== null && system !== (previous.system ?? null)) {
@@ -409,11 +420,12 @@ export class Memory {
         const excerpt: Record<string, unknown> = {
           seq: row.seq,
           iteration: row.iteration,
-          excerpt: note.text.slice(0, 180),
+          excerpt: truncate(note.text, 180),
         };
         for (const field of ['system', 'hypothesis_id', 'hypothesis_status']) {
           if (field in note) excerpt[field] = note[field];
         }
+
         summary[category] = excerpt;
         continue;
       }
@@ -429,7 +441,10 @@ export class Memory {
     return summary;
   }
 
-  recovery(): { memory: Array<MemoryNote & { seq: number; iteration: number }>; memory_summary: Record<string, unknown> } {
+  recovery(): {
+    memory: Array<MemoryNote & { seq: number; iteration: number }>;
+    memory_summary: Record<string, unknown>;
+  } {
     const notes = this.focus().map((row) => ({
       ...row.body,
       seq: row.seq,
