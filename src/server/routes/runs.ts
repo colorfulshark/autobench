@@ -51,7 +51,7 @@ interface ReportsModule {
     baseline: string | null,
     options: { aggregation: 'mean' | 'median'; metric: 'index' | 'result' },
   ) => Promise<unknown>;
-  reportWorkbook: (report: unknown) => Promise<Buffer>;
+  reportWorkbook?: (report: unknown) => Promise<Buffer>;
 }
 
 export function registerRunRoutes(server: FastifyInstance, context: AppContext): void {
@@ -385,7 +385,9 @@ export function registerRunRoutes(server: FastifyInstance, context: AppContext):
     const query = reportQuery.parse(request.query ?? {});
     const report = await buildRunReport(runId, query);
     const reports = await reportModule();
-    if (reports === null) throw new HttpError(503, '报告模块尚未构建');
+    if (reports === null || typeof reports.reportWorkbook !== 'function') {
+      throw new HttpError(503, '报告模块尚未构建');
+    }
     const value = await reports.reportWorkbook(report);
     await reply
       .header('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
