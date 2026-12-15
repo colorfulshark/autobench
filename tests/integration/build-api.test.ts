@@ -295,6 +295,81 @@ describe('build-deploy settings', () => {
     expect(entries[0]?.['sync_method']).toBe('rsync');
   });
 
+  it('round-trips software values that YAML 1.1 would otherwise retype', async () => {
+    const { reference } = await project();
+    // `yes`, `on`, `0001` and `1:30` are booleans/numbers to the PyYAML-compatible
+    // loader, so the writer must quote them or a saved command silently changes.
+    const item = software({
+      name: 'demo',
+      build_command: 'yes',
+      deploy_command: '0001',
+      excludes: ['on', '1:30', '~'],
+    });
+    const saved = await saveSoftware(reference, { software: [item] });
+    expect(saved.statusCode).toBe(200);
+    const text = readFileSync(`${reference.path}.build-deploy.yaml`, 'utf8');
+    expect(text).toContain("'yes'");
+    const loaded = (await loadSoftware(reference)).json()['software'] as Array<
+      Record<string, unknown>
+    >;
+    expect(loaded[0]?.['build_command']).toBe('yes');
+    expect(loaded[0]?.['deploy_command']).toBe('0001');
+    expect(loaded[0]?.['excludes']).toEqual(['on', '1:30', '~']);
+  });
+
+  it('restores a masked builder password on a save round-trip', async () => {
+    const { reference } = await project();
+    const first = await saveSoftware(reference, { software: [software()], builders: [builder()] });
+    expect(first.statusCode).toBe(200);
+    const masked = first.json() as {
+      revision: string;
+      builders: Array<Record<string, unknown>>;
+      software: Array<Record<string, unknown>>;
+    };
+    // The browser posts the masked builder back unchanged.
+    const second = await inject({
+      method: 'POST',
+      url: '/api/build-deploy/save',
+      payload: {
+        ...reference,
+        software_revision: masked.revision,
+        software: masked.software,
+        builders: masked.builders,
+      },
+    });
+    expect(second.statusCode).toBe(200);
+    expect(((second.json() as { builders: Array<{ ssh: { password: string } }> }).builders)[0]?.ssh.password).toBe('********');
+    expect(readFileSync(`${reference.path}.build-deploy.yaml`, 'utf8')).toContain('secret-password');
+  });
+
+  it('requires a new password when the connection target changes', async () => {
+    const { reference } = await project();
+    const first = await saveSoftware(reference, { software: [software()], builders: [builder()] });
+    const masked = first.json() as {
+      revision: string;
+      builders: Array<Record<string, unknown>>;
+      software: Array<Record<string, unknown>>;
+    };
+    const changed = {
+      ...masked.builders[0],
+      ssh: { ...(masked.builders[0]?.['ssh'] as Record<string, unknown>), host: '198.51.100.7' },
+    };
+    const response = await inject({
+      method: 'POST',
+      url: '/api/build-deploy/save',
+      payload: {
+        ...reference,
+        software_revision: masked.revision,
+        software: masked.software,
+        builders: [changed],
+      },
+    });
+    expect(response.statusCode).toBe(422);
+    const body = response.json() as { detail: string; errors: Array<{ path: unknown[] }> };
+    expect(body.detail).toBe('连接地址或用户已更改，请重新输入密码');
+    expect(body.errors[0]?.path).toEqual(['builders', 0, 'ssh', 'password']);
+  });
+
   it('hides empty optional fields and the unset builder in the public view', async () => {
     const { reference } = await project();
     const saved = await saveSoftware(reference, { software: [software()] });
