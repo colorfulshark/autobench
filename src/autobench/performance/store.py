@@ -153,7 +153,7 @@ class Journal:
             assessment=None,
             proposal=None,
             changes=[],
-            harness_profile="sdk",
+            harness_profile="sdk-preset",
             deployed=[],
             error="",
             elapsed=0,

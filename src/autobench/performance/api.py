@@ -137,7 +137,7 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         if not model.api_key:
             raise ValueError("请先在模型设置中保存 API Key")
         if not harness.available():
-            raise ValueError("请先安装 performance 可选依赖")
+            raise ValueError(harness.DEPENDENCY_ERROR)
         for key in ("goal", "context", "name"):
             setattr(spec, key, scrub(getattr(spec, key), secrets))
         return db, config, software, protected, model, secrets

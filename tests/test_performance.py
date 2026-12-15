@@ -385,8 +385,15 @@ def test_closed_loop(api, config, monkeypatch):
     assert client.post(url + "/pause", params=q, json={}).is_success
     paused = wait(client, url, q, "paused")
     assert paused["pending_assessment"] and paused["assessment"]["achieved"] is False
+    # An existing full SDK session should resume, not restart on profile upgrade.
+    journal = Journal(config.policy.state_dir)
+    saved = journal.load(task["id"])
+    assert saved["harness_profile"] == "sdk-preset"
+    saved["harness_profile"] = "sdk"
+    journal.save(saved)
     assert client.post(url + "/resume", params=q, json={"authorized": True}).is_success
     task = wait(client, url, q, "succeeded")
+    assert journal.load(task["id"])["harness_profile"] == "sdk-preset"
     assert task["assessment"]["run_id"] == paused["pending_assessment"]
     assert task["iteration"] == 2
     assert task["assessment"]["achieved"] and "105" in task["assessment"]["reason"]
@@ -1404,9 +1411,15 @@ async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypat
 def test_harness_stream_retry_policy(tmp_path):
     patch = tmp_path / "profile.yml"
     harness.profile(patch)
-    provider = next(row for row in yaml.safe_load(patch.read_text()) if row["id"] == "llm-deepseek")
+    probe = yaml.safe_load(patch.read_text())
+    assert not any("insert" in row for row in probe)
+    provider = next(row for row in probe if row["id"] == "llm-deepseek")
     harness.profile(patch, tmp_path / "agent.sock")
-    mcp = next(row["insert"][0] for row in yaml.safe_load(patch.read_text()) if "insert" in row)
+    task = yaml.safe_load(patch.read_text())
+    assert provider in task
+    assert {"id": "agent-preset-registry", "config": {"default": "standard"}} in task
+    assert not any(row.get("id", "").startswith("preset-") for row in task)
+    mcp = next(row["insert"][0] for row in task if "insert" in row)
     assert 24 * 3600 * 1000 <= mcp["config"]["toolCallTimeoutMs"] <= 2**31 - 1
     policy = provider["config"]["retryPolicy"]
     assert policy["mode"] == "normal"
@@ -1488,7 +1501,13 @@ async def test_harness_observes_only_root_compaction_and_public_text(tmp_path, m
     runtime = SimpleNamespace(
         start_session=lambda key: SimpleNamespace(run=run), close=lambda: None
     )
-    monkeypatch.setattr(sdk, "DeepSeekHarness", lambda **kwargs: runtime)
+
+    def create_runtime(**kwargs):
+        assert kwargs["profile"] == "sdk-preset"
+        assert kwargs["dsh_bin"] == str(harness.runtime_path())
+        return runtime
+
+    monkeypatch.setattr(sdk, "DeepSeekHarness", create_runtime)
     monkeypatch.setattr(harness, "available", lambda: True)
     async with harness.session(
         Settings(api_key="fixture"),
@@ -1506,6 +1525,8 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
     """Exercise real native Harness and MCP with a loopback-only Messages stream."""
     pytest.importorskip("deepseek_harness")
     pytest.importorskip("mcp")
+    if not harness.available():
+        pytest.skip("Install the official dsh runtime with sdk-preset support")
     from autobench.performance.store import Settings
 
     requests = []
@@ -1638,7 +1659,17 @@ async def test_installed_harness_stdio_and_resume(tmp_path):
     assert "fixture-goal" in json.dumps(requests[2]["messages"])
     for request in (requests[0], requests[4]):
         names = {tool["name"] for tool in request["tools"]}
-        assert {"bash", "read", "write", "edit", "web_search", "subagent"} <= names
+        assert {
+            "bash",
+            "read",
+            "write",
+            "edit",
+            "web_search",
+            "skill",
+            "subagent",
+            "subagent_fork",
+            "plugin_manager",
+        } <= names, sorted(names)
         assert {
             n.removeprefix("mcp__autobench__") for n in names if n.startswith("mcp__autobench__")
         } == set(tool_policy.TOOLS)
@@ -2728,6 +2759,6 @@ async def test_migrate_legacy_source_and_restart_after_git_rejection(
     controller.begin()
     await asyncio.wait_for(controller.job, 5)
     assert task["status"] == "paused", task["error"]
-    assert task["session"] and task["harness_profile"] == "sdk"
+    assert task["session"] and task["harness_profile"] == "sdk-preset"
     assert (source / "file").read_text() == "existing edits"
     assert (legacy / "file").read_text() == "previous candidate"

@@ -351,12 +351,15 @@ AutoBench 不会把配置中的密码或私钥注入部署脚本。服务器和�
 
 ## 性能工程
 
-在运行 Web 服务的 Linux 主机上安装可选依赖。使用 Git 同步源码时还需安装 Git。
+在运行 Web 服务的 Linux 主机上准备 Python 虚拟环境、Node.js（24.x 至少 24.22.3，或 26.13.1 及以上）和 npm。使用 Git 同步源码时还需安装 Git。在启动 AutoBench 的虚拟环境内执行以下命令。
 
 ```bash
 python -m pip install -e '.[performance]'
+npm install --prefix "$(python -c 'import sys; print(sys.prefix)')/share/autobench" --no-save @deepseek-ai/dsh@0.3.0-rc.2
 autobench web --config my-bench.yaml --open-browser
 ```
+
+AutoBench 通过 [DeepSeek Harness Python SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/) 的 `dsh_bin` 启动上述官方运行时。此版本的 Python 包自带的运行时尚未提供 [`sdk-preset` Profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/sdk-preset/README.md)。已有兼容的官方 CLI 时，也可以设置 `AUTOBENCH_DSH_BIN` 指向其可执行文件的绝对路径，省略 npm 安装步骤。Web 服务的 PATH 中需包含 `node`。缺少可用的 `sdk-preset` 时不会回退到其他 Profile。
 
 保存项目后，在「构建部署」右侧打开「性能工程」。进入「模型设置」，填写 API Key，测试连接并保存。当前集成 [DeepSeek Harness SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/)，默认模型为 `deepseek-v4-flash`，服务地址使用 [Anthropic Messages 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) `https://api.deepseek.com/anthropic`。更换服务地址时需要重新输入密钥。
 
@@ -371,7 +374,7 @@ autobench web --config my-bench.yaml --open-browser
 1. 选择参与比较的机器和系统、一个优化目标系统和一项已保存的 UnixBench 测试。可从运行记录选择初始数据。AutoBench 核对机器、启动项、测试源码、参数、环境、正式样本和指标等信息，缺失或不兼容的组会重新采集。初始数据固定，后续正式验证只复测目标系统。
 2. 按需关联在「构建部署」中配置、部署到目标系统的软件。Harness 直接编辑原始源码，AutoBench 不创建工作副本，也不自动生成补丁。需要补丁时可指导 Harness 生成并指定保存位置。未关联的软件可由 Harness 自行修改、构建和部署。
 3. 直接用自然语言描述优化目标，可写明比较基准、统计方式和允许的误差。例如「scaleos 单并发综合 Index 均值与 openEuler 持平，允许落后 1%」表示达到 openEuler 初始均值的 99% 或更高即可。可在补充资料中粘贴文档、链接或代码。
-4. 核对权限并启动。性能工程运行完整的 DeepSeek Harness（`sdk`，`danger-full-access`），原生 Shell、文件编辑、Web 和子 Agent 等工具均可用。模型连接测试使用单独的受限会话。
+4. 核对权限并启动。性能工程使用 `sdk-preset` Profile 和 `danger-full-access` 权限。启动 Patch 选择与同版本 Harness Web UI 一致的默认 `standard` Agent Preset，保留原生 Shell、文件编辑、Web、Skills、Subagent 和插件管理等工具，另接入 AutoBench MCP 和模型重试策略。各任务有独立的 Harness 主目录，不继承其他 Web 实例的自定义配置。模型连接测试使用同一 Profile 下的临时无工具会话。
 5. Agent 根据优化目标、最新人工指导和正式复测数据自行判断是否达标。在任务详情的「目标评估」查看判断依据和历次复测记录。目标不明确或数据不可比时，Agent 应说明原因并等待人工指导。可随时发送指导。Agent 能在当前轮通过 `get_task_context` 读取新增要求，未读取的内容会在下一轮注入。首次启动时，Agent 收到完整目标、授权范围、测试方法和补充资料。后续只发送新增人工指导和必要的状态变化。会话压缩后，Agent 通过 `get_task_context` 恢复目标、约束、近期记忆和人工指导，也可用 `read_memory` 查询更早的记录。若本轮未读取任务上下文，AutoBench 在下一轮自动恢复。
 
 任务不设迭代上限，会持续产生模型和测试资源开销。达标、操作受阻或手动停止时结束本次执行。暂停或停止会阻止后续操作，保留现场，不自动回滚。正式测试会暂停本地调度，已提交的远端测试可能继续执行。已提交且可恢复的远程构建会暂停跟踪。继续优化时按原 ID 接回，避免重复提交。正在部署、切换系统或执行其他无法安全中断的操作时，会等待当前操作结束。关闭浏览器后任务仍由 Web 服务执行。服务中断后请在同一项目中检查任务，确认后手动继续。已有正式运行和可恢复的远程构建按原 ID 跟踪，其他结果未知的操作由 Agent 先核对现场。恢复时需保持项目、关联软件配置和测试源码一致。
@@ -399,7 +402,7 @@ autobench web --config my-bench.yaml --open-browser
 - 默认的 rsync 和可选的 SCP 同步工作目录，包含未提交的修改。
 - 使用 Git 传输时，Agent 须先核对并提交本次修改。同步范围中存在未提交修改、删除或未忽略的新文件时，MCP 会提示 Agent 修正并重试。AutoBench 不代为提交，按检查时确定的 HEAD 传输并记录提交 SHA。独立「构建部署」的 Git 同步仍只读取 HEAD。
 
-旧任务首次继续时会建立新的完整 SDK 会话，通过任务记忆、工作记录和正式数据恢复上下文。旧会话文件和产物仍保留。存在旧源码副本时，Agent 会同时获得 `legacy_copy` 和 `source_dir` 路径，先对比再按需迁移。AutoBench 不会自动用旧副本覆盖原始目录。
+已有 `sdk` 任务继续时通过 `sdk-preset` 恢复原会话，未记录预设的会话采用 `standard`。更早的 JSONL 任务首次继续时会建立新会话，通过任务记忆、工作记录和正式数据恢复上下文。旧会话文件和产物仍保留。存在旧源码副本时，Agent 会同时获得 `legacy_copy` 和 `source_dir` 路径，先对比再按需迁移。AutoBench 不会自动用旧副本覆盖原始目录。
 
 ### 删除优化任务
 
@@ -503,7 +506,7 @@ Agent 用 `write_memory` 区分「剖析证据」「待验证假设」和「实�
 
 API Key 明文保存在 Web 服务状态目录的 `performance/tasks.sqlite3` 中，文件权限为 `0600`。任务数据库、会话、旧版源码副本和任务产物位于项目 `policy.state_dir/performance/` 下。请保护这些目录和备份。补充资料、源码片段和命令输出可能发送给模型服务，请勿输入敏感信息。下载的补丁和 SVG 等文件应先审查再使用。
 
-本地回归可安装 `.[test,performance]` 后运行 `python -m pytest -q tests/test_performance.py`。测试使用本地模拟模型端点和测试替身，无需真实 API Key 或测试机。
+本地回归可安装 `.[test,performance]` 并按上文配置官方 dsh 运行时后运行 `python -m pytest -q tests/test_performance.py`。测试使用本地模拟模型端点和测试替身，无需真实 API Key 或测试机。
 
 ---
 

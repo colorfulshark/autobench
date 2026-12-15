@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import os
+import shutil
 import sys
 import tempfile
 from contextlib import asynccontextmanager
@@ -11,6 +13,8 @@ from pathlib import Path
 import yaml
 
 from autobench.storage import private_dir
+
+DEPENDENCY_ERROR = "请安装 performance 可选依赖、Node.js 和支持 sdk-preset 的官方 dsh 运行时"
 
 MCP_RULES = """AutoBench MCP 同步返回操作结果，冲突操作自动排队。收到结果后可在同一轮继续调用工具。
 start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id，超时或断线重试必须
@@ -140,16 +144,32 @@ def response_text(result):
     raise ValueError("模型未正常完成，请稍后重试。若问题持续，请检查模型服务状态。")
 
 
+def runtime_path():
+    # The runtime bundled with the Python SDK 0.2.3a3 predates sdk-preset.
+    local = Path(sys.prefix) / "share/autobench/node_modules/.bin/dsh"
+    return Path(os.environ.get("AUTOBENCH_DSH_BIN", local)).expanduser().resolve()
+
+
 def available():
-    return all(find_spec(name) for name in ("deepseek_harness", "mcp"))
+    return (
+        all(find_spec(name) for name in ("deepseek_harness", "mcp"))
+        and shutil.which("node") is not None
+        and shutil.which(str(runtime_path())) is not None
+    )
 
 
 def profile(path, socket=None):
-    rows = []
+    rows = [dict(id="agent-preset-registry", config=dict(default="standard"))]
     if not socket:
-        # The model connection test must never give an endpoint local tools.
-        rows.extend(
-            dict(id=key, disabled=True) for key in ("persistent-bash", "persistent-pwsh", "tool-fs")
+        # Only the isolated connection probe gets a tool-free declaration.
+        # Agent tools are children of the preset, not patchable Host rows.
+        persona = dict(
+            id="persona",
+            name="@deepseek-ai/dsh-persona",
+            config=dict(prefix="只回答 OK。", complete=True, includeRuntimeContext=False),
+        )
+        rows.append(
+            dict(id="preset-standard", config=dict(id="standard", order=1, plugins=[persona]))
         )
     rows.append(dict(id="llm-deepseek", config=dict(retryPolicy=RETRY_POLICY)))
     if socket:
@@ -190,7 +210,7 @@ async def session(
     on_question=None,
 ):
     if not available():
-        raise ValueError("请先安装 AutoBench 的 performance 可选依赖")
+        raise ValueError(DEPENDENCY_ERROR)
     if not settings.api_key:
         raise ValueError("请先在模型设置中保存 API Key")
     from deepseek_harness import DeepSeekHarness
@@ -234,13 +254,12 @@ async def session(
             return future.result()
 
         runtime = DeepSeekHarness(
-            profile="sdk" if dispatch else "sdk-minimal",
+            profile="sdk-preset",
+            dsh_bin=str(runtime_path()),
             patches=(str(patch),),
-            # Full SDK sessions are compressed and cannot share the old JSONL store.
             dsh_home=str(private_dir(root / "sdk-home")),
             cwd=str(cwd),
             runtime_cwd=str(cwd),
-            env={} if dispatch else {"DSH_SYSTEM_PROMPT": "你是 AutoBench 的结构化数据助手。"},
             on_user_question=ask_user if on_question and dispatch else None,
             **settings.model_dump(exclude_none=True),
         )
@@ -263,7 +282,7 @@ async def session(
                             raise ValueError("Harness 无法设置执行权限")
             except Exception:
                 raise ValueError(
-                    "无法启动或恢复 Harness 会话，请检查 SDK、模型设置和会话目录"
+                    "无法启动或恢复 Harness 会话，请检查 dsh 的 sdk-preset 支持、模型设置和会话目录"
                 ) from None
 
             def observe(notification):

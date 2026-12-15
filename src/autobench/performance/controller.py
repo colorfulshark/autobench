@@ -413,17 +413,17 @@ class Controller:
     def begin(self):
         self.lock.__enter__()
         try:
-            if self.t.get("harness_profile") != "sdk":
-                # The full SDK cannot resume sdk-minimal JSONL sessions. Leave
-                # the old home and copies intact and rebuild the first prompt.
+            if self.t.get("harness_profile") not in {"sdk", "sdk-preset"}:
+                # Older JSONL sessions need a fresh start. Existing sdk sessions
+                # can resume in place and will adopt the default agent preset.
                 self.t.pop("prompt_state", None)
                 self.t.pop("session", None)
                 self.t.pop("fix_attempts", None)
                 self.t.pop("pending_builds", None)
-                self.t["harness_profile"] = "sdk"
                 self.memory(
                     "当前进度", "已升级到完整 Harness。请先核对旧副本与原始源码，再按需迁移修改。"
                 )
+            self.t["harness_profile"] = "sdk-preset"
             self.t.update(status="running", started=time.time(), error="")
             self.db.save(self.t, "state", "开始执行")
             self.job = asyncio.create_task(self.run())
