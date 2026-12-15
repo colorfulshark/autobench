@@ -1,0 +1,123 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RemoteClient, parseRemoteReply, shellJoin, shellQuote } from '../../src/ssh/client.js';
+import { AuthenticationFailed, ConnectionLost, RemoteError } from '../../src/shared/errors.js';
+import {
+  machineFor,
+  policyFor,
+  startSshFixture,
+  type FixtureServer,
+} from '../helpers/ssh-fixture.js';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+let server: FixtureServer;
+let source: string;
+
+beforeAll(async () => {
+  server = await startSshFixture();
+  const { readFileSync } = await import('node:fs');
+  source = readFileSync(path.join(process.cwd(), 'remote', 'remote_runner.py'), 'utf8');
+}, 60_000);
+
+afterAll(async () => {
+  await server?.stop();
+});
+
+function client(options: Parameters<typeof machineFor>[1] = {}, stateDir?: string): RemoteClient {
+  const machine = machineFor(server, options);
+  return new RemoteClient(
+    {
+      machine,
+      system: null,
+      policy: policyFor(stateDir ?? mkdtempSync(path.join(tmpdir(), 'ab-state-'))),
+    },
+    source,
+  );
+}
+
+describe('shell quoting', () => {
+  it('round-trips shell literals', () => {
+    const argv = ['python3', '-c', source, 'probe', '{"a": "b c"}'];
+    const joined = shellJoin(argv);
+    expect(joined.startsWith('python3 -c ')).toBe(true);
+    expect(shellQuote("it's")).toBe(`'it'\\''s'`);
+    expect(shellQuote('')).toBe("''");
+    expect(shellQuote('a/b_c-d.e')).toBe('a/b_c-d.e');
+  });
+});
+
+describe('SSH authentication', () => {
+  it('connects with a public key and runs the remote helper', async () => {
+    const connection = await client().connection();
+    try {
+      const result = await connection.exec('echo hello');
+      expect(result.stdout.trim()).toBe('hello');
+      expect(result.code).toBe(0);
+    } finally {
+      connection.close();
+    }
+  }, 30_000);
+
+  it('connects with a password', async () => {
+    const connection = await client({ password: 'correct-password' }).connection();
+    try {
+      expect((await connection.exec('true')).code).toBe(0);
+    } finally {
+      connection.close();
+    }
+  }, 30_000);
+
+  it('rejects a bad password without leaking it', async () => {
+    try {
+      await client({ password: 'wrong-password-1234' }).connection();
+      throw new Error('expected authentication failure');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AuthenticationFailed);
+      expect(String(error)).not.toContain('wrong-password-1234');
+    }
+  }, 30_000);
+
+  it('rejects an unknown host key', async () => {
+    const machine = machineFor(server);
+    const stateDir = mkdtempSync(path.join(tmpdir(), 'ab-state-'));
+    const emptyKnown = path.join(stateDir, 'known_hosts');
+    writeFileSync(emptyKnown, '');
+    machine.ssh.known_hosts = emptyKnown;
+    const remote = new RemoteClient({ machine, system: null, policy: policyFor(stateDir) }, source);
+    await expect(remote.connection()).rejects.toBeInstanceOf(AuthenticationFailed);
+  }, 30_000);
+
+  it('connects when host key verification is disabled', async () => {
+    const machine = machineFor(server, { verifyHostKey: false });
+    const stateDir = mkdtempSync(path.join(tmpdir(), 'ab-state-'));
+    machine.ssh.known_hosts = path.join(stateDir, 'missing-known-hosts');
+    const remote = new RemoteClient({ machine, system: null, policy: policyFor(stateDir) }, source);
+    const connection = await remote.connection();
+    connection.close();
+  }, 30_000);
+});
+
+describe('remote helper RPC', () => {
+  it('reports a login banner as a remote error, not a lost connection', () => {
+    expect(() =>
+      parseRemoteReply({ stdout: 'login banner', stderr: '', code: 0 }, 'probe', 'host'),
+    ).toThrow(RemoteError);
+    expect(() => parseRemoteReply({ stdout: '', stderr: '', code: null }, 'probe', 'host')).toThrow(
+      ConnectionLost,
+    );
+    expect(() => parseRemoteReply({ stdout: '', stderr: '', code: 0 }, 'switch', 'host')).toThrow(
+      /reboot acknowledgement/,
+    );
+    expect(() =>
+      parseRemoteReply({ stdout: '{"ok":true}', stderr: '', code: 0 }, 'switch', 'host'),
+    ).toThrow(/reboot acknowledgement/);
+    expect(() =>
+      parseRemoteReply(
+        { stdout: '{"ok":false,"error":"BootNext conflict"}', stderr: '', code: 1 },
+        'switch',
+        'host',
+      ),
+    ).toThrow('BootNext conflict');
+  });
+});
