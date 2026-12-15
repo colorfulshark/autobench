@@ -194,6 +194,37 @@ describe('rsync transfer over the authenticated connection', () => {
   }, 120_000);
 });
 
+describe('rsync with hostile file names', () => {
+  it('transfers names that look like flags, contain newlines or quotes', async () => {
+    if (!hasRsync) return;
+    const source = mkdtempSync(path.join(scratchRoot, 'src-rsync-names-'));
+    // The `--files-from` listing is NUL separated, so neither the leading dashes
+    // nor the embedded newline may be interpreted by rsync or the shell.
+    makeTree(source, {
+      '--looks-like-flag': 'flag',
+      dollar$name: 'dollar',
+      "quote'name": 'quote',
+      'unicode-名字.txt': 'unicode',
+      'weird\nname': 'newline',
+      'with space': 'space',
+    });
+    const run = await runSync('rsync', source);
+    expect(syncStats(run).files).toBe(6);
+    for (const name of Object.keys({
+      '--looks-like-flag': 1,
+      dollar$name: 1,
+      "quote'name": 1,
+      'unicode-名字.txt': 1,
+      'weird\nname': 1,
+      'with space': 1,
+    })) {
+      expect(readFileSync(path.join(run.workspace.source, name), 'utf8')).toBe(
+        readFileSync(path.join(source, name), 'utf8'),
+      );
+    }
+  }, 120_000);
+});
+
 describe('git transfer', () => {
   it('ships only committed blobs and reports the pinned commit', async () => {
     const source = mkdtempSync(path.join(scratchRoot, 'src-git-'));

@@ -31,6 +31,7 @@ import {
   inventory,
   posixNormpath,
   readManifest,
+  syncTransfer,
   validateLink,
   whichTool,
   worktreeEntries,
@@ -45,6 +46,7 @@ import {
   readManifestFile,
   scratch,
   setMtimeNs,
+  writeManifestFile,
 } from '../helpers/source-sync-fixtures.js';
 import type { SyncEntry } from '../../src/build/source_sync.js';
 
@@ -206,6 +208,30 @@ describe('worktree inventory', () => {
     await expect(
       inventory(root, directory(), 'run', [], new Set(), false, 'rsync'),
     ).rejects.toThrow(/目录外/);
+  });
+
+  it('rejects unsupported file types such as fifos', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    spawnSync('mkfifo', [path.join(root, 'pipe')]);
+    await expect(
+      inventory(root, directory(), 'run', [], new Set(), false, 'rsync'),
+    ).rejects.toThrow(/不支持此文件类型/);
+  });
+
+  it('reuses a manifest entry whose mtime the builder invalidated', async () => {
+    const root = directory();
+    const work = directory();
+    makeTree(root, { file: 'data' });
+    setMtimeNs(path.join(root, 'file'), 1_750_000_000_123_456_789n);
+    await inventory(root, work, 'run1', [], new Set(), false, 'rsync');
+    const manifest = readManifestFile(path.join(work, 'next.gz'));
+    // `snapshot` sets mtime to None when the preceding build touched the file.
+    manifest.files['file'] = ['file', 0o644, null, manifest.files['file']?.[3] ?? ''];
+    writeManifestFile(path.join(work, 'manifest.gz'), { id: 'run1', files: manifest.files });
+    const result = await inventory(root, work, 'run2', [], new Set(), false, 'rsync');
+    expect(result.stats.files).toBe(1);
+    expect(result.changed.size).toBe(1);
   });
 
   it('accepts in-tree symlinks and records their target', async () => {
@@ -508,6 +534,26 @@ describe('git inventory', () => {
     }).rejects.toThrow(/子模块/);
   });
 
+  it('handles a source directory that is a repository subdirectory', async () => {
+    const repo = directory();
+    makeTree(repo, { 'pkg/deep/f': 'x', other: 'y' });
+    initRepo(repo);
+    const source = path.join(repo, 'pkg');
+    const commit = runGit(source, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+    const listed: Array<[string, SyncEntry]> = [];
+    for await (const item of gitEntries(source, () => false, {}, commit)) {
+      listed.push([item[0], item[1]]);
+    }
+    // Paths are relative to `source`, not to the repository root.
+    expect(listed.map(([name]) => name).sort()).toEqual(['deep', 'deep/f']);
+    // A dirty file outside the source subdirectory is not in the sync scope.
+    makeTree(repo, { other: 'dirty' });
+    expect(cleanHead(source, () => false)).toBe(commit);
+    // A dirty file inside it is.
+    makeTree(source, { 'deep/f': 'modified' });
+    expect(() => cleanHead(source, () => false)).toThrow(/未提交的修改（deep\/f）/);
+  });
+
   it('reuses the previous mtime when the blob did not change', async () => {
     const root = directory();
     makeTree(root, { file: 'data' });
@@ -521,6 +567,25 @@ describe('git inventory', () => {
       listed.push([item[0], item[1]]);
     }
     expect(listed.find(([name]) => name === 'file')?.[1][2]).toBe(1_750_000_000_123_456_789n);
+  });
+});
+
+describe('RemoteBuild adapter', () => {
+  it('rejects an incomplete prepare reply before touching the source', async () => {
+    await expect(
+      syncTransfer({
+        connection: null as never,
+        sftp: null as never,
+        source: '/nonexistent',
+        job: '/remote/jobs/run',
+        directory: directory(),
+        software: { sync_method: 'scp', excludes: [] },
+        protected: new Set(),
+        info: { tools: 'rsync' },
+        progress: () => undefined,
+        requireCleanGit: false,
+      }),
+    ).rejects.toThrow(/无效的同步信息/);
   });
 });
 
