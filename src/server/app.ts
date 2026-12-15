@@ -7,6 +7,7 @@
  */
 
 import { existsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -177,6 +178,19 @@ export async function startServer(
   }
   // Keep the process alive until a signal arrives.
   await new Promise<void>(() => undefined);
+}
+
+/**
+ * Bind addresses must be literal IPv4/IPv6 addresses, matching the previous
+ * `ip_address(host)` validation. Hostnames are rejected before listening.
+ */
+export function normalizeListenAddress(host: string): string {
+  const address = host.trim();
+  if (!address || isIP(address) === 0) {
+    throw new Error(`invalid listen address: ${host}`);
+  }
+  // `ip_address` prints the canonical compressed form (for example 2001:db8::1).
+  return isIP(address) === 6 ? new URL(`http://[${address}]`).hostname.slice(1, -1) : address;
 }
 
 /** Load the initial configuration when the CLI passed one. */
