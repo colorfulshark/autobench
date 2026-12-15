@@ -78,6 +78,8 @@ async def ssh_exec(
     description: str = "",
 ) -> str:
     """Profile, trace or install tools. Briefly explain the purpose in Chinese in description.
+    Runs in a fresh non-interactive Bash in the remote home directory. The shell exit status
+    determines success. Use && for dependent commands or set -eo pipefail for strict execution.
     No boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact."""
     return await call("ssh_exec", locals())
 

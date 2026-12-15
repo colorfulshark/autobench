@@ -63,7 +63,7 @@ def target_home(tmp_path, monkeypatch):
     home = tmp_path / "target-home"
     home.mkdir()
 
-    async def run_deploy_command(self, connection, script, env, progress, timeout):
+    async def run_deploy_command(self, connection, script, env, progress, timeout, *, strict=True):
         assert connection is self
         assert all(key.startswith("AUTOBENCH_") for key in env)
         process = await asyncio.create_subprocess_exec(
@@ -75,7 +75,9 @@ def target_home(tmp_path, monkeypatch):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
         )
-        data = json.dumps({"script": script, "env": env, "timeout": timeout}).encode()
+        data = json.dumps(
+            {"script": script, "env": env, "timeout": timeout, "strict": strict}
+        ).encode()
         process.stdin.write(data + b"\n")
         try:
             while chunk := await process.stdout.read(8192):

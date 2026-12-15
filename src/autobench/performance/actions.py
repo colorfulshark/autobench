@@ -193,7 +193,7 @@ class Actions:
                         del data[:-limit]
 
                     code = await client.run_deploy_command(
-                        connection, script, env or {}, output, timeout
+                        connection, script, env or {}, output, timeout, strict=tool != "ssh_exec"
                     )
                     return dict(
                         exit_code=code,

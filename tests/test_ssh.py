@@ -372,6 +372,24 @@ async def test_deployment_lock_guards_local_callback_on_verified_boot(ssh_server
     assert entered == [True]
 
 
+async def test_remote_bash_pipeline_status(ssh_server):
+    client, _ = ssh_server
+    script = "yes sample | head -n 1; echo done"
+    output = bytearray()
+
+    def collect(chunk):
+        output.extend(chunk)
+
+    async with client.connection() as connection:
+        code = await client.run_deploy_command(connection, script, {}, collect, 5)
+        assert code == 141
+        assert output == b"sample\n"
+        output.clear()
+        code = await client.run_deploy_command(connection, script, {}, collect, 5, strict=False)
+        assert code == 0
+        assert output == b"sample\ndone\n"
+
+
 async def test_cancel_deploy_stops_remote_shell_before_unlocking(ssh_server, tmp_path):
     client, _ = ssh_server
     root = tmp_path / "remote"

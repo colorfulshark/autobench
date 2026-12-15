@@ -557,7 +557,8 @@ async def test_ssh_retries_only_before_remote_execution(mcp_controller, monkeypa
         if failure == "release":
             raise ConnectionLost("释放锁时中断")
 
-    async def run(connection, script, env, output, timeout):
+    async def run(connection, script, env, output, timeout, *, strict):
+        assert not strict
         scripts.append(script)
         if failure == "disconnect":
             raise ConnectionLost("执行中断 fixture-secret")
@@ -1357,7 +1358,8 @@ async def test_diagnostic_preparation_matches_config(config, tmp_path, monkeypat
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
 
-        async def run_deploy_command(self, conn, script, env, output, timeout):
+        async def run_deploy_command(self, conn, script, env, output, timeout, *, strict):
+            assert strict
             proc = subprocess.run(
                 ["bash", "-eo", "pipefail"], input=script.encode(), env=None, capture_output=True
             )
@@ -1788,6 +1790,34 @@ def performance_target(config, monkeypatch, target_home):
 
     monkeypatch.setattr(FakeRemote, "deploy_with_lock", deploy, raising=False)
     return target_home
+
+
+async def test_ssh_exec_uses_plain_bash(mcp_controller, performance_target):
+    async def run(command):
+        return await mcp_controller.dispatch("ssh_exec", dict(system=TARGET, command=command))
+
+    reply = await run("echo before; false; echo after; false | cat")
+    assert reply["status"] == "completed"
+    assert reply["result"] == dict(exit_code=0, output="before\nafter\n", truncated=False)
+
+    reply = await run("echo diagnostic; exit 23")
+    assert reply["status"] == "failed" and reply["exit_code"] == 23
+    assert reply["result"]["output"] == "diagnostic\n"
+
+    reply = await run("set -eo pipefail; false | cat; echo unreachable")
+    assert reply["status"] == "failed" and reply["exit_code"] == 1
+    assert reply["result"]["output"] == ""
+
+
+async def test_apply_configuration_keeps_strict_bash(mcp_controller, performance_target):
+    reply = await mcp_controller.dispatch(
+        "apply_configuration",
+        dict(inspect_command="true", command="false | cat; echo unreachable", restore="true"),
+    )
+    assert reply["status"] == "failed"
+    assert reply["result"]["apply"]["exit_code"] == 1
+    assert reply["result"]["apply"]["output"] == ""
+    assert "after" not in reply["result"]
 
 
 @pytest.mark.parametrize("case", ["comparison", "configuration", "timeout", "legacy"])

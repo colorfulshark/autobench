@@ -732,8 +732,9 @@ def deployment_script():
         script.write(payload["script"].encode())
         script.seek(0)
         fd = script.fileno()
+        options = ["-e", "-o", "pipefail"] if payload.get("strict", True) else []
         process = subprocess.Popen(
-            ["bash", "-e", "-o", "pipefail", "/dev/fd/%d" % fd],
+            ["bash", *options, "/dev/fd/%d" % fd],
             pass_fds=(fd,),
             cwd=Path.home(),
             env={**os.environ, **payload["env"]},

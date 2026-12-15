@@ -247,11 +247,15 @@ class RemoteClient(SSHClient):
         env: dict[str, str],
         progress: Callable,
         timeout: int,
+        *,
+        strict: bool = True,
     ) -> int:
         # Use the verified connection holding the deployment lock. Keep user
         # scripts out of process arguments and avoid SSH AcceptEnv requirements.
         command = shlex.join(["python3", "-c", self.source, "deployment-script"])
-        payload = json.dumps({"script": script, "env": env, "timeout": timeout}).encode()
+        payload = json.dumps(
+            {"script": script, "env": env, "timeout": timeout, "strict": strict}
+        ).encode()
         try:
             async with asyncio.timeout(timeout + 15):
                 async with connection.create_process(
