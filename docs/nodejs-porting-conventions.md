@@ -68,12 +68,13 @@
 - 单元测试放 `tests/unit/<module>.test.ts`；集成测试放 `tests/integration/`。
 - 运行：`npx vitest run tests/unit/<file>.test.ts`。
 - 必须运行 `npx tsc --noEmit`、`npx eslint <改动的文件>`、`npx prettier --write <改动文件>`。
-- 真实 SSH 用 `tests/helpers/ssh-fixture.ts`（启动 `tests/python/ssh_test_server.py`，
-  需要 `/home/rwang/upstream/autobench/.venv/bin/python`，其中装有 asyncssh）。
-- 参照 pytest 对应用例：`tests/test_<module>.py`，逐条迁移，不减少断言强度。
-- 禁止修改原 Python 测试；禁止测试真实机器、真实凭据或付费模型。
+- 真实 SSH 用 `tests/helpers/ssh-fixture.ts`（启动 `tests/python/ssh_test_server.py`），
+  需要装有 `asyncssh` 的 Python 解释器；可用 `AUTOBENCH_TEST_PYTHON` 指定。
+- 远端执行器测试在 `tests/python/`（独立 pytest 套件，只加载 `remote/` 下的脚本），
+  运行 `python3 -m pytest tests/python -q`。
+- 禁止测试真实机器、真实凭据或付费模型。
 
 ## 模块边界
 
-- 每个实现者只写自己任务范围内的文件，禁止修改其他模块（需要改动时在结果里说明）。
-- 禁止 git commit / push / branch 操作。
+- 各模块通过 `Deps` 注入协作对象，避免 `performance`/`build` 反向依赖 `server`。
+- 跨进程状态一律落 SQLite + `flock(1)`，不要用进程内 Mutex 替代。
