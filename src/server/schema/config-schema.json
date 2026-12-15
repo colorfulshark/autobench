@@ -1,0 +1,292 @@
+{
+  "$defs": {
+    "Benchmark": {
+      "additionalProperties": false,
+      "properties": {
+        "id": { "title": "Id", "type": "string" },
+        "type": { "const": "unixbench", "default": "unixbench", "title": "Type", "type": "string" },
+        "source_archive": { "format": "path", "title": "Source Archive", "type": "string" },
+        "source_subdir": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Source Subdir"
+        },
+        "source_sha256": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Source Sha256"
+        },
+        "make_args": { "items": { "type": "string" }, "title": "Make Args", "type": "array" },
+        "args": { "items": { "type": "string" }, "title": "Args", "type": "array" },
+        "tests": { "items": { "type": "string" }, "title": "Tests", "type": "array" },
+        "env": { "additionalProperties": { "type": "string" }, "title": "Env", "type": "object" },
+        "repetitions": { "default": 1, "minimum": 1, "title": "Repetitions", "type": "integer" },
+        "warmup": { "default": true, "title": "Warmup", "type": "boolean" },
+        "build_timeout": {
+          "default": 1800,
+          "exclusiveMinimum": 0,
+          "title": "Build Timeout",
+          "type": "number"
+        },
+        "timeout": { "default": 21600, "exclusiveMinimum": 0, "title": "Timeout", "type": "number" }
+      },
+      "required": ["id", "source_archive"],
+      "title": "Benchmark",
+      "type": "object"
+    },
+    "Machine": {
+      "additionalProperties": false,
+      "properties": {
+        "id": { "title": "Id", "type": "string" },
+        "ssh": { "$ref": "#/$defs/SSHConfig" },
+        "systems": {
+          "items": { "$ref": "#/$defs/System" },
+          "minItems": 1,
+          "title": "Systems",
+          "type": "array"
+        },
+        "remote_dir": {
+          "default": ".local/state/autobench",
+          "title": "Remote Dir",
+          "type": "string"
+        }
+      },
+      "required": ["id", "ssh", "systems"],
+      "title": "Machine",
+      "type": "object"
+    },
+    "Policy": {
+      "additionalProperties": false,
+      "properties": {
+        "plan_name": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Plan Name"
+        },
+        "parallel_machines": {
+          "default": 4,
+          "minimum": 1,
+          "title": "Parallel Machines",
+          "type": "integer"
+        },
+        "poll_interval": {
+          "default": 10,
+          "exclusiveMinimum": 0,
+          "title": "Poll Interval",
+          "type": "number"
+        },
+        "settle_seconds": {
+          "default": 60,
+          "minimum": 0,
+          "title": "Settle Seconds",
+          "type": "number"
+        },
+        "reconnect_timeout": {
+          "default": 900,
+          "exclusiveMinimum": 0,
+          "title": "Reconnect Timeout",
+          "type": "number"
+        },
+        "boot_timeout": {
+          "default": 600,
+          "exclusiveMinimum": 0,
+          "title": "Boot Timeout",
+          "type": "number"
+        },
+        "connect_timeout": {
+          "default": 15,
+          "exclusiveMinimum": 0,
+          "title": "Connect Timeout",
+          "type": "number"
+        },
+        "state_dir": {
+          "default": "~/.local/state/autobench",
+          "format": "path",
+          "title": "State Dir",
+          "type": "string"
+        },
+        "output_dir": {
+          "default": "results",
+          "format": "path",
+          "title": "Output Dir",
+          "type": "string"
+        }
+      },
+      "title": "Policy",
+      "type": "object"
+    },
+    "SOCKS5Proxy": {
+      "additionalProperties": false,
+      "properties": {
+        "host": { "title": "Host", "type": "string" },
+        "port": {
+          "default": 1080,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "username": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Username"
+        },
+        "password": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Password"
+        }
+      },
+      "required": ["host"],
+      "title": "SOCKS5Proxy",
+      "type": "object"
+    },
+    "SSHConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "host": { "title": "Host", "type": "string" },
+        "port": {
+          "default": 22,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "username": { "title": "Username", "type": "string" },
+        "password": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Password"
+        },
+        "client_keys": {
+          "items": { "format": "path", "type": "string" },
+          "title": "Client Keys",
+          "type": "array"
+        },
+        "agent": { "default": true, "title": "Agent", "type": "boolean" },
+        "verify_host_key": { "default": true, "title": "Verify Host Key", "type": "boolean" },
+        "known_hosts": {
+          "default": "~/.ssh/known_hosts",
+          "format": "path",
+          "title": "Known Hosts",
+          "type": "string"
+        },
+        "host_key_alias": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Host Key Alias"
+        },
+        "proxy": {
+          "anyOf": [{ "$ref": "#/$defs/SOCKS5Proxy" }, { "type": "null" }],
+          "default": null
+        }
+      },
+      "required": ["host", "username"],
+      "title": "SSHConfig",
+      "type": "object"
+    },
+    "SSHOverride": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Host"
+        },
+        "port": {
+          "anyOf": [{ "maximum": 65535, "minimum": 1, "type": "integer" }, { "type": "null" }],
+          "default": null,
+          "title": "Port"
+        },
+        "username": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Username"
+        },
+        "password": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Password"
+        },
+        "client_keys": {
+          "anyOf": [
+            { "items": { "format": "path", "type": "string" }, "type": "array" },
+            { "type": "null" }
+          ],
+          "default": null,
+          "title": "Client Keys"
+        },
+        "agent": {
+          "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+          "default": null,
+          "title": "Agent"
+        },
+        "verify_host_key": {
+          "anyOf": [{ "type": "boolean" }, { "type": "null" }],
+          "default": null,
+          "title": "Verify Host Key"
+        },
+        "known_hosts": {
+          "anyOf": [{ "format": "path", "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Known Hosts"
+        },
+        "host_key_alias": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Host Key Alias"
+        },
+        "proxy": {
+          "anyOf": [{ "$ref": "#/$defs/SOCKS5Proxy" }, { "type": "null" }],
+          "default": null
+        }
+      },
+      "title": "SSHOverride",
+      "type": "object"
+    },
+    "System": {
+      "additionalProperties": false,
+      "properties": {
+        "id": { "title": "Id", "type": "string" },
+        "enabled": { "default": true, "title": "Enabled", "type": "boolean" },
+        "boot_entry": { "title": "Boot Entry", "type": "string" },
+        "grub_entry": {
+          "anyOf": [{ "type": "string" }, { "type": "null" }],
+          "default": null,
+          "title": "Grub Entry"
+        },
+        "init_command": {
+          "default": "",
+          "maxLength": 65536,
+          "title": "Init Command",
+          "type": "string"
+        },
+        "ssh": { "$ref": "#/$defs/SSHOverride" },
+        "env": { "additionalProperties": { "type": "string" }, "title": "Env", "type": "object" }
+      },
+      "required": ["id", "boot_entry"],
+      "title": "System",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "version": { "const": 1, "default": 1, "title": "Version", "type": "integer" },
+    "machines": {
+      "items": { "$ref": "#/$defs/Machine" },
+      "minItems": 1,
+      "title": "Machines",
+      "type": "array"
+    },
+    "benchmarks": {
+      "items": { "$ref": "#/$defs/Benchmark" },
+      "minItems": 1,
+      "title": "Benchmarks",
+      "type": "array"
+    },
+    "policy": { "$ref": "#/$defs/Policy" }
+  },
+  "required": ["machines", "benchmarks"],
+  "title": "Config",
+  "type": "object"
+}

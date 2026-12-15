@@ -1,0 +1,335 @@
+/**
+ * Unit tests for the source-sync port.
+ *
+ * These mirror `tests/test_ssh.py` (inventory behaviour, link rejection, Git
+ * rules) plus the manifest precision regression that motivates the lossless JSON
+ * handling: an mtime of 1750000000123456789 must survive a write/read round trip
+ * unchanged, otherwise every sync re-uploads every file.
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { gzipSync } from 'node:zlib';
+import {
+  UncommittedChanges,
+  cleanHead,
+  fnmatchCase,
+  git,
+  gitEntries,
+  inventory,
+  posixNormpath,
+  readManifest,
+  validateLink,
+  whichTool,
+  worktreeEntries,
+} from '../../src/build/source_sync.js';
+import { RemoteError } from '../../src/shared/errors.js';
+import {
+  git as runGit,
+  initRepo,
+  link,
+  makeTree,
+  manifestText,
+  readManifestFile,
+  scratch,
+  setMtimeNs,
+  writeManifestFile,
+} from '../helpers/source-sync-fixtures.js';
+import type { SyncEntry } from '../../src/build/source_sync.js';
+
+function directory(): string {
+  return mkdtempSync(path.join(tmpdir(), 'ab-inv-'));
+}
+
+async function entries(
+  source: string,
+  ignored: (relative: string) => boolean = () => false,
+): Promise<Array<[string, SyncEntry]>> {
+  const out: Array<[string, SyncEntry]> = [];
+  for await (const [name, entry] of worktreeEntries(source, ignored, () => undefined)) {
+    out.push([name, entry]);
+  }
+  return out;
+}
+
+/** Promote `next.gz` to `manifest.gz`, as the remote builder would. */
+function promote(directoryPath: string): void {
+  copyFileSync(path.join(directoryPath, 'next.gz'), path.join(directoryPath, 'manifest.gz'));
+}
+
+describe('fnmatch semantics', () => {
+  it('matches Python fnmatchcase including path separators', () => {
+    // `*` also crosses `/`, exactly like Python's fnmatch.
+    expect(fnmatchCase('a/b.tmp', '*.tmp')).toBe(true);
+    expect(fnmatchCase('a/b/o', 'a/*')).toBe(true);
+    expect(fnmatchCase('a', '[!b]')).toBe(true);
+    expect(fnmatchCase('b', '[!b]')).toBe(false);
+    expect(fnmatchCase('x', '?')).toBe(true);
+    expect(fnmatchCase('ab', '?')).toBe(false);
+    expect(fnmatchCase('A.TMP', '*.tmp')).toBe(false);
+  });
+});
+
+describe('posix path helpers', () => {
+  it('normalises like os.path.normpath', () => {
+    expect(posixNormpath('some/../../other')).toBe('../other');
+    expect(posixNormpath('/a/./b/../c')).toBe('/a/c');
+    expect(posixNormpath('')).toBe('.');
+    expect(posixNormpath('a//b/')).toBe('a/b');
+  });
+
+  it('rejects escaping link targets', () => {
+    expect(() => validateLink('escape', '../other')).toThrow(/目录外/);
+    expect(() => validateLink('escape', '/etc/passwd')).toThrow(/目录外/);
+    expect(() => validateLink('a/escape', '../../other')).toThrow(/目录外/);
+    expect(() => validateLink('link', 'code/run me')).not.toThrow();
+    expect(() => validateLink('a/link', '../b')).not.toThrow();
+  });
+});
+
+describe('worktree inventory', () => {
+  it('skips .git, excludes and protected paths, and follows the fnmatch rule', async () => {
+    const root = directory();
+    makeTree(root, {
+      '.git/config': 'ignored',
+      'test.tmp': 'ignored',
+      'code/ignore.o': 'ignored',
+      'code/run me': 'run',
+      private: 'secret',
+      '\u4e8c\u8fdb\u5236': Buffer.from([0, 1, 2, 3]),
+    });
+    const result = await inventory(
+      root,
+      directory(),
+      'run1',
+      ['*.tmp', '*.o'],
+      new Set([path.join(root, 'private')]),
+      false,
+      'rsync',
+    );
+    expect([...result.changed.keys()].sort()).toEqual(['code/run me', '\u4e8c\u8fdb\u5236'].sort());
+    expect(result.stats.files).toBe(2);
+    // 3 bytes for "run", 4 bytes for the binary file.
+    expect(result.stats.bytes).toBe(7);
+    expect(result.stats.removed).toBe(0);
+  });
+
+  it('rejects a symlink pointing outside the source tree', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    link(root, 'escape', '../other');
+    await expect(
+      inventory(root, directory(), 'run', [], new Set(), false, 'rsync'),
+    ).rejects.toThrow(/目录外/);
+  });
+
+  it('accepts in-tree symlinks and records their target', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    link(root, 'link', 'file');
+    const listed = await entries(root);
+    const target = listed.find(([name]) => name === 'link');
+    expect(target?.[1][0]).toBe('link');
+    expect(target?.[1][3]).toBe('file');
+  });
+
+  it('records nanosecond mtimes exactly', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    setMtimeNs(path.join(root, 'file'), 1_750_000_000_123_456_789n);
+    const listed = await entries(root);
+    const entry = listed.find(([name]) => name === 'file');
+    expect(entry?.[1][2]).toBe(1_750_000_000_123_456_789n);
+  });
+
+  it('reuses unchanged entries and reports removals', async () => {
+    const root = directory();
+    const work = directory();
+    makeTree(root, { keep: 'same', drop: 'gone', change: 'first' });
+
+    const first = await inventory(root, work, 'run1', [], new Set(), false, 'rsync');
+    expect(first.stats).toEqual({ files: 3, bytes: 13, removed: 0 });
+    promote(work);
+    expect(readManifestFile(path.join(work, 'manifest.gz')).id).toBe('run1');
+
+    // Unchanged tree: nothing to transfer.
+    const second = await inventory(root, work, 'run2', [], new Set(), false, 'rsync');
+    expect(second.stats).toEqual({ files: 0, bytes: 0, removed: 0 });
+    expect(second.changed.size).toBe(0);
+    promote(work);
+
+    // One changed file, one removal.
+    makeTree(root, { change: 'second' });
+    rmSync(path.join(root, 'drop'));
+    const third = await inventory(root, work, 'run3', [], new Set(), false, 'rsync');
+    expect(third.stats).toEqual({ files: 1, bytes: 6, removed: 1 });
+    expect([...third.changed.keys()]).toEqual(['change']);
+  });
+
+  it('treats a dirty build as fully changed', async () => {
+    const root = directory();
+    const work = directory();
+    makeTree(root, { a: 'one', b: 'two' });
+    await inventory(root, work, 'run1', [], new Set(), false, 'rsync');
+    promote(work);
+    const dirty = await inventory(root, work, 'run2', [], new Set(), true, 'rsync');
+    expect(dirty.stats.files).toBe(2);
+    expect(dirty.changed.size).toBe(2);
+  });
+
+  it('stops when the abort signal fires', async () => {
+    const root = directory();
+    makeTree(root, { a: 'one', b: 'two' });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      inventory(root, directory(), 'run', [], new Set(), false, 'rsync', {
+        signal: controller.signal,
+      }),
+    ).rejects.toThrow(/取消/);
+  });
+});
+
+describe('manifest precision', () => {
+  it('round-trips 1750000000123456789 without rewriting the JSON number', async () => {
+    const root = directory();
+    const work = directory();
+    makeTree(root, { file: 'data' });
+    setMtimeNs(path.join(root, 'file'), 1_750_000_000_123_456_789n);
+    await inventory(root, work, 'run1', [], new Set(), false, 'rsync');
+    // The raw JSON must contain the exact integer literal, not a rounded double.
+    expect(manifestText(path.join(work, 'next.gz'))).toContain('1750000000123456789');
+    const parsed = readManifest(path.join(work, 'next.gz'));
+    expect(parsed.files['file']?.[2]).toBe(1_750_000_000_123_456_789n);
+    expect(parsed.id).toBe('run1');
+    expect(parsed.files['file']?.[0]).toBe('file');
+    // A plain JSON.parse would have produced 1750000000123456800.
+    expect(String(Number(parsed.files['file']?.[2]))).not.toBe('1750000000123456789');
+  });
+
+  it('returns an empty manifest for a first build', () => {
+    expect(readManifest(path.join(directory(), 'missing.gz'))).toEqual({ id: null, files: {} });
+  });
+
+  it('rejects a malformed manifest', () => {
+    const bad = path.join(directory(), 'bad.gz');
+    writeFileSync(bad, gzipSync(Buffer.from('[1,2]', 'utf8')));
+    expect(() => readManifest(bad)).toThrow(RemoteError);
+  });
+});
+
+describe('git inventory', () => {
+  it('lists committed blobs, honours excludes and detects uncommitted changes', async () => {
+    const root = directory();
+    makeTree(root, {
+      'code/run me': { content: 'committed', mode: 0o755 },
+      'code/ignore.o': Buffer.alloc(4),
+      private: 'private',
+    });
+    link(root, 'link', 'code/run me');
+    initRepo(root);
+    makeTree(root, { 'code/run me': 'modified', '.config': 'config' });
+
+    const commit = runGit(root, ['rev-parse', 'HEAD']).trim();
+    const ignored = (relative: string): boolean =>
+      relative === '.config' || path.posix.basename(relative) === 'ignore.o';
+    const listed: Array<[string, SyncEntry]> = [];
+    for await (const item of gitEntries(root, ignored, {}, commit)) {
+      listed.push([item[0], item[1]]);
+    }
+    const byName = new Map(listed);
+    // Untracked `.config` is not part of the tree; committed content is used.
+    expect(byName.has('.config')).toBe(false);
+    expect(byName.get('code/run me')?.[3]).toBe(
+      runGit(root, ['rev-parse', 'HEAD:./code/run me']).trim(),
+    );
+    expect(byName.get('code')?.[0]).toBe('dir');
+    expect(byName.get('link')?.[0]).toBe('link');
+    expect(byName.get('link')?.[3]).toBe('code/run me');
+    expect(byName.get('link')?.[1]).toBe(0o777);
+
+    expect(() => cleanHead(root, ignored)).toThrow(UncommittedChanges);
+    expect(() => cleanHead(root, ignored)).toThrow(/未提交的修改/);
+    runGit(root, ['add', '.']);
+    runGit(root, ['commit', '-qm', 'candidate']);
+    expect(cleanHead(root, ignored)).toBe(runGit(root, ['rev-parse', 'HEAD']).trim());
+  });
+
+  it('reports a missing HEAD with the documented message', () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    expect(() => cleanHead(root, () => false)).toThrow(UncommittedChanges);
+    expect(() => cleanHead(root, () => false)).toThrow(/有效的 HEAD/);
+  });
+
+  it('rejects submodules', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    initRepo(root);
+    const inner = directory();
+    makeTree(inner, { inner: 'data' });
+    initRepo(inner);
+    runGit(root, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', inner, 'mod']);
+    runGit(root, ['commit', '-qm', 'with submodule']);
+    const commit = runGit(root, ['rev-parse', 'HEAD']).trim();
+    await expect(async () => {
+      for await (const _item of gitEntries(root, () => false, {}, commit)) {
+        // Drain: the submodule record must abort the scan.
+      }
+    }).rejects.toThrow(/子模块/);
+  });
+
+  it('reuses the previous mtime when the blob did not change', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    const commit = initRepo(root);
+    const oid = runGit(root, ['rev-parse', 'HEAD:./file']).trim();
+    const previous: Record<string, SyncEntry> = {
+      file: ['file', 0o644, 1_750_000_000_123_456_789n, oid],
+    };
+    const listed: Array<[string, SyncEntry]> = [];
+    for await (const item of gitEntries(root, () => false, previous, commit)) {
+      listed.push([item[0], item[1]]);
+    }
+    expect(listed.find(([name]) => name === 'file')?.[1][2]).toBe(1_750_000_000_123_456_789n);
+  });
+});
+
+describe('tool detection', () => {
+  it('finds rsync and git on PATH and nothing for a bogus tool', () => {
+    expect(whichTool('rsync')).toMatch(/rsync$/);
+    expect(whichTool('git')).toMatch(/git$/);
+    expect(whichTool('definitely-not-a-tool-xyz')).toBeNull();
+  });
+});
+
+describe('scratch helpers', () => {
+  it('creates and cleans scratch directories', () => {
+    const value = scratch();
+    expect(existsSync(value.root)).toBe(true);
+    value.cleanup();
+    expect(existsSync(value.root)).toBe(false);
+  });
+
+  it('leaves the source tree untouched', async () => {
+    const root = directory();
+    makeTree(root, { a: 'one' });
+    chmodSync(path.join(root, 'a'), 0o640);
+    await inventory(root, directory(), 'run', [], new Set(), false, 'rsync');
+    expect(readdirSync(root)).toEqual(['a']);
+    expect(readFileSync(path.join(root, 'a'), 'utf8')).toBe('one');
+    // `git` is only invoked by the git method.
+    expect(() => git(root, ['rev-parse'])).toThrow(RemoteError);
+  });
+});

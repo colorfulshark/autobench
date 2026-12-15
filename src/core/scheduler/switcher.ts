@@ -42,6 +42,7 @@ import {
   type RemoteJobStatus,
 } from '../../ssh/remote.js';
 import { getAdapter } from '../../adapters/index.js';
+import { remoteRunnerSource } from './runner-source.js';
 
 export interface BenchmarkRequirement {
   requirements(benchmark: Config['benchmarks'][number]): string[];
@@ -353,23 +354,10 @@ function defaultClientFactory(
   system: SystemConfig | null,
   policy: PolicyConfig,
 ): RemoteClient {
-  const source = remoteRunnerSource();
-  return new RemoteClient({ machine, system, policy }, source);
-}
-
-let cachedRunnerSource: string | null = null;
-
-/** Read the bundled remote helper once; it is shipped with the npm package. */
-export function remoteRunnerSource(): string {
-  if (cachedRunnerSource !== null) return cachedRunnerSource;
-  // Imported lazily so the scheduler can be imported before packaging paths exist.
-  const { readFileSync } = require('node:fs') as typeof import('node:fs');
-  const url = new URL('../../../remote/remote_runner.py', import.meta.url);
-  cachedRunnerSource = readFileSync(url, 'utf8');
-  return cachedRunnerSource;
+  return new RemoteClient({ machine, system, policy }, remoteRunnerSource());
 }
 
 export { RemoteClient, Store, SystemSwitcher as Switcher, mergedEnv, path, posix };
 export type { Job, RemoteJobStatus };
 export { acknowledgeJob, cancelJob, downloadArtifacts, jobStatus, stageJob, startJob };
-export { AutoBenchError, TargetMismatch, randomUUID };
+export { AutoBenchError, TargetMismatch, randomUUID, remoteRunnerSource };

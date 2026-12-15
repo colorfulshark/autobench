@@ -136,7 +136,7 @@ export async function identifyBootEntries(
     }));
   if (entries.length === 0) {
     let message = '未识别到 UEFI 启动项，请检查 efibootmgr 与非交互 sudo 权限。';
-    if (probe.efi_error) message += ' ' + String(probe.efi_error);
+    if (typeof probe.efi_error === 'string' && probe.efi_error) message += ' ' + probe.efi_error;
     throw new AutoBenchError(message);
   }
   const result: BootEntriesResult = { entries };
@@ -146,8 +146,8 @@ export async function identifyBootEntries(
       boot_entry: (menu.boot_entry as string | null) ?? null,
       default_entry: (menu.default_entry as string | null) ?? null,
       entries: ((menu.entries ?? []) as Array<Record<string, unknown>>).map((entry) => ({
-        id: String(entry.id),
-        label: String(entry.label ?? ''),
+        id: typeof entry.id === 'string' ? entry.id : String(entry.id),
+        label: typeof entry.label === 'string' ? entry.label : '',
         selectable: Boolean(entry.selectable) && Boolean(menu.one_shot),
       })),
       error: menu.one_shot ? null : '此 GRUB 环境不支持一次性启动。',
@@ -157,7 +157,9 @@ export async function identifyBootEntries(
       boot_entry: efi.current ?? null,
       default_entry: null,
       entries: [],
-      error: '无法识别 GRUB 启动项。 ' + String(probe.grub_error),
+      error:
+        '无法识别 GRUB 启动项。 ' +
+        String(typeof probe.grub_error === 'string' ? probe.grub_error : ''),
     };
   }
   return result;

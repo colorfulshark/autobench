@@ -34,6 +34,7 @@ import {
   startJob,
 } from '../../ssh/remote.js';
 import { getAdapter } from '../../adapters/index.js';
+import { remoteRunnerSource } from './runner-source.js';
 import { SystemSwitcher, checkProbe, requirementsFor, type ClientFactory } from './switcher.js';
 
 export type ProgressReporter = (message: string) => void;
@@ -349,7 +350,7 @@ export class Scheduler extends SystemSwitcher {
         await this.retry(() =>
           stageJob(this.client(machine, system), {
             sourcePath: benchmark.source_archive,
-            runnerSource: runnerSource(),
+            runnerSource: remoteRunnerSource(),
             sourceSha256: String(benchmark.source_sha256),
             jobId: job.id,
             directory: directory!,
@@ -526,15 +527,6 @@ class Semaphore {
     if (next) next();
     else this.available += 1;
   }
-}
-
-let cachedRunner: string | null = null;
-
-function runnerSource(): string {
-  if (cachedRunner !== null) return cachedRunner;
-  const { readFileSync } = require('node:fs') as typeof import('node:fs');
-  cachedRunner = readFileSync(new URL('../../../remote/remote_runner.py', import.meta.url), 'utf8');
-  return cachedRunner;
 }
 
 /** Read-only discovery/doctor: never boot other systems to inspect them. */
