@@ -780,11 +780,7 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     }
 
     const journal = new Journal(directory, context.secrets);
-    try {
-      await journal.acquire();
-    } catch (error) {
-      throw error;
-    }
+    await journal.acquire();
     journal.replay = resume;
     try {
       journal.attach({

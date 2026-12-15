@@ -124,7 +124,11 @@ class IncrementalUtf8 {
 /** Code-point length, matching Python's `len(str)` for strings. */
 function charLength(text: string): number {
   let count = 0;
-  for (const _ of text) count += 1;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.codePointAt(index) ?? 0;
+    if (code > 0xffff) index += 1;
+    count += 1;
+  }
   return count;
 }
 
