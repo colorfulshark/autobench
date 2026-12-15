@@ -1,6 +1,7 @@
 # AutoBench 迁移进度
 
-最后更新：阶段 1–7 全部完成（2026-12-16）。阶段 8（验收、移除 Python 控制端、CI 收尾）进行中。
+最后更新：全部 8 个阶段完成（2026-12-16）。重构总结见
+[`docs/nodejs-migration-summary.md`](nodejs-migration-summary.md)。
 
 ## 状态总览
 
@@ -14,7 +15,7 @@
 | 5 | 构建部署、三种源码同步 | ✅ 完成 |
 | 6 | 性能工程、DeepSeek Harness、MCP | ✅ 完成 |
 | 7 | Web API、CLI、浏览器测试 | ✅ 完成 |
-| 8 | 验收、移除 Python 控制端、CI | 🚧 进行中 |
+| 8 | 验收、移除 Python 控制端、CI | ✅ 完成 |
 
 ## 阶段 0 记录
 
@@ -195,3 +196,20 @@
 全量测试现状：`npx vitest run` → 22 文件 / 557 passed, 1 skipped；
 `npx tsc --noEmit` 与 `npm run typecheck`（含 e2e tsconfig）通过；eslint 通过；
 `npx playwright test` → 8 passed。
+
+## 阶段 8 完成记录
+
+- 远端执行器独立测试：`tests/python/`（9 个测试文件，**227 passed**），只在
+  `importlib` 层加载 `remote/remote_runner.py` 与 `remote/build_worker.py`，
+  不依赖已删除的 Python 控制端；`tests/python/pytest.ini` 隔离仓库级 pytest 配置。
+- 删除本地 Python 控制端：`src/autobench/`（58 个文件）与 13 个控制端 pytest 测试文件、
+  `tests/conftest.py`；`pyproject.toml` 缩减为只发布/测试远端执行器的
+  `linux-autobench-remote`（仅依赖标准库，测试依赖 pytest）。
+- `remote/remote_runner.py`、`remote/build_worker.py` 与迁移前逐字节一致（已 diff 验证）。
+- CI：`.github/workflows/tests.yml` 三个 job —— Node 控制端（含 AsyncSSH fixture 依赖）、
+  远端 Python 执行器（pytest）、Playwright 浏览器验收。
+- 文档：迁移方案、兼容性说明、进度记录、移除清单、重构总结全部更新；
+  README 的安装、快速开始、测试、项目结构章节改为 Node.js 版本。
+- 最终门禁：`npm run typecheck`、`npm run lint`、`npm run format:check`、`npm test`
+  （23 文件 / 573 passed, 1 skipped）、`npm run build`、`npx playwright test`（8 passed）、
+  `python3 -m pytest tests/python -q`（227 passed）、`npm pack` + 干净目录安装验证。
