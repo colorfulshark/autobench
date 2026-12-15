@@ -722,6 +722,94 @@ function promptDisclosure(seq, body) {
   return details;
 }
 
+function memoryPanel(token) {
+  const scope = select([
+    ["grouped", "当前记忆"],
+    ["focus", "恢复重点"],
+    ["history", "全部历史"],
+    "当前进度", "环境事实", "分析发现", "剖析证据", ["待验证假设", "全部假设"],
+    "配置实验", "实验结论", "失败经验",
+  ]);
+  scope.setAttribute("aria-label", "筛选 Agent 记忆");
+  const search = input("search");
+  search.placeholder = "搜索记忆内容";
+  search.setAttribute("aria-label", search.placeholder);
+  const notes = group("perf-notes");
+  const refresh = button("查看新记忆", () => load(), "text-button");
+  refresh.hidden = true;
+  const header = heading("Agent 记忆", null, refresh, "database");
+  const tools = group("perf-memory-tools", scope, search);
+  const card = panel(group("perf-memory-head", header, tools), notes);
+  const labels = { pending: "待验证", confirmed: "已证实", refuted: "已证伪" };
+  let request = 0,
+    timeout;
+  function render({ seq, body, iteration, at }) {
+    const label = [
+      body.status ? "假设" + labels[body.status] : body.category,
+      body.system,
+      body.occurrences > 1 && body.occurrences + " 次",
+      body.hypothesis_id && "关联假设 #" + body.hypothesis_id,
+      labels[body.hypothesis_status],
+      body.superseded_by && "已被 #" + body.superseded_by + " 更新",
+    ].filter(Boolean).join(" · ");
+    const item = disclosure(label, body.text);
+    const text = body.text;
+    const preview = typeof text === "string" ? text : text?.detail || text?.reason || text?.hypothesis;
+    if (typeof preview === "string" && preview)
+      item.firstChild.replaceChildren(
+        node("span", "", label),
+        node("span", "hint perf-memory-preview", preview.slice(0, 100)),
+      );
+    item.dataset.seq = seq;
+    const original = body.memory_id !== seq ? "（原 #" + body.memory_id + "）" : "";
+    item.append(hint("第 " + iteration + " 轮 · " + when(at) + " · #" + seq + original));
+    return item;
+  }
+  async function load(before) {
+    if (version !== token) return;
+    const serial = ++request;
+    if (!before) refresh.hidden = true;
+    const mode = scope.value;
+    const params = new URLSearchParams({ latest: true, limit: 51, keyword: search.value.trim() });
+    if (["grouped", "focus", "history"].includes(mode)) params.set("view", mode);
+    else {
+      params.set("view", "grouped");
+      params.set("category", mode);
+    }
+    if (before) params.set("before", before);
+    try {
+      const rows = await api(taskUrl("/memory") + "&" + params);
+      if (version !== token || serial !== request) return;
+      const open = new Set([...notes.querySelectorAll("details[open]")].map((d) => d.dataset.seq));
+      if (!before) notes.replaceChildren();
+      else notes.querySelector("button")?.remove();
+      const page = rows.reverse().slice(0, 50);
+      for (const entry of page) {
+        const item = render(entry);
+        item.open = open.has(item.dataset.seq);
+        notes.append(item);
+      }
+      if (rows.length > 50)
+        notes.append(secondary("加载较早记忆", () => load(page.at(-1).seq)));
+      if (!notes.childElementCount) notes.append(hint("暂无匹配的记忆"));
+    } catch (error) {
+      if (version === token && serial === request) notes.replaceChildren(hint(error.message));
+    }
+  }
+  scope.onchange = search.oninput = () => {
+    clearTimeout(timeout);
+    request++;
+    notes.scrollTop = 0;
+    timeout = setTimeout(load, 180);
+  };
+  function update() {
+    // Keep expanded details and earlier pages stable while the agent writes new notes.
+    if (notes.scrollTop > 0 || notes.querySelector("details[open]")) refresh.hidden = false;
+    else load();
+  }
+  return { card, update };
+}
+
 async function detail(id) {
   clearTimeout(timer);
   const token = ++version;
@@ -811,7 +899,7 @@ async function detail(id) {
     group("field-label", guidanceLabel, pending),
     group("perf-message-input", guidance, send),
   );
-  const memory = group("perf-notes");
+  const memory = memoryPanel(token);
   const artifacts = group("perf-notes");
   const proposals = group("perf-notes");
   const runs = group("perf-notes");
@@ -901,15 +989,6 @@ async function detail(id) {
     composer,
   );
   log.classList.add("perf-records");
-  const more = panel(
-    heading(
-      "Agent 记忆",
-      "按时间记录任务目标、证据和人工指导。较早内容可从工作记录加载。",
-      null,
-      "database",
-    ),
-    memory,
-  );
   const baselines = group("perf-notes");
   const changes = panel(
     heading("优化方案与产物", null, null, "code"),
@@ -921,7 +1000,7 @@ async function detail(id) {
   );
   history.append(assessment, iterations);
   const evaluation = panel(heading("目标评估", "Agent 根据正式复测数据判断是否达标。"), history);
-  const side = group("perf-side", evaluation, more, changes, formal);
+  const side = group("perf-side", evaluation, memory.card, changes, formal);
   view().replaceChildren(group("perf-work", overview, log, side));
   let cursor = 0,
     lastStatus,
@@ -952,13 +1031,7 @@ async function detail(id) {
       item.append(runLink(body));
       runs[position](row(hint(iteration ? "第 " + iteration + " 轮" : "基线"), runLink(body)));
     } else if (kind === "memory") {
-      item.append(disclosure(body.category, body.text));
-      memory[position](
-        disclosure(
-          "第 " + iteration + " 轮 · " + body.category + " · " + when(at),
-          body.text,
-        ),
-      );
+      item.append(disclosure(body.category + " · #" + seq, body));
     } else if (kind === "iteration") {
       const verdict = body.reason ? (body.achieved ? "已达标" : "未达标") : "历史验证结果";
       const label = "第 " + iteration + " 轮 · " + verdict;
@@ -1148,6 +1221,7 @@ async function detail(id) {
         api(taskUrl("/events") + "&after=" + cursor + (cursor ? "" : "&latest=true")),
       ]);
       if (token !== version) return;
+      if (!cursor || events.some((e) => e.kind === "memory")) memory.update();
       if (!cursor) {
         hasEarlier = events.length === 100;
         earlier.hidden = !hasEarlier;

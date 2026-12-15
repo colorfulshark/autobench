@@ -6371,6 +6371,8 @@ def test_performance_query_history(browser_page, ui_server, monkeypatch):
 
 
 def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, monkeypatch):
+    from playwright.sync_api import expect
+
     from autobench.performance import goals, harness
     from autobench.performance.store import Journal, Settings
 
@@ -6389,9 +6391,24 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
     )
     task = journal.new(spec, "old")
     with journal.connect() as db:
-        for i in range(35):
+        original = journal.record(task, "memory", dict(category="待验证假设", text="早期假设"), db)
+        journal.record(
+            task,
+            "memory",
+            dict(
+                category="待验证假设",
+                text="迁移分析否定原假设",
+                status="refuted",
+                memory_id=original,
+                supersedes=original,
+            ),
+            db,
+        )
+        for i in range(55):
             journal.record(task, "agent", f"核对第 {i} 组配置", db)
             journal.record(task, "memory", dict(category="环境事实", text=str(i)), db)
+        for _ in range(3):
+            journal.record(task, "memory", dict(category="失败经验", text="重复报错"), db)
         journal.record(task, "run", "2026-12-15_10-23-29", db)
     task.update(status="stopped")
     journal.save(task)
@@ -6412,6 +6429,7 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
     chat = page.get_by_role("region", name="工作记录会话")
     memory = page.locator(".perf-side > .panel").filter(has_text="Agent 记忆")
     notes = memory.locator(".perf-notes")
+    expect(notes.get_by_text("失败经验 · 3 次", exact=True)).to_be_visible()
     for width, height in [(1920, 900), (1280, 720), (1080, 1834)]:
         page.set_viewport_size({"width": width, "height": height})
         left, center, right = [column.bounding_box() for column in work.locator(":scope > *").all()]
@@ -6433,6 +6451,15 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
         assert chat.evaluate("e => e.scrollTop > 0")
         assert notes.evaluate("e => e.scrollTop > 0")
         assert page.evaluate("window.scrollY === 0")
+    memory.get_by_role("button", name="加载较早记忆").click()
+    expect(notes.get_by_text("假设已证伪", exact=True)).to_be_visible()
+    scope = memory.get_by_label("筛选 Agent 记忆")
+    scope.select_option("focus")
+    expect(notes.locator("details")).to_have_count(4)
+    scope.select_option("history")
+    memory.get_by_label("搜索记忆内容").fill("早期假设")
+    notes.get_by_text("已被 #", exact=False).click()
+    expect(notes.locator("pre")).to_have_text("早期假设")
     back.click()
     page.get_by_role("button", name=spec.name, exact=True).wait_for()
     assert page.get_by_role("button", name="模型设置").is_visible()

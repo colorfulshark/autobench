@@ -7,6 +7,8 @@ from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
 
+from autobench.performance.memory import Category, Status
+
 server = FastMCP("AutoBench", log_level="ERROR")
 
 
@@ -143,11 +145,13 @@ async def run_configuration_experiment(
     trial_value: str,
     write_command: str,
     measure_command: str,
+    hypothesis_id: int | None = None,
 ) -> str:
     """Run one unofficial A/B pair on the optimization target under one lock.
 
     In comparison, report both systems' effective settings or why comparison is unavailable.
     Distinguish a measured difference from a deliberate perturbation to test a hypothesis.
+    Pass the hypothesis memory_id as hypothesis_id to link this trial to its evidence.
     Cite measured evidence and operation IDs, the causal hypothesis, the predicted metric
     change and what would refute it. Use only reversible, non-secret, single settings.
     inspect_command must print exactly one normalized value. Supply the observed original_value
@@ -173,19 +177,35 @@ async def apply_configuration(
 
 
 @server.tool()
-async def read_memory(after: int = 0) -> str:
-    """Read the next page of task memory ordered by sequence."""
+async def read_memory(
+    after: int = 0,
+    category: str | None = None,
+    keyword: str | None = None,
+    system: str | None = None,
+    status: Status | None = None,
+    hypothesis_id: int | None = None,
+    include_history: bool = False,
+) -> str:
+    """Read up to 12 matching notes in sequence order. Use the last seq as after.
+    Defaults to current revisions. Filter by category, case-insensitive literal keyword,
+    system, hypothesis status or a hypothesis memory_id (includes linked notes and trials).
+    Set include_history to inspect earlier revisions."""
     return await call("read_memory", locals())
 
 
 @server.tool()
 async def write_memory(
-    category: Literal[
-        "环境事实", "分析发现", "失败经验", "当前进度", "剖析证据", "待验证假设", "实验结论"
-    ],
+    category: Category,
     text: str,
+    system: str | None = None,
+    supersedes: int | None = None,
+    status: Status | None = None,
+    hypothesis_id: int | None = None,
 ) -> str:
-    """Save a compact, factual note and evidence references for future steps."""
+    """Save a factual note, optionally scoped to a system. Returns stable memory_id and revision seq.
+    To revise, supply the latest seq as supersedes and the complete replacement text.
+    待验证假设 starts pending. Revise it with status confirmed or refuted and cite the evidence.
+    On related notes, pass the hypothesis memory_id as hypothesis_id."""
     return await call("write_memory", locals())
 
 

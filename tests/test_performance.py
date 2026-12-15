@@ -1170,12 +1170,13 @@ def test_state_updates_sent_once_and_memory_survives_message_bursts(api, config)
     c = controller(task)
     c.prompt([])
     c.received()
-    task["prompt_state"]["mcp_rules_version"] = 6
+    task["prompt_state"]["mcp_rules_version"] = 8
     task["prompt_state"].pop("progress_rules_version")
     upgrade = c.prompt([])
     assert "updated_mcp_rules" in upgrade and "updated_progress_rules" in upgrade
     assert "current=false" in upgrade and "current=true" in upgrade
     assert "sched_switch" in upgrade and "run_configuration_experiment" in upgrade
+    assert "supersedes" in upgrade and "hypothesis_id" in upgrade
     assert "phase_tools" in upgrade
     c.received()
     assert c.prompt([]) == "继续执行。"
@@ -1937,6 +1938,97 @@ def experiment(performance_target):
         write_command='echo "$AUTOBENCH_VALUE" > setting',
         measure_command="cat setting >> samples; cat setting; echo fixture-secret",
     )
+
+
+async def test_memory_revision_links_and_task_isolation(mcp_controller, experiment):
+    c = mcp_controller
+
+    async def write(category, text, **fields):
+        return await c.dispatch("write_memory", dict(category=category, text=text, **fields))
+
+    first = await write("待验证假设", "迁移成本过高", system=TARGET)
+    key = first["memory_id"]
+    assert key == first["seq"]
+    assert (await c.dispatch("read_memory", dict(status="pending")))[0]["seq"] == key
+    assert "error" in await write("分析发现", "不能更换分类", supersedes=key)
+    assert "error" in await write("待验证假设", "不能更换系统", supersedes=key, system=SYSTEMS[0])
+    assert "error" in await write("分析发现", "无权访问", system="other/os")
+    assert "error" in await write("分析发现", "状态只用于假设", status="refuted")
+    evidence = await write("剖析证据", "PERF 数据 fixture-secret", system=TARGET, hypothesis_id=key)
+    trial = await c.dispatch("run_configuration_experiment", dict(experiment, hypothesis_id=key))
+    assert trial["status"] == "completed"
+    updated = await write(
+        "待验证假设", "迁移成本过高未获数据支持，见两组采样", supersedes=key, status="refuted"
+    )
+    assert updated["memory_id"] == key and updated["seq"] > evidence["seq"]
+    assert "error" in await write("待验证假设", "旧版本不能覆盖更新", supersedes=key)
+    assert not await c.dispatch("read_memory", dict(status="pending"))
+    linked = await c.dispatch("read_memory", dict(hypothesis_id=key, system=TARGET))
+    assert [r["body"]["category"] for r in linked] == ["剖析证据", "配置实验", "待验证假设"]
+    assert linked[1]["body"]["text"]["operation_id"] == trial["operation_id"]
+    assert (
+        linked[0]["body"]["hypothesis_status"]
+        == linked[1]["body"]["hypothesis_status"]
+        == "refuted"
+    )
+    assert linked[-1]["body"]["status"] == "refuted"
+    summary = c.context()["memory_summary"]["剖析证据"]
+    assert summary["hypothesis_status"] == "refuted" and summary["system"] == TARGET
+    assert (
+        await c.dispatch("read_memory", dict(keyword="perf 数据", category="剖析证据"))
+    ) == linked[:1]
+    history = await c.dispatch("read_memory", dict(include_history=True, category="待验证假设"))
+    assert history[0]["body"]["superseded_by"] == updated["seq"]
+    assert len(history) == 2
+    assert "fixture-secret" not in json.dumps(c.db.records(c.t["id"]))
+    assert "perf 数据" not in json.dumps(c.db.records(c.t["id"], "query"), ensure_ascii=False)
+    other = c.db.new(c.spec, "test")
+    foreign = c.db.record(other, "memory", dict(category="待验证假设", text="另一任务"))
+    assert "error" in await write("待验证假设", "越界更新", supersedes=foreign)
+    assert "error" in await write("实验结论", "越界关联", hypothesis_id=foreign)
+    assert "error" in await c.dispatch(
+        "run_configuration_experiment", dict(experiment, hypothesis_id=foreign)
+    )
+    assert "另一任务" not in json.dumps(c.context(), ensure_ascii=False)
+
+
+async def test_memory_recovery_preserves_categories_and_groups_failures(mcp_controller):
+    c = mcp_controller
+    c.t["session"] = True
+    c.t["prompt_state"] = c.prompt_state()
+    c.memory("分析发现", "分析发现不会被挤掉")
+    c.memory("剖析证据", "两侧的调度采样")
+    c.memory("当前进度", "过去的进度")
+    c.memory("当前进度", "下一步检查字段")
+    c.memory("待验证假设", "需要采样验证")
+    for system in SYSTEMS:
+        for n in range(4):
+            await c.dispatch(
+                "write_memory", dict(category="环境事实", system=system, text=f"CPU {n}")
+            )
+    for i in range(16):
+        c.memory(
+            "失败经验",
+            dict(operation_id=str(i), system=TARGET, detail="ValueError", status="failed"),
+        )
+    c.memory(
+        "失败经验",
+        dict(operation_id="other", system=SYSTEMS[0], detail="ValueError", status="failed"),
+    )
+    c.compacted()
+    ctx = await c.dispatch("get_task_context", {})
+    notes = ctx["memory"]
+    assert [n["text"] for n in notes if n["category"] == "当前进度"] == ["下一步检查字段"]
+    assert [n["text"] for n in notes if n["category"] == "环境事实"] == ["CPU 2", "CPU 3"] * 2
+    assert notes[0]["category"] == "分析发现" and notes[1]["category"] == "剖析证据"
+    assert ctx["memory_summary"]["假设状态"] == {"pending": 1}
+    assert ctx["memory_summary"]["失败记录数"] == 17
+    assert [n["occurrences"] for n in notes if n["category"] == "失败经验"] == [16, 1]
+    assert notes[-2]["text"]["operation_id"] == "15"
+    first = await c.dispatch("read_memory", dict(category="失败经验", keyword="valueerror"))
+    rest = await c.dispatch("read_memory", dict(category="失败经验", after=first[-1]["seq"]))
+    assert len(first) == 12 and len(rest) == 5
+    assert "error" in await c.dispatch("read_memory", dict(after=-1))
 
 
 async def test_verified_experiment_and_memory(mcp_controller, performance_target, experiment):

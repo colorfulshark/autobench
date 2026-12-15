@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 from contextlib import closing
+from itertools import islice
 from uuid import uuid4
 
 from autobench import services
@@ -108,8 +109,11 @@ class Controller:
     def record(self, kind, data):
         self.db.record(self.t, kind, self.clean(data))
 
-    def memory(self, category, text):
-        self.record("memory", dict(category=category, text=text))
+    def memory(self, category, text, *, hypothesis_id=None):
+        note = dict(category=category, text=text)
+        if hypothesis_id is not None:
+            note["hypothesis_id"] = hypothesis_id
+        self.record("memory", note)
 
     def agent_message(self, text):
         if self.t["status"] in ACTIVE:
@@ -255,7 +259,7 @@ class Controller:
                 system_recovery=self.switch_request(),
                 pending_diagnostics=diagnostics.pending(t),
                 operation=t["operation"],
-                memory=self.db.recent_memory(t["id"]),
+                **self.db.memory(t["id"]).recovery(),
                 guidance=[
                     r["body"]
                     for r in self.db.records(
@@ -271,7 +275,7 @@ class Controller:
         t = self.t
         op = t["operation"]
         return dict(
-            mcp_rules_version=8,
+            mcp_rules_version=9,
             progress_rules_version=1,
             phase=t["phase"],
             iteration=t["iteration"],
@@ -321,6 +325,10 @@ class Controller:
                     }
             if t.get("pending_diagnostics"):
                 data["pending_diagnostics"] = diagnostics.pending(t)
+            if rules_changed or (self.resuming and not t.get("pending_assessment")):
+                recovery = self.db.memory(t["id"]).recovery()
+                if recovery["memory"]:
+                    data.update(recovery)
             data = self.clean(data)
         if self.resuming and (t["operation"] or {}).get("resume_required"):
             text += t["operation"]["instruction"]
@@ -668,6 +676,7 @@ class Controller:
             reply.update(
                 pending_assessment=self.t.get("pending_assessment"),
                 iteration=self.t["iteration"],
+                memory_summary=self.db.memory(self.t["id"]).summary(),
                 **tool_policy.phase_context(
                     self.t["phase"], bool(self.t.get("pending_assessment"))
                 ),
@@ -719,16 +728,18 @@ class Controller:
             if not op:
                 raise ValueError("未知操作")
             return op
-        if name == "read_memory":
-            return self.db.records(t["id"], "memory", p["after"], limit=12)
-        if name == "write_memory":
-            if not p["text"].strip():
-                raise ValueError("请填写记忆内容")
-            self.memory(p["category"], p["text"][:4000])
+        if name in {"read_memory", "write_memory"}:
+            if p.get("system") is not None and p["system"] not in spec.systems:
+                raise ValueError("系统未获授权")
+            notes = self.db.memory(t["id"])
+            if name == "read_memory":
+                return list(islice(notes.search(**p), 12))
+            note = notes.prepare(**self.clean(p))
+            seq = self.db.record(t, "memory", note)
             if p["category"] == "剖析证据":
                 t["experiments_since_profile"] = 0
                 self.db.save(t)
-            return {"saved": True}
+            return dict(saved=True, seq=seq, memory_id=note.get("memory_id", seq))
         if name == "get_performance_data":
             system = p["system"]
             if system not in spec.systems:
@@ -755,6 +766,8 @@ class Controller:
             if p.get("system", spec.target) != spec.target:
                 raise ValueError("配置实验只能在优化目标系统上执行")
             validate_experiment(p)
+            if p.get("hypothesis_id") is not None:
+                self.db.memory(t["id"]).hypothesis(p["hypothesis_id"])
         if "software" in p and p["software"] not in spec.software:
             raise ValueError("软件未获授权")
         recover = False
@@ -831,7 +844,10 @@ class Controller:
             # The tool reply itself supplies the phase transition.
             t["prompt_state"] = self.prompt_state()
             self.db.save(t)
-            return tool_policy.phase_context(t["phase"])
+            return dict(
+                **tool_policy.phase_context(t["phase"]),
+                memory_summary=self.db.memory(t["id"]).summary(),
+            )
         if name == "submit_proposal":
             if not all(v.strip() for v in p.values()):
                 raise ValueError("请完整填写方案")
@@ -841,7 +857,11 @@ class Controller:
             t["prompt_state"] = self.prompt_state()
             self.db.save(t, "proposal", t["proposal"])
             self.memory("优化方案", t["proposal"])
-            return dict(iteration=t["iteration"], **tool_policy.phase_context(t["phase"]))
+            return dict(
+                iteration=t["iteration"],
+                **tool_policy.phase_context(t["phase"]),
+                memory_summary=self.db.memory(t["id"]).summary(),
+            )
         if name == "start_benchmark" and not recover:
             if pending:
                 raise ValueError(tool_policy.ASSESSMENT)
@@ -913,7 +933,7 @@ class Controller:
                 f" 已连续进行 {count} 组配置实验。若结果不稳定或与预测矛盾，请停止扫参，"
                 "补做针对性 tracing 或 profiling 并用 write_memory 记录剖析证据。"
             )
-        self.memory("配置实验", note)
+        self.memory("配置实验", note, hypothesis_id=params.get("hypothesis_id"))
         if not result["verified"]:
             op["result"] = self.clean(result)
             raise ValueError(result["error"])
@@ -1091,10 +1111,21 @@ class Controller:
                 "配置实验中断，本组无效，恢复状态未确认。请先只读核对原值和现场，勿重放实验。"
             )
             self.memory(
-                "配置实验", dict(operation_id=op["id"], error=op["instruction"], verified=False)
+                "配置实验",
+                dict(
+                    operation_id=op["id"],
+                    system=self.spec.target,
+                    error=op["instruction"],
+                    verified=False,
+                ),
+                hypothesis_id=op["params"].get("hypothesis_id"),
             )
         item = diagnostics.track(self.t, op) if name == "ssh_exec" else None
-        self.memory("失败经验", item or dict(tool=name, reason=op["error"], status=op["status"]))
+        if not item:
+            item = dict(tool=name, reason=op["error"], status=op["status"], operation_id=op["id"])
+            if name in SYSTEM_OPERATIONS or name == "switch_system":
+                item["system"] = op["params"].get("system", self.spec.target)
+        self.memory("失败经验", item, hypothesis_id=op["params"].get("hypothesis_id"))
         # A failed boot transition requires reconciliation. Storage/controller
         # faults also must not be treated as a routine remote tool failure.
         if op.get("phase") == "switching" or not isinstance(

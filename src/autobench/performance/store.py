@@ -15,6 +15,7 @@ from pydantic import Field, field_validator
 
 from autobench.config import Model
 from autobench.errors import AutoBenchError
+from autobench.performance.memory import Memory
 from autobench.storage import FileLock, private_dir
 from autobench.web.files import ConflictError
 
@@ -287,30 +288,12 @@ class Journal:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def memory(self, key):
+        # Only read this task's notes, never tool logs, sessions or prompt bodies.
+        return Memory(self.records(key, "memory", limit=-1))
+
     def recent_memory(self, key):
-        # Goal, supplemental material and human guidance have dedicated fields.
-        # Exclude them before limiting so a burst of messages cannot evict agent notes.
-        with self.connect() as db:
-            rows = db.execute(
-                """SELECT seq,body FROM records WHERE task=? AND kind='memory'
-                   AND json_extract(body, '$.category') NOT IN ('目标与约束','补充资料','人工指导')
-                   ORDER BY seq DESC LIMIT 10""",
-                (key,),
-            ).fetchall()
-            notes = {seq: json.loads(body) for seq, body in rows}
-            if len(notes) == 10:
-                # A burst of tool errors must not erase the last evidence or trial on compaction.
-                for category in ("剖析证据", "配置实验", "实验结论"):
-                    if any(note["category"] == category for note in notes.values()):
-                        continue
-                    older = db.execute(
-                        """SELECT seq,body FROM records WHERE task=? AND kind='memory'
-                           AND json_extract(body, '$.category')=? ORDER BY seq DESC LIMIT 1""",
-                        (key, category),
-                    ).fetchone()
-                    if older:
-                        notes[older[0]] = json.loads(older[1])
-            return [notes[seq] for seq in sorted(notes)]
+        return self.memory(key).recovery()["memory"]
 
     def records(
         self, key, kind=None, after=0, limit=100, latest=False, before=None, *, prompt_summary=False

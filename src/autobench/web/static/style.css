@@ -5247,6 +5247,31 @@ main:has(#page-performance:not([hidden])) {
 .perf-notes {
   align-content: start;
 }
+.perf-memory-head, .perf-memory-tools {
+  display: grid;
+  gap: var(--ui-space-2);
+  min-inline-size: 0;
+}
+.perf-memory-tools {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  padding-block-end: var(--ui-space-2);
+}
+.perf-memory-tools > * {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+.perf-notes > .perf-log[data-seq] {
+  overflow-wrap: anywhere;
+}
+.perf-memory-preview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+details[open] .perf-memory-preview {
+  display: none;
+}
 .perf-stream {
   flex: 1;
   min-block-size: 8rem;

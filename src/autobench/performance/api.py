@@ -305,10 +305,23 @@ def mount(app, files, default_state, saved, load_software, runs, clean):
         before: int | None = Query(default=None, ge=1, le=2**63 - 1),
         latest: bool = False,
         summary: bool = False,
+        view: Literal["grouped", "focus", "history"] | None = None,
+        keyword: str | None = None,
+        category: str | None = None,
         limit: int = Query(default=100, ge=1, le=200),
     ):
         db = journal(state_dir)
         db.load(key)
+        if section == "memory" and (view or keyword or category):
+            matches = db.memory(key).search(
+                view=view,
+                include_history=view == "history",
+                keyword=keyword,
+                category=category,
+                after=after,
+            )
+            rows = [r for r in matches if before is None or r["seq"] < before]
+            return rows[-limit:] if latest else rows[:limit]
         kind = {
             "events": None,
             "prompts": "prompt",

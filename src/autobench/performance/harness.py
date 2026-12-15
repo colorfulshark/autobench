@@ -19,6 +19,15 @@ start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id
 修复后另用新 request_id 发起新作业。unknown 表示结果未知，先按 instruction 核实，不盲目重放。
 resume_required 表示原作业可能仍在运行，只能用原请求恢复跟踪。其他命令中断时先只读核实现场。
 仅在确实无法继续时才请求人工干预。
+memory_summary 是从任务记忆摘录的阶段摘要，memory 按类别选取重点，occurrences 是相同失败摘要
+出现的次数，不能据此认定根因相同。切换分析方向、系统或验证阶段前，主动用 write_memory
+保存实测发现和当前进度（已完成、下一步、未决问题）。环境事实用 system 区分系统。修订已有记忆
+时使用最新 seq 作为 supersedes，写完整新内容。旧版本保留备查。
+新建“待验证假设”时状态为 pending。后续剖析证据、配置实验和实验结论可用 hypothesis_id
+关联该假设的稳定 memory_id。验证后用原分类修订，保留假设内容并写明依据和操作 ID，
+status 用 confirmed（证实）或 refuted（证伪）。证据不足保持 pending。除非有新证据，不重复
+已证伪的尝试。用 read_memory 按 category、keyword、system、status 或 hypothesis_id 查询，
+每页最多 12 条，after 传末条 seq，include_history=true 可查旧版本。
 ssh_exec 返回 diagnostic 时跟踪原采集目标，get_task_context 的 pending_diagnostics 列出未完成项。
 用 get_operation_status 查看完整报错和脚本。先核实副作用，用小样本检查实际格式、字段索引和单位，
 修正后在原系统重跑原分析，ssh_exec 的 retry_of 填待办最新 operation_id。排查格式等辅助命令不填。
