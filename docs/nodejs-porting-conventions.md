@@ -1,7 +1,8 @@
 # Node.js 迁移编码约定（供实现者参考）
 
-本文件是 TypeScript 迁移的工程约定。实现任一模块前先阅读本文件，并对照
-`src/autobench/` 下对应的 Python 源文件。
+本文件是 TypeScript 迁移的工程约定。Python 控制端已在迁移完成后移除；行为规范来自
+迁移期间的对照实现与已迁移的 Vitest / pytest 用例（`tests/unit`、`tests/integration`、
+`tests/e2e`）。`remote/` 下的两个 Python 脚本保持原样，只在必要时改动。
 
 ## 基本约定
 

@@ -6,7 +6,7 @@
 
 渐变使用全局 `--ui-gradient-*` token，覆盖页面底色、顶栏、品牌图形、测试计划摘要头部以及「下一步」「开始测试」按钮。共享的 `--ui-motion-*` 和缓动 token 为颜色反馈、焦点与开关、浮层、折叠和模态框分别提供 120–200ms 的过渡。步骤切换动效仅作用于选中标记。减少动画模式保留即时反馈，高对比度模式使用纯色和系统焦点标记。
 
-浏览器回归使用隔离的配置和运行记录。将 `AUTOBENCH_UI_SCREENSHOTS` 设为截图输出目录，并运行 `AUTOBENCH_BROWSER_TESTS=1 pytest -q tests/test_web_browser.py -k reference_screens` 可生成五步配置、运行记录、运行详情和文件选择器截图。
+浏览器回归使用隔离的配置和运行记录。运行 `npm run build && npx playwright test` 会启动真实本地服务与 Chromium，覆盖五步配置、运行记录、构建部署、性能工程与移动端布局。需要人工查看截图时，可在 `npx playwright test --headed` 下手动浏览；测试本身只访问只读页面。
 
 ## UnixBench 平均结果报告
 
