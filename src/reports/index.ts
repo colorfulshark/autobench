@@ -505,3 +505,5 @@ export { resultPath };
 
 /** Structural alias used by callers that only need job fields. */
 export type ReportJobLike = ReportJob;
+
+export { reportWorkbook } from './workbook.js';
