@@ -1,7 +1,6 @@
 # AutoBench 迁移进度
 
-最后更新：阶段 1–3 完成，阶段 4/5/7 主体完成；阶段 2（报告）、阶段 4（构建部署联调）、
-阶段 7（性能控制器与 Web E2E）仍在收尾。
+最后更新：阶段 1–7 全部完成（2026-12-16）。阶段 8（验收、移除 Python 控制端、CI 收尾）进行中。
 
 ## 状态总览
 
@@ -9,13 +8,13 @@
 | --- | --- | --- |
 | 0 | 项目分析、基线测试、依赖验证 | ✅ 完成 |
 | 1 | Node/TS 工程、核心模型、配置系统、错误类型 | ✅ 完成 |
-| 2 | SQLite 存储、历史记录、报告 | 🚧 历史记录完成，报告进行中 |
+| 2 | SQLite 存储、历史记录、报告 | ✅ 完成 |
 | 3 | SSH/SFTP、远端执行器接入 | ✅ 完成 |
 | 4 | 调度器、系统切换、恢复 | ✅ 完成（等待构建部署联调） |
-| 5 | 构建部署、三种源码同步 | 🚧 同步完成，构建部署进行中 |
-| 6 | 性能工程、DeepSeek Harness、MCP | 🚧 数据层/Harness/MCP 完成，控制器进行中 |
-| 7 | Web API、CLI、浏览器测试 | 🚧 API 与 CLI 完成，性能路由与 E2E 进行中 |
-| 8 | 验收、移除 Python 控制端、CI | ⬜ 未开始 |
+| 5 | 构建部署、三种源码同步 | ✅ 完成 |
+| 6 | 性能工程、DeepSeek Harness、MCP | ✅ 完成 |
+| 7 | Web API、CLI、浏览器测试 | ✅ 完成 |
+| 8 | 验收、移除 Python 控制端、CI | 🚧 进行中 |
 
 ## 阶段 0 记录
 
@@ -161,3 +160,38 @@
 4. 迁移 Playwright E2E 关键用例（配置向导、运行控制、报告预览、移动端布局）。
 5. 更新 CI（Node job + 远端 Python executor job）、README 安装说明。
 6. 移除本地 Python 控制端源码与 pyproject 依赖，保留远端两个脚本及其测试。
+
+## 阶段 8 记录（进行中）
+
+已完成：
+
+- 报告系统：`src/reports/index.ts`（解析/聚合/基线/警告）+
+  `src/reports/workbook.ts`（ExcelJS 填充模板，16 项结构测试 + 6 组 Python 差分，
+  值/批注/样式/行列坐标/列宽/冻结窗格/自动筛选全部一致）；
+  `tests/integration/reports-diff.test.ts` 对 `buildReport` 做 Python 逐字段差分。
+- 性能工程：`src/performance/controller.ts`（1996 行，1209 行 Python 的逐段迁移）、
+  `/api/performance/*` 全部路由、`tests/unit/performance-controller.test.ts`（51 项）、
+  `tests/integration/performance-api.test.ts`（31 项）。
+- 构建部署 Web 层：`src/server/services/build-log.ts`（构建检查点/实时日志）、
+  `/api/build-deploy/*` 8 条路由；`tests/unit/build-log.test.ts`（29 项）、
+  `tests/integration/build-api.test.ts`（28 项）。
+- 构建部署核心：`remote_build.ts`/`deploy_files.ts`/`build_deploy.ts`
+  （`tests/unit/build-deploy.test.ts` 36 项、`tests/integration/remote-build.test.ts` 17 项）。
+  部署脚本执行统一走 `ssh/remote.ts` 的 `runDeploymentScript`（stdin 保持打开）。
+- 浏览器验收：`tests/e2e/workbench.test.ts` 8 项（真实服务 + Chromium，只读页面）。
+- CLI 验收：`tests/unit/cli.test.ts` 9 项（帮助/版本/校验/状态/web 参数拒绝）。
+- 打包验收：`npm pack` 后在干净目录安装，`autobench version`/`--help` 可用，
+  `remote/`、`templates/`、`public/`、`tests/python/` 均随包发布。
+- 文档：`docs/nodejs-migration-plan.md`、`docs/nodejs-compatibility.md`、
+  `docs/nodejs-removal-checklist.md`、README 安装/测试/结构章节全部更新。
+- CI：`.github/workflows/tests.yml` 改为 Node 控制端 job（typecheck/lint/format/test/build）、
+  远端 Python 执行器 job、Playwright job。
+
+进行中：
+
+- 把 `tests/test_runner.py` 改写为不依赖 `src/autobench/` 的独立远端执行器测试套件
+  （`tests/python/`），之后删除本地 Python 控制端源码与 pyproject 依赖。
+
+全量测试现状：`npx vitest run` → 22 文件 / 557 passed, 1 skipped；
+`npx tsc --noEmit` 与 `npm run typecheck`（含 e2e tsconfig）通过；eslint 通过；
+`npx playwright test` → 8 passed。
