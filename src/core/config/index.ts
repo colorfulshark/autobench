@@ -929,3 +929,5 @@ export type {
   SSHOverride,
   SystemConfig,
 } from './types.js';
+
+export { connectionFor, mergedEnv, makePolicy } from './types.js';

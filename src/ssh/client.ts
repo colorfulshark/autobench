@@ -35,6 +35,7 @@ import {
   type SystemConfig,
 } from '../core/config/types.js';
 import { verifyHostKey, readKnownHosts } from './known_hosts.js';
+import { shellJoin } from '../shared/shell.js';
 
 export interface RemoteCallOptions {
   timeoutMs?: number;
@@ -486,6 +487,11 @@ export class RemoteClient {
     return this.machine.id;
   }
 
+  /** Remote helper source, sent through `python3 -c` so no upload is needed. */
+  get runnerSource(): string {
+    return this.source;
+  }
+
   async connection(): Promise<SshConnection> {
     return SshConnection.open(this.ssh, this.policy, this.label);
   }
@@ -592,18 +598,8 @@ export function parseRemoteReply(
   return typed.value as Record<string, unknown>;
 }
 
-/** POSIX shell argument quoting equivalent to Python's `shlex.join`. */
-export function shellJoin(argv: string[]): string {
-  return argv.map((argument) => shellQuote(argument)).join(' ');
-}
 
-export function shellQuote(argument: string): string {
-  if (argument === '') return "''";
-  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(argument)) return argument;
-  return `'${argument.replace(/'/g, `'\\''`)}'`;
-}
-
-export function posixJoin(...parts: string[]): string {
+function posixJoin(...parts: string[]): string {
   const joined = parts.filter((part) => part !== '').join('/');
   const normalized = joined.replace(/\/+/g, '/');
   if (joined.startsWith('/')) return normalized;

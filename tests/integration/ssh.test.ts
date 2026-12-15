@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RemoteClient, parseRemoteReply, shellJoin, shellQuote } from '../../src/ssh/client.js';
+import { RemoteClient, parseRemoteReply } from '../../src/ssh/client.js';
+import { shellJoin, shellQuote } from '../../src/shared/shell.js';
 import { AuthenticationFailed, ConnectionLost, RemoteError } from '../../src/shared/errors.js';
 import {
   machineFor,

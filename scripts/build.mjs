@@ -12,7 +12,7 @@ const result = spawnSync(process.execPath, [tsc, '-p', path.join(root, 'tsconfig
   cwd: root,
 });
 if (result.status !== 0) process.exit(result.status ?? 1);
-const entry = path.join(root, 'dist', 'cli', 'main.js');
+const entry = path.join(root, 'dist', 'cli', 'entry.js');
 if (!existsSync(entry)) {
   console.error(`build: missing ${entry}`);
   process.exit(1);
