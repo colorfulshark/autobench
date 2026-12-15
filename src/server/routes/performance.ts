@@ -428,19 +428,9 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
         {
           requireCleanGit: options.requireCleanGit,
           retryConnect: (connect) => options.retryConnect(connect),
-          transfer: (args) =>
-            sourceSync.transfer(
-              args.connection,
-              args.sftp,
-              args.source,
-              args.job,
-              args.directory,
-              args.software,
-              args.protected,
-              args.info as unknown as import('../../build/source_sync.js').PrepareInfo,
-              args.progress as unknown as import('../../build/source_sync.js').ProgressReporter,
-              { requireCleanGit: args.requireCleanGit },
-            ),
+          // `syncTransfer` is the injected façade of `transfer`: it adapts the
+          // RemoteBuild argument record to the positional sync implementation.
+          transfer: sourceSync.syncTransfer,
         },
       ),
     runDeployCommand: (options) =>
