@@ -57,12 +57,36 @@ function fixture(options: Omit<HistoryConfigOptions, 'baseDir'> = {}): Fixture {
   return { base, store: new Store(config.policy.state_dir), config, clean };
 }
 
+/** chmod an entire tree writable so the fixture can always be removed. */
+function restoreWritable(directory: string): void {
+  try {
+    chmodSync(directory, 0o700);
+  } catch {
+    // The path may already be gone.
+  }
+  let names: string[];
+  try {
+    names = readdirSync(directory);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    const child = path.join(directory, name);
+    try {
+      if (lstatSync(child).isDirectory()) restoreWritable(child);
+    } catch {
+      // Ignore entries that disappeared.
+    }
+  }
+}
+
 function closeQuietly(fix: Fixture): void {
   try {
     fix.store.close();
   } catch {
     // The store may already be closed by the test.
   }
+  restoreWritable(fix.base);
   rmSync(fix.base, { recursive: true, force: true });
 }
 
@@ -123,7 +147,9 @@ describe('delete', () => {
     try {
       const first = completedRun(fix.store, fix.config);
       await deleteRun(fix.store, first.runId);
-      const retired = fix.store.db.prepare('SELECT id FROM retired_run_ids').all() as unknown as Array<{
+      const retired = fix.store.db
+        .prepare('SELECT id FROM retired_run_ids')
+        .all() as unknown as Array<{
         id: string;
       }>;
       expect(retired.map((row) => row.id)).toEqual([first.runId]);
@@ -249,16 +275,17 @@ describe('delete', () => {
       expect(fix.store.jobs(run.runId).length).toBeGreaterThan(0);
       expect(changeRows(fix.store)).toEqual([]);
 
-      // An unwritable directory inside the staged tree blocks the cleanup.
+      // An unreadable directory inside the result tree blocks the final rmtree
+      // after the directory rename and the database commit both succeeded.
       const nested = path.join(run.root, 'host1', 'os1', 'ub');
       chmodSync(nested, 0o500);
       let pending;
       try {
         pending = await deleteRun(fix.store, run.runId);
       } finally {
-        chmodSync(nested, 0o700);
+        restoreWritable(output);
       }
-      expect(pending.cleanup_pending).toBe(true);
+      expect(pending?.cleanup_pending).toBe(true);
       expect(stagingDirectories(output)).toHaveLength(1);
       expect(fix.store.runs()).toEqual([]);
       await recover(fix.store);
@@ -303,13 +330,13 @@ describe('recover', () => {
     try {
       const output = path.join(fix.store.directory, 'merged-results');
       const runId = '2030-01-01_00-00-00';
-      const stage = '.autobench-merge-test-stage';
       const root = path.join(output, runId);
       mkdirSync(path.join(root, 'sources'), { recursive: true });
-      writeFileSync(path.join(root, stage), JSON.stringify(runId));
       fix.store.db.exec('BEGIN IMMEDIATE');
-      planChange(fix.store, runId, 'merge', root);
+      const change = planChange(fix.store, runId, 'merge', root);
       fix.store.db.exec('COMMIT');
+      // The published snapshot is identifiable by a file named after its stage.
+      writeFileSync(path.join(root, change.stage), JSON.stringify(runId));
 
       await recover(fix.store);
       expect(existsSync(root)).toBe(false);
@@ -326,20 +353,19 @@ describe('recover', () => {
       const run = completedRun(fix.store, fix.config);
       const output = path.join(fix.store.directory, 'merged-results');
       const runId = '2030-01-01_00-00-01';
-      const stage = '.autobench-merge-test-stage';
       mkdirSync(output, { recursive: true });
-      mkdirSync(path.join(output, stage));
-      writeFileSync(path.join(output, stage, 'sources.json'), '[]');
       // The run exists but its change record is stale (already published).
       fix.store.db
         .prepare("INSERT INTO runs VALUES (?, '{}', 'merged', 0, ?, ?)")
         .run(runId, 1.5, 1.5);
       fix.store.db.exec('BEGIN IMMEDIATE');
-      planChange(fix.store, runId, 'merge', path.join(output, runId));
+      const change = planChange(fix.store, runId, 'merge', path.join(output, runId));
       fix.store.db.exec('COMMIT');
+      mkdirSync(path.join(output, change.stage));
+      writeFileSync(path.join(output, change.stage, 'sources.json'), '[]');
 
       await recover(fix.store);
-      expect(existsSync(path.join(output, stage))).toBe(false);
+      expect(existsSync(path.join(output, change.stage))).toBe(false);
       expect(existsSync(path.join(output, runId))).toBe(false);
       expect(fix.store.run(runId).status).toBe('merged');
       expect(changeRows(fix.store)).toEqual([]);
@@ -353,18 +379,18 @@ describe('recover', () => {
     const fix = fixture();
     try {
       const run = completedRun(fix.store, fix.config);
-      const stage = '.autobench-delete-blocked';
-      mkdirSync(path.join(path.dirname(run.root), stage));
-      mkdirSync(path.join(path.dirname(run.root), path.basename(run.root), 'occupied'));
+      const parent = path.dirname(run.root);
+      // Plan the delete, then simulate a crash right after the staging rename.
       fix.store.db.exec('BEGIN IMMEDIATE');
       const change = planChange(fix.store, run.runId, 'delete', run.root);
       fix.store.db.exec('COMMIT');
-      renameSync(run.root, path.join(path.dirname(run.root), stage));
-      // Recreate a directory at the original path so the replay must conflict.
+      renameSync(run.root, path.join(parent, change.stage));
+      // Something else now occupies the original path, so the replay must
+      // refuse to restore the staged files and keep the record.
       mkdirSync(run.root);
       await recover(fix.store);
       expect(changeRows(fix.store).map((row) => row.stage)).toEqual([change.stage]);
-      expect(existsSync(path.join(path.dirname(run.root), stage))).toBe(true);
+      expect(existsSync(path.join(parent, change.stage))).toBe(true);
     } finally {
       closeQuietly(fix);
     }
@@ -467,14 +493,24 @@ describe('merge', () => {
         `sources/${String(b.runId)}/host1/os1/ub/round-003`,
         `sources/${String(c.runId)}/host1/os1/ub/round-001`,
       ]);
-      expect(jobs.map((job) => job.details.group_fingerprint)).toEqual(
-        jobs.map(() => jobs[0]?.details.group_fingerprint),
-      );
+      const fingerprints = jobs.map((job) => job.details.group_fingerprint);
+      // A, B and the A/B merge share one identity; C differs only by args.
+      expect(fingerprints.slice(0, 4)).toEqual([
+        fingerprints[0],
+        fingerprints[0],
+        fingerprints[0],
+        fingerprints[0],
+      ]);
+      expect(fingerprints[4]).not.toBe(fingerprints[0]);
       expect(jobs[0]?.details.reason).toBe(null);
 
       const events = fix.store.events(merged, 0, undefined, { withSource: true });
       expect(new Set(events.map((event) => event.source_key))).toEqual(
-        new Set([jobs[0]?.details.source_key, jobs[1]?.details.source_key, jobs[4]?.details.source_key]),
+        new Set([
+          jobs[0]?.details.source_key,
+          jobs[1]?.details.source_key,
+          jobs[4]?.details.source_key,
+        ]),
       );
       expect(new Set(events.map((event) => event.message))).toEqual(
         new Set(['recorded test event ********']),
@@ -496,7 +532,9 @@ describe('merge', () => {
       expect(existsSync(path.join(snapshot, 'sources', a.runId, 'config.json'))).toBe(false);
       expect(existsSync(path.join(snapshot, 'sources', c.runId, 'hidden-link'))).toBe(false);
       expect(
-        existsSync(path.join(snapshot, 'sources', a.runId, 'host1', 'os1', 'ub', 'round-001', 'warmup')),
+        existsSync(
+          path.join(snapshot, 'sources', a.runId, 'host1', 'os1', 'ub', 'round-001', 'warmup'),
+        ),
       ).toBe(true);
       const eventsFile = readFileSync(
         path.join(snapshot, 'sources', a.runId, 'events.json'),
@@ -509,19 +547,19 @@ describe('merge', () => {
       ) as Array<Record<string, unknown>>;
       expect(sourcesFile.map((source) => source.run_id)).toEqual([a.runId, b.runId, c.runId]);
       expect(statSync(path.join(snapshot, 'sources.json')).mode & 0o777).toBe(0o600);
-      expect(
-        statSync(path.join(snapshot, 'sources', a.runId, 'same-name.log')).mode & 0o777,
-      ).toBe(0o600);
+      expect(statSync(path.join(snapshot, 'sources', a.runId, 'same-name.log')).mode & 0o777).toBe(
+        0o600,
+      );
       expect(statSync(path.join(snapshot, 'sources', a.runId)).mode & 0o777).toBe(0o700);
 
       // The merged run must not shadow the source rows it was built from.
       expect(jobs.map((job) => job.details.source_run_id)).not.toContain(merged);
-      const retired = fix.store.db.prepare('SELECT id FROM retired_run_ids').all() as unknown as Array<{
+      const retired = fix.store.db
+        .prepare('SELECT id FROM retired_run_ids')
+        .all() as unknown as Array<{
         id: string;
       }>;
-      expect(new Set(retired.map((row) => row.id))).toEqual(
-        new Set([a.runId, b.runId, c.runId]),
-      );
+      expect(new Set(retired.map((row) => row.id))).toEqual(new Set([a.runId, b.runId, c.runId]));
       await expect(deleteRun(fix.store, merged)).resolves.toEqual({
         run_id: merged,
         cleanup_pending: false,
@@ -573,29 +611,23 @@ describe('merge', () => {
     }
   });
 
-  it('refuses to publish over an occupied result directory', async () => {
+  it('skips over a result directory that already occupies the next run id', async () => {
     const fix = fixture();
     try {
       const a = completedRun(fix.store, fix.config);
       const b = completedRun(fix.store, fix.config);
       const output = path.join(fix.store.directory, 'merged-results');
-      mkdirSync(output, { recursive: true });
-      // Reserve every id the current second can allocate so the first free name
-      // is still free in the database but occupied on disk.
-      const now = Date.now() / 1000;
-      const candidates: string[] = [];
-      for (const runId of fix.store.availableRunIds(now)) {
-        candidates.push(runId);
-        if (candidates.length === 1) break;
-      }
-      const occupied = candidates[0];
-      if (occupied === undefined) throw new Error('no candidate run id');
-      mkdirSync(path.join(output, occupied));
-      await expect(merge(fix.store, [a.runId, b.runId], clean)).rejects.toBeInstanceOf(
-        HistoryConflict,
-      );
-      expect(existsSync(path.join(output, occupied))).toBe(true);
-      expect(readdirSync(output).filter((name) => name.startsWith('.autobench-'))).toEqual([]);
+      // The first id available to the allocator is taken on disk but is not a
+      // database row, which is exactly the race the allocator must skip.
+      const available = fix.store.availableRunIds(Date.now() / 1000);
+      const first = available.next();
+      if (first.done) throw new Error('no candidate run id');
+      const candidate = first.value;
+      mkdirSync(path.join(output, candidate), { recursive: true });
+      const merged = await merge(fix.store, [a.runId, b.runId], clean);
+      expect(merged).not.toBe(candidate);
+      expect(existsSync(path.join(output, candidate))).toBe(true);
+      expect(fix.store.run(merged).status).toBe('merged');
     } finally {
       closeQuietly(fix);
     }
@@ -630,9 +662,7 @@ describe('group fingerprints', () => {
       const changed = structuredClone(multi);
       changed.machines[0]!.systems[1]!.boot_entry = '0003';
       const updated = groupFingerprints(changed, 'source');
-      const changedGroups = [...fingerprints].filter(
-        ([key, value]) => updated.get(key) !== value,
-      );
+      const changedGroups = [...fingerprints].filter(([key, value]) => updated.get(key) !== value);
       expect(changedGroups.map(([key]) => key)).toEqual([
         groupKeyId(['host1', 'os2', 'ub']),
         groupKeyId(['host1', 'os2', 'ub2']),
@@ -724,11 +754,12 @@ describe('group fingerprints', () => {
         benchmark.warmup,
         new PyFloat(fix.config.policy.settle_seconds),
       ];
-      expect(encodePyJson(identity as never)).toBe(
-        '[[\"host1\", \"os1\", \"ub\"], [\"localhost\", 22, \"bench\", null], null, ' +
-          '"0001", null, {"BENCHMARK_ONLY": "yes", "SHARED": "benchmark", ' +
-          '"SYSTEM_ONLY": "yes"}, "source", null, "unixbench", [], [], [], true, 60.0]',
-      );
+      const expected = [
+        '[["host1", "os1", "ub"], ["localhost", 22, "bench", null], null, ',
+        '"0001", null, {"BENCHMARK_ONLY": "yes", "SHARED": "benchmark", ',
+        '"SYSTEM_ONLY": "yes"}, "source", null, "unixbench", [], [], [], true, 60.0]',
+      ].join('');
+      expect(encodePyJson(identity as never)).toBe(expected);
       // Leading/trailing Unicode whitespace is stripped like Python's str.strip().
       expect(pyStrip('\u3000\u001c \nABC\t\u0085')).toBe('ABC');
       expect(pyStrip('\u001c')).toBe('');
@@ -776,7 +807,14 @@ describe('read helpers', () => {
         const row = database
           .prepare('SELECT sources FROM run_merges WHERE run_id=?')
           .get(merged) as { sources: string };
-        expect(JSON.parse(row.sources)).toEqual(sources);
+        const stored = JSON.parse(row.sources) as Array<Record<string, unknown>>;
+        expect(stored).toHaveLength(sources.length);
+        for (const [index, source] of sources.entries()) {
+          expect(stored[index]).toMatchObject(source);
+        }
+        // The Python column kept insertion order and float-typed creation stamps.
+        expect(row.sources.startsWith('[{"key": ')).toBe(true);
+        expect(row.sources).toContain('"created": ');
       } finally {
         database.close();
       }

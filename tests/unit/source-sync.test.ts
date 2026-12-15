@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';
 import {
   UncommittedChanges,
@@ -34,7 +35,7 @@ import {
   whichTool,
   worktreeEntries,
 } from '../../src/build/source_sync.js';
-import { RemoteError } from '../../src/shared/errors.js';
+import { Cancelled, RemoteError } from '../../src/shared/errors.js';
 import {
   git as runGit,
   initRepo,
@@ -44,7 +45,6 @@ import {
   readManifestFile,
   scratch,
   setMtimeNs,
-  writeManifestFile,
 } from '../helpers/source-sync-fixtures.js';
 import type { SyncEntry } from '../../src/build/source_sync.js';
 
@@ -69,6 +69,80 @@ function promote(directoryPath: string): void {
 }
 
 describe('fnmatch semantics', () => {
+  it('agrees with Python fnmatch.fnmatchcase for a matrix of patterns', () => {
+    const patterns = [
+      '*.tmp',
+      '*.o',
+      'a/*',
+      'a*',
+      '?',
+      '[!b]',
+      '[!a-z]',
+      '[a-z]',
+      '[-a]',
+      '[a-]',
+      '[.]',
+      '[^a]',
+      '[]a]',
+      '[]]',
+      '[!]]',
+      'x[!]]',
+      '**/x',
+      'a?c',
+      '',
+      '[a-c-e]',
+      '[--0]',
+      '[^]a]',
+      '[[]',
+      '[\\\\]]',
+      '***',
+      'a**b',
+      '[a-',
+      '*[a]*',
+      '[!-]',
+      '[!-a]',
+      '[!a-]',
+    ];
+    const names = [
+      'a/b.tmp',
+      'a.tmp',
+      'x',
+      'b',
+      'c',
+      'cc',
+      '-',
+      'a',
+      '/',
+      'ab',
+      '.',
+      'a]',
+      'x]',
+      'aXc',
+      'a/c',
+      '',
+      ']',
+      '[',
+      '\\',
+      'abc',
+      'a-c',
+      '0',
+      'aa',
+    ];
+    const script = [
+      'import fnmatch, json, sys',
+      'data = json.load(sys.stdin)',
+      'print(json.dumps([[fnmatch.fnmatchcase(n, p) for p in data["patterns"]] for n in data["names"]]))',
+    ].join('\n');
+    const result = spawnSync('python3', ['-c', script], {
+      input: JSON.stringify({ patterns, names }),
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    const expected = JSON.parse(result.stdout) as boolean[][];
+    const actual = names.map((name) => patterns.map((pattern) => fnmatchCase(name, pattern)));
+    expect(actual).toEqual(expected);
+  });
+
   it('matches Python fnmatchcase including path separators', () => {
     // `*` also crosses `/`, exactly like Python's fnmatch.
     expect(fnmatchCase('a/b.tmp', '*.tmp')).toBe(true);
@@ -188,6 +262,30 @@ describe('worktree inventory', () => {
     expect(dirty.changed.size).toBe(2);
   });
 
+  it('stops in the middle of a scan when the signal fires', async () => {
+    const root = directory();
+    const files: Record<string, string> = {};
+    for (let index = 0; index < 400; index += 1)
+      files[`file-${String(index).padStart(4, '0')}`] = 'x';
+    makeTree(root, files);
+    const controller = new AbortController();
+    let seen = 0;
+    const pending = inventory(root, directory(), 'run', [], new Set(), false, 'rsync', {
+      signal: controller.signal,
+    });
+    // Abort once the scan has started hashing; the implementation must observe
+    // the signal between files instead of completing a full upload manifest.
+    const watcher = setInterval(() => {
+      seen += 1;
+      if (seen === 2) controller.abort();
+    }, 0);
+    try {
+      await expect(pending).rejects.toThrow(/取消/);
+    } finally {
+      clearInterval(watcher);
+    }
+  });
+
   it('stops when the abort signal fires', async () => {
     const root = directory();
     makeTree(root, { a: 'one', b: 'two' });
@@ -198,6 +296,20 @@ describe('worktree inventory', () => {
         signal: controller.signal,
       }),
     ).rejects.toThrow(/取消/);
+  });
+});
+
+describe('cancellation error type', () => {
+  it('throws Cancelled, not a RemoteError, when aborted', async () => {
+    const root = directory();
+    makeTree(root, { file: 'data' });
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      inventory(root, path.join(directory()), 'run', [], new Set(), false, 'rsync', {
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(Cancelled);
   });
 });
 
@@ -218,6 +330,34 @@ describe('manifest precision', () => {
     expect(String(Number(parsed.files['file']?.[2]))).not.toBe('1750000000123456789');
   });
 
+  it('is readable by the Python remote helper', async () => {
+    const root = directory();
+    const work = directory();
+    makeTree(root, { file: 'data', nested: 'n' });
+    setMtimeNs(path.join(root, 'file'), 1_750_000_000_123_456_789n);
+    await inventory(root, work, 'run1', [], new Set(), false, 'rsync');
+    // `build_worker.synchronize` reads the manifest with json.load; BigInt
+    // literals must remain plain JSON integers and mtimes must stay ints.
+    const script = [
+      'import gzip, json, sys',
+      'value = json.load(gzip.open(sys.argv[1], "rt"))',
+      'print(json.dumps([value["id"], sorted(value["files"]), str(value["files"]["file"][2]),',
+      '                  type(value["files"]["file"][2]).__name__, value["changed"], value["method"]]))',
+    ].join('\n');
+    const result = spawnSync('python3', ['-c', script, path.join(work, 'next.gz')], {
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      'run1',
+      ['file', 'nested'],
+      '1750000000123456789',
+      'int',
+      ['file', 'nested'],
+      'rsync',
+    ]);
+  });
+
   it('returns an empty manifest for a first build', () => {
     expect(readManifest(path.join(directory(), 'missing.gz'))).toEqual({ id: null, files: {} });
   });
@@ -227,6 +367,83 @@ describe('manifest precision', () => {
     writeFileSync(bad, gzipSync(Buffer.from('[1,2]', 'utf8')));
     expect(() => readManifest(bad)).toThrow(RemoteError);
   });
+});
+
+describe('differential comparison with the Python implementation', () => {
+  it('produces the same manifest and stats as autobench.source_sync.inventory', async () => {
+    const root = directory();
+    makeTree(root, {
+      '.git/config': 'ignored',
+      'test.tmp': 'ignored',
+      'code/run me': { content: 'run', mode: 0o755 },
+      'code/ignore.o': 'ignored',
+      'nested/deep/二进制': Buffer.from([0, 1, 2, 255]),
+      private: 'secret',
+      empty: '',
+    });
+    link(root, 'link', 'code/run me');
+    setMtimeNs(path.join(root, 'code/run me'), 1_750_000_000_123_456_789n);
+
+    const work = directory();
+    const tsResult = await inventory(
+      root,
+      work,
+      'run1',
+      ['*.tmp', '*.o'],
+      new Set([path.join(root, 'private')]),
+      false,
+      'rsync',
+    );
+
+    const pyWork = directory();
+    const script = [
+      'import json, sys',
+      "sys.path.insert(0, '/home/rwang/upstream/autobench/src')",
+      'from pathlib import Path',
+      'from autobench.source_sync import inventory',
+      'changed, stats, commit = inventory(',
+      '    Path(sys.argv[1]), Path(sys.argv[2]), "run1", ["*.tmp", "*.o"],',
+      '    {Path(sys.argv[1]) / "private"}, False, "rsync",',
+      ')',
+      'print(json.dumps({"changed": changed, "stats": stats, "commit": commit}))',
+    ].join('\n');
+    const result = spawnSync(
+      '/home/rwang/upstream/autobench/.venv/bin/python',
+      ['-c', script, root, pyWork],
+      {
+        encoding: 'utf8',
+      },
+    );
+    if (result.status !== 0) {
+      throw new Error(`python inventory failed: ${result.stderr}`);
+    }
+    const expected = JSON.parse(result.stdout) as {
+      changed: Record<string, [number, string]>;
+      stats: { files: number; bytes: number; removed: number };
+      commit: string | null;
+    };
+    expect(tsResult.stats).toEqual(expected.stats);
+    expect(Object.fromEntries(tsResult.changed)).toEqual(expected.changed);
+    expect(tsResult.commit).toBe(expected.commit);
+
+    // Both implementations must also agree byte-for-byte on the manifest content
+    // (ignoring gzip framing): same files, modes, mtimes and hashes.
+    const tsManifest = JSON.parse(manifestText(path.join(work, 'next.gz'))) as {
+      files: Record<string, [string, number, number, string]>;
+      changed: string[];
+    };
+    const pyManifest = JSON.parse(manifestText(path.join(pyWork, 'next.gz'))) as {
+      files: Record<string, [string, number, number, string]>;
+      changed: string[];
+    };
+    expect(tsManifest.files).toEqual(pyManifest.files);
+    expect(tsManifest.changed.sort()).toEqual(pyManifest.changed.sort());
+    // Both manifests must store the exact integer literal; JSON.parse above
+    // rounds it, so check the raw text instead.
+    for (const file of [path.join(work, 'next.gz'), path.join(pyWork, 'next.gz')]) {
+      expect(manifestText(file)).toContain('1750000000123456789');
+    }
+  }, 60_000);
 });
 
 describe('git inventory', () => {
@@ -284,8 +501,9 @@ describe('git inventory', () => {
     runGit(root, ['commit', '-qm', 'with submodule']);
     const commit = runGit(root, ['rev-parse', 'HEAD']).trim();
     await expect(async () => {
-      for await (const _item of gitEntries(root, () => false, {}, commit)) {
-        // Drain: the submodule record must abort the scan.
+      // Drain: the submodule record must abort the scan.
+      for await (const item of gitEntries(root, () => false, {}, commit)) {
+        void item;
       }
     }).rejects.toThrow(/子模块/);
   });

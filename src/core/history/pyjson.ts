@@ -24,13 +24,26 @@ export interface PyObject {
   [key: string]: PyValue | undefined;
 }
 
-const PY_WHITESPACE = /^[\t\n\v\f\r \u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
-const PY_WHITESPACE_END =
-  /[\t\n\v\f\r \u001c-\u001f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/u;
+/**
+ * The characters Python's `str.strip()` removes for the Unicode white-space
+ * category plus the ASCII record separators \x1c-\x1f that `str.isspace()`
+ * accepts. Built from code points so no control character appears in a pattern.
+ */
+const PY_WHITESPACE_CODES = [
+  0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x1c, 0x1d, 0x1e, 0x1f, 0x20, 0x85, 0xa0, 0x1680, 0x2000, 0x2001,
+  0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x2028, 0x2029, 0x202f,
+  0x205f, 0x3000,
+];
+const PY_WHITESPACE = new Set(PY_WHITESPACE_CODES.map((code) => String.fromCodePoint(code)));
 
-/** Python `str.strip()` with no arguments (which also strips \x1c-\x1f and \x85). */
+/** Python `str.strip()` with no arguments. */
 export function pyStrip(value: string): string {
-  return value.replace(PY_WHITESPACE, '').replace(PY_WHITESPACE_END, '');
+  const characters = Array.from(value);
+  let start = 0;
+  let end = characters.length;
+  while (start < end && PY_WHITESPACE.has(characters[start] ?? '')) start += 1;
+  while (end > start && PY_WHITESPACE.has(characters[end - 1] ?? '')) end -= 1;
+  return characters.slice(start, end).join('');
 }
 
 /**

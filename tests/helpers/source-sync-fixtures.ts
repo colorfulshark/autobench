@@ -42,10 +42,7 @@ export interface TreeFile {
 }
 
 /** Materialise a small source tree. */
-export function makeTree(
-  root: string,
-  files: Record<string, TreeFile | string | Buffer>,
-): void {
+export function makeTree(root: string, files: Record<string, TreeFile | string | Buffer>): void {
   for (const [name, value] of Object.entries(files)) {
     const target = path.join(root, name);
     mkdirSync(path.dirname(target), { recursive: true });
@@ -214,12 +211,7 @@ export async function synchronize(
   connection: SshConnection,
   workspace: RemoteWorkspace,
 ): Promise<void> {
-  const command = shellJoin([
-    'python3',
-    workspace.driver,
-    workspace.root,
-    workspace.job,
-  ]);
+  const command = shellJoin(['python3', workspace.driver, workspace.root, workspace.job]);
   const result = await connection.exec(command, { timeoutMs: 60_000 });
   if (result.code !== 0) {
     throw new Error(`synchronize failed (${String(result.code)}): ${result.stderr}`);

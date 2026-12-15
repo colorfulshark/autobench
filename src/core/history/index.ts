@@ -574,10 +574,7 @@ export function groupFingerprints(config: Config, sourceKey: string): Map<string
           identity.push(system.init_command, system.env);
         }
         const encoded = Buffer.from(encodePyJson(identity as never), 'utf8');
-        fingerprints.set(
-          groupKeyId(group),
-          createHash('sha256').update(encoded).digest('hex'),
-        );
+        fingerprints.set(groupKeyId(group), createHash('sha256').update(encoded).digest('hex'));
       }
     }
   }
@@ -887,9 +884,7 @@ function compareNullableStrings(left: string | null, right: string | null): numb
 }
 
 function insertSnapshot(store: Store, runId: string, now: number, sources: Source[]): void {
-  store.db
-    .prepare("INSERT INTO runs VALUES (?, '{}', 'merged', 0, ?, ?)")
-    .run(runId, now, now);
+  store.db.prepare("INSERT INTO runs VALUES (?, '{}', 'merged', 0, ?, ?)").run(runId, now, now);
   // The Python controller stored this column with `json.dumps`, so its floats
   // keep a trailing `.0`; reproduce the byte layout for existing databases.
   store.db
@@ -923,15 +918,7 @@ function insertSnapshot(store: Store, runId: string, now: number, sources: Sourc
       };
       store.db
         .prepare('INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(
-          jobId,
-          runId,
-          ...fields,
-          ordinal,
-          job.status,
-          JSON.stringify(details),
-          job.updated,
-        );
+        .run(jobId, runId, ...fields, ordinal, job.status, JSON.stringify(details), job.updated);
       ordinal += 1;
     }
     for (const event of source.events) {
@@ -1025,7 +1012,10 @@ export async function merge(store: Store, runIds: string[], clean: Cleaner): Pro
             candidate = runId;
             if (!pathExistsNoFollow(path.join(output, runId))) break;
           }
-          return { runId: candidate, change: planChange(store, candidate, 'merge', path.join(output, candidate)) };
+          return {
+            runId: candidate,
+            change: planChange(store, candidate, 'merge', path.join(output, candidate)),
+          };
         });
         const stage = path.join(output, allocated.change.stage);
         try {
@@ -1039,9 +1029,7 @@ export async function merge(store: Store, runIds: string[], clean: Cleaner): Pro
             renameWithin(parent, allocated.change.stage, allocated.runId);
             fsyncDirectory(parent);
             insertSnapshot(store, allocated.runId, now, sources);
-            store.db
-              .prepare('DELETE FROM run_file_changes WHERE run_id=?')
-              .run(allocated.runId);
+            store.db.prepare('DELETE FROM run_file_changes WHERE run_id=?').run(allocated.runId);
           });
         } catch (error) {
           try {

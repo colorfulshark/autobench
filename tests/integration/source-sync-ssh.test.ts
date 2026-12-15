@@ -17,13 +17,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
+  symlinkSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RemoteClient, type SftpSession, type SshConnection } from '../../src/ssh/client.js';
@@ -36,15 +37,18 @@ import {
   type SyncStats,
 } from '../../src/build/source_sync.js';
 import { transfer } from '../../src/build/source_sync.js';
-import { machineFor, policyFor, startSshFixture, type FixtureServer } from '../helpers/ssh-fixture.js';
 import {
-  git as runGit,
+  machineFor,
+  policyFor,
+  startSshFixture,
+  type FixtureServer,
+} from '../helpers/ssh-fixture.js';
+import {
   initRepo,
   link,
   makeRemoteWorkspace,
   makeTree,
   prepare,
-  setMtimeNs,
   synchronize,
   type RemoteWorkspace,
 } from '../helpers/source-sync-fixtures.js';
@@ -152,10 +156,10 @@ describe('rsync transfer over the authenticated connection', () => {
     }
     const source = mkdtempSync(path.join(scratchRoot, 'src-rsync-'));
     makeTree(source, {
-      'file': 'data',
+      file: 'data',
       'nested/deep.txt': 'deep',
       'delete-me': 'gone',
-      '二进制': Buffer.from(Array.from({ length: 4096 }, (_, index) => index % 256)),
+      二进制: Buffer.from(Array.from({ length: 4096 }, (_, index) => index % 256)),
     });
     makeTree(source, { 'code/run me': { content: 'run', mode: 0o755 } });
     link(source, 'link', 'file');
@@ -174,7 +178,7 @@ describe('rsync transfer over the authenticated connection', () => {
     // Record an unchanged file's mtime, then sync one edit plus one deletion.
     const untouched = path.join(first.workspace.source, 'nested/deep.txt');
     const before = statSync(untouched, { bigint: true }).mtimeNs;
-    makeTree(source, { 'file': 'changed' });
+    makeTree(source, { file: 'changed' });
     rmSync(path.join(source, 'delete-me'));
 
     const second = await runSync('rsync', source, { workspace: first.workspace });
@@ -197,7 +201,7 @@ describe('git transfer', () => {
       'code/run me': { content: 'committed', mode: 0o755 },
       'code/ignore.o': Buffer.alloc(4),
       private: 'private',
-      '二进制': Buffer.from(Array.from({ length: 512 }, (_, index) => index % 256)),
+      二进制: Buffer.from(Array.from({ length: 512 }, (_, index) => index % 256)),
     });
     link(source, 'link', 'code/run me');
     const commit = initRepo(source);
@@ -217,11 +221,27 @@ describe('git transfer', () => {
     expect(lstatSync(path.join(remote, 'link')).isSymbolicLink()).toBe(true);
     expect(readFileSync(path.join(remote, 'code/run me'), 'utf8')).toBe('committed');
     expect(statSync(path.join(remote, 'code/run me')).mode & 0o777).toBe(0o755);
-    expect(readFileSync(path.join(remote, '二进制'))).toEqual(readFileSync(path.join(source, '二进制')));
+    expect(readFileSync(path.join(remote, '二进制'))).toEqual(
+      readFileSync(path.join(source, '二进制')),
+    );
 
     // A second sync of the unchanged commit transfers nothing.
     const again = await runSync('git', source, { ...options, workspace: run.workspace });
     expect(syncStats(again).files).toBe(0);
+  }, 120_000);
+
+  it('uses sha256 object format when the repository is sha256', async () => {
+    const source = mkdtempSync(path.join(scratchRoot, 'src-git-sha256-'));
+    // Repositories created with `--object-format=sha256` have 64-character ids;
+    // the remote bare repository must be initialised with the same format or
+    // `git unpack-objects` rejects the pack.
+    execFileSync('git', ['init', '-q', '--object-format=sha256', source]);
+    makeTree(source, { file: 'sha256 content' });
+    const commit = initRepo(source);
+    expect(commit).toHaveLength(64);
+    const run = await runSync('git', source);
+    expect(run.progress.find((item) => item.git_commit !== undefined)?.git_commit).toBe(commit);
+    expect(readFileSync(path.join(run.workspace.source, 'file'), 'utf8')).toBe('sha256 content');
   }, 120_000);
 
   it('refuses to sync a dirty worktree when a clean revision is required', async () => {
@@ -244,7 +264,7 @@ describe('scp transfer', () => {
       'a file with spaces': 'spaces',
       'nested/deep file.txt': 'deep',
       'weird\nname': 'newline',
-      '二进制': Buffer.from([0, 1, 2, 3, 255]),
+      二进制: Buffer.from([0, 1, 2, 3, 255]),
     });
     const first = await runSync('scp', source);
     expect(syncStats(first).files).toBe(4);
@@ -267,11 +287,119 @@ describe('scp transfer', () => {
 
   it('keeps the executable bit and symlinks', async () => {
     const source = mkdtempSync(path.join(scratchRoot, 'src-scp-modes-'));
-    makeTree(source, { 'bin/run': { content: '#!/bin/sh\n', mode: 0o755 }, 'plain': 'plain' });
+    makeTree(source, { 'bin/run': { content: '#!/bin/sh\n', mode: 0o755 }, plain: 'plain' });
     link(source, 'link', 'plain');
     const run = await runSync('scp', source);
     expect(statSync(path.join(run.workspace.source, 'bin/run')).mode & 0o777).toBe(0o755);
     expect(readFileSync(path.join(run.workspace.source, 'link'), 'utf8')).toBe('plain');
+  }, 60_000);
+});
+
+describe('rsync bridge reuses the authenticated connection', () => {
+  it('transfers without any ssh client on PATH', async () => {
+    if (!hasRsync) return;
+    const source = mkdtempSync(path.join(scratchRoot, 'src-nossh-'));
+    makeTree(source, { file: 'data', 'nested/deep': 'deep' });
+    // A second, unauthenticated SSH invocation would need an `ssh` binary. The
+    // bridge must work with rsync + node only, proving the exec channel of the
+    // existing connection carries the protocol.
+    const bin = mkdtempSync(path.join(scratchRoot, 'bin-'));
+    for (const tool of ['rsync', 'git', 'scp']) {
+      const resolved = execFileSync('which', [tool], { encoding: 'utf8' }).trim();
+      symlinkSync(resolved, path.join(bin, tool));
+    }
+    const saved = process.env.PATH;
+    process.env.PATH = bin;
+    try {
+      expect(execFileSync('which', ['ssh'], { encoding: 'utf8' }).trim()).toBe('');
+    } catch {
+      // `which ssh` fails: exactly the environment this case needs.
+    }
+    try {
+      const run = await runSync('rsync', source);
+      expect(syncStats(run).files).toBe(2);
+      expect(readFileSync(path.join(run.workspace.source, 'file'), 'utf8')).toBe('data');
+      expect(readFileSync(path.join(run.workspace.source, 'nested/deep'), 'utf8')).toBe('deep');
+    } finally {
+      process.env.PATH = saved;
+    }
+  }, 120_000);
+
+  it('reports a failing remote rsync instead of silently succeeding', async () => {
+    if (!hasRsync) return;
+    const source = mkdtempSync(path.join(scratchRoot, 'src-remote-fail-'));
+    makeTree(source, { file: 'data' });
+    const base = mkdtempSync(path.join(scratchRoot, 'remote-fail-'));
+    const workspace = await makeRemoteWorkspace(sftp, base, 'e'.repeat(32), helperPath);
+    const reply = await prepare(connection, helperSource, workspace.root, 'e'.repeat(32));
+    // Remove the staging directory behind the transfer's back: the remote rsync
+    // exits non-zero and the bridge must surface that error.
+    rmSync(workspace.incoming, { recursive: true, force: true });
+    await expect(
+      transfer(
+        connection,
+        sftp,
+        source,
+        workspace.job,
+        mkdtempSync(path.join(scratchRoot, 'work-')),
+        { sync_method: 'rsync', excludes: [] },
+        new Set(),
+        { tools: reply.tools, dirty: reply.dirty, manifest: reply.manifest },
+        () => undefined,
+      ),
+    ).rejects.toThrow(/rsync/);
+    expect(existsSync(path.join(workspace.job, 'next.gz'))).toBe(false);
+  }, 120_000);
+});
+
+describe('cancellation over SSH', () => {
+  it('aborts rsync before opening the remote channel', async () => {
+    const source = mkdtempSync(path.join(scratchRoot, 'src-cancel-'));
+    makeTree(source, { file: 'data' });
+    const controller = new AbortController();
+    controller.abort();
+    const base = mkdtempSync(path.join(scratchRoot, 'cancel-'));
+    const workspace = await makeRemoteWorkspace(sftp, base, 'c'.repeat(32), helperPath);
+    await expect(
+      transfer(
+        connection,
+        sftp,
+        source,
+        workspace.job,
+        mkdtempSync(path.join(scratchRoot, 'work-')),
+        { sync_method: 'scp', excludes: [] },
+        new Set(),
+        { tools: ['rsync', 'git', 'scp'], dirty: false, manifest: false },
+        () => undefined,
+        { signal: controller.signal },
+      ),
+    ).rejects.toThrow(/取消/);
+    expect(existsSync(path.join(workspace.job, 'next.gz'))).toBe(false);
+  }, 60_000);
+
+  it('aborts a running rsync transfer and leaves no staged manifest', async () => {
+    if (!hasRsync) return;
+    const source = mkdtempSync(path.join(scratchRoot, 'src-cancel-live-'));
+    // Enough data to keep rsync busy while the signal fires.
+    makeTree(source, { big: Buffer.alloc(4 * 1024 * 1024, 7), small: 'small' });
+    const controller = new AbortController();
+    const base = mkdtempSync(path.join(scratchRoot, 'cancel-live-'));
+    const workspace = await makeRemoteWorkspace(sftp, base, 'd'.repeat(32), helperPath);
+    const pending = transfer(
+      connection,
+      sftp,
+      source,
+      workspace.job,
+      mkdtempSync(path.join(scratchRoot, 'work-')),
+      { sync_method: 'rsync', excludes: [] },
+      new Set(),
+      { tools: ['rsync', 'git', 'scp'], dirty: false, manifest: false },
+      () => undefined,
+      { signal: controller.signal },
+    );
+    setTimeout(() => controller.abort(), 25);
+    await expect(pending).rejects.toThrow(/取消/);
+    expect(existsSync(path.join(workspace.job, 'next.gz'))).toBe(false);
   }, 60_000);
 });
 
@@ -382,8 +510,5 @@ describe('transfer accounting', () => {
     expect(existsSync(path.join(run.workspace.source, 'skip.tmp'))).toBe(false);
     expect(existsSync(path.join(run.workspace.source, '.git'))).toBe(false);
     expect(existsSync(path.join(run.workspace.source, 'keep'))).toBe(true);
-    void setMtimeNs;
-    void runGit;
-    void mkdirSync;
   }, 60_000);
 });
