@@ -138,7 +138,10 @@ function charLength(text: string): number {
  * Mirrors the Python loop: only prefixes shorter than the whole secret are
  * withheld, longest secret first.
  */
-function splitAtSecretPrefix(text: string, secrets: string[][]): {
+function splitAtSecretPrefix(
+  text: string,
+  secrets: string[][],
+): {
   head: string;
   pending: string;
 } {

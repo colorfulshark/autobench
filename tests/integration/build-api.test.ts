@@ -17,12 +17,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { buildApp, type AppContext } from '../../src/server/app.js';
 import { key as workspaceKey } from '../../src/build/remote_build.js';
-import {
-  buildDirectory,
-  builder,
-  software,
-  writeProject,
-} from '../helpers/build-api-fixtures.js';
+import { buildDirectory, builder, software, writeProject } from '../helpers/build-api-fixtures.js';
 
 let context: AppContext;
 let workspace: string;
@@ -219,7 +214,9 @@ describe('build-deploy settings', () => {
     expect(second.statusCode).toBe(200);
     const stale = await saveSoftware(reference, { software: [item], software_revision: revision });
     expect(stale.statusCode).toBe(409);
-    expect((stale.json() as { detail: string }).detail).toBe('配置已被外部修改，请重新加载或另存为');
+    expect((stale.json() as { detail: string }).detail).toBe(
+      '配置已被外部修改，请重新加载或另存为',
+    );
   });
 
   it('reports a deleted software file as a conflict when a revision was given', async () => {
@@ -548,7 +545,7 @@ describe('cancellation', () => {
       software: [
         software({
           source_dir: source,
-          build_command: "echo $$ > shell.pid; echo running; sleep 30; touch finished",
+          build_command: 'echo $$ > shell.pid; echo running; sleep 30; touch finished',
         }),
       ],
     });
@@ -565,9 +562,11 @@ describe('cancellation', () => {
     const deadline = Date.now() + 10_000;
     let live = (await inject({ method: 'GET', url: `/api/operations/${id}` })).json();
     while (
-      !String(((live['details'] as Record<string, unknown>)['outputs'] as Record<string, string>)[
-        'building'
-      ] ?? '').includes('running')
+      !String(
+        ((live['details'] as Record<string, unknown>)['outputs'] as Record<string, string>)[
+          'building'
+        ] ?? '',
+      ).includes('running')
     ) {
       expect(live['status']).toBe('running');
       if (Date.now() > deadline) throw new Error('build did not start');
@@ -591,9 +590,7 @@ describe('cancellation', () => {
       payload: { operation_id: id },
     });
     expect(cancelled.statusCode).toBe(202);
-    expect(
-      (cancelled.json()['details'] as Record<string, unknown>)['cancel_requested'],
-    ).toBe(true);
+    expect((cancelled.json()['details'] as Record<string, unknown>)['cancel_requested']).toBe(true);
     const again = await inject({
       method: 'POST',
       url: '/api/build-deploy/cancel',
@@ -837,15 +834,26 @@ describe('shutdown', () => {
       const run = await app.server.inject({
         method: 'POST',
         url: '/api/build-deploy/run',
-        payload: { path: file, revision, software_revision: softwareRevision, name: 'demo', action: 'build' },
+        payload: {
+          path: file,
+          revision,
+          software_revision: softwareRevision,
+          name: 'demo',
+          action: 'build',
+        },
       } as never);
       expect(run.statusCode).toBe(202);
-      const value = run.json();
+      const value = run.json() as Record<string, unknown>;
       const id = String(value['id']);
       const deadline = Date.now() + 10_000;
       for (;;) {
-        const live = (await app.server.inject({ method: 'GET', url: `/api/operations/${id}` } as never)).json() as Record<string, unknown>;
-        const outputs = (live['details'] as Record<string, unknown>)['outputs'] as Record<string, string>;
+        const live = (
+          await app.server.inject({ method: 'GET', url: `/api/operations/${id}` } as never)
+        ).json() as Record<string, unknown>;
+        const outputs = (live['details'] as Record<string, unknown>)['outputs'] as Record<
+          string,
+          string
+        >;
         if ((outputs['building'] ?? '').includes('running')) break;
         if (Date.now() > deadline) throw new Error('build did not start');
         await new Promise((resolve) => setTimeout(resolve, 20));
@@ -854,7 +862,10 @@ describe('shutdown', () => {
       await app.close();
     }
     const checkpoint = JSON.parse(
-      readFileSync(path.join(local, 'state', 'build-deploy', workspaceKey(path.resolve(file)), 'latest.json'), 'utf8'),
+      readFileSync(
+        path.join(local, 'state', 'build-deploy', workspaceKey(path.resolve(file)), 'latest.json'),
+        'utf8',
+      ),
     ) as Record<string, unknown>;
     // A shutdown detaches the watcher: the operation is stopped, not cancelled.
     expect(checkpoint['status']).toBe('stopped');

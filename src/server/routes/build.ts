@@ -141,9 +141,7 @@ const runSoftwareBody = savedBuildBody
   })
   .strict();
 
-const cancelSoftwareBody = z
-  .object({ operation_id: z.string().regex(/^[a-f0-9]{32}$/) })
-  .strict();
+const cancelSoftwareBody = z.object({ operation_id: z.string().regex(/^[a-f0-9]{32}$/) }).strict();
 
 const workspaceNameBody = z.object({ name: z.string().min(1).max(128) }).strict();
 
@@ -427,7 +425,10 @@ function restorePasswords(
       auth.port !== savedAuth.port ||
       auth.username !== savedAuth.username
     ) {
-      throw new ConfigurationFieldError('连接地址或用户已更改，请重新输入密码', ['ssh', 'password']);
+      throw new ConfigurationFieldError('连接地址或用户已更改，请重新输入密码', [
+        'ssh',
+        'password',
+      ]);
     }
     auth.password = savedAuth.password;
   }
@@ -633,7 +634,11 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     // list is therefore checked even before the project document is loaded.
     const provided = providedFields(request);
     const raw = parseBody(saveSoftwareBody, request);
-    const draft = validateSoftwareList({ software: raw.software, builders: raw.builders ?? [] }, [], validateSshAt);
+    const draft = validateSoftwareList(
+      { software: raw.software, builders: raw.builders ?? [] },
+      [],
+      validateSshAt,
+    );
     const parsed = await buildProject(context, raw, { deploy: false }, remember);
     const project = context.files.path(raw.path);
     const previous = await loadSoftware(context, project, raw.software_revision, remember);
@@ -686,8 +691,7 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     softwareCommands(software, body.action);
     const source = context.files.path(software.source_dir);
     if (!isDirectory(source)) throw new HttpError(422, 'AutoBench 主机上不存在此源码目录');
-    const builder =
-      loaded.settings.builders.find((item) => item.name === software.builder) ?? null;
+    const builder = loaded.settings.builders.find((item) => item.name === software.builder) ?? null;
     const module = await loadBuildDeploy();
     if (module === null) throw new HttpError(503, BUILD_MODULE_MISSING);
     if (builder !== null && (await loadSourceSync()) === null) {
@@ -740,7 +744,11 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     const created = resume && previous !== null ? previous.created : Date.now() / 1000;
 
     let remote: RemoteBuild | null = null;
-    const protectedPaths = new Set<string>([project, softwareFile(project), parsed.policy.state_dir]);
+    const protectedPaths = new Set<string>([
+      project,
+      softwareFile(project),
+      parsed.policy.state_dir,
+    ]);
     for (const entry of loaded.settings.builders) {
       resolveSshPaths(entry.ssh, path.dirname(project));
       for (const clientKey of entry.ssh.client_keys) protectedPaths.add(clientKey);

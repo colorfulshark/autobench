@@ -11,7 +11,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { LIMIT, Journal, latest, type JournalDetails, type JournalRecord } from '../../src/server/services/build-log.js';
+import {
+  LIMIT,
+  Journal,
+  latest,
+  type JournalDetails,
+  type JournalRecord,
+} from '../../src/server/services/build-log.js';
 
 let root: string;
 let directory: string;
@@ -284,7 +290,13 @@ describe('replay', () => {
     await first.journal.finish('failed');
     const id = record().id;
 
-    const live = record(id, { details: details({ phase: 'reconnecting', recoverable: true, outputs: { building: 'old output\n' } }) });
+    const live = record(id, {
+      details: details({
+        phase: 'reconnecting',
+        recoverable: true,
+        outputs: { building: 'old output\n' },
+      }),
+    });
     const journal = new Journal(directory, []);
     await journal.acquire();
     journal.replay = true;
@@ -302,7 +314,11 @@ describe('replay', () => {
     const id = record().id;
 
     const live = record(id, {
-      details: details({ phase: 'building', recoverable: true, outputs: { building: 'old output\n' } }),
+      details: details({
+        phase: 'building',
+        recoverable: true,
+        outputs: { building: 'old output\n' },
+      }),
     });
     const journal = new Journal(directory, []);
     await journal.acquire();
