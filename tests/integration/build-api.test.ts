@@ -456,6 +456,14 @@ describe('local build execution', () => {
 
     const loaded = (await loadSoftware(reference)).json();
     expect(loaded['operation']).toMatchObject({ id, status: 'completed' });
+    // After a service restart the only way to find a log directory is the
+    // checkpoint, so `load` must repopulate it and serve the old download.
+    const reloadedLog = await inject({
+      method: 'GET',
+      url: `/api/build-deploy/log/${id}/building?download=true`,
+    });
+    expect(reloadedLog.statusCode).toBe(200);
+    expect(reloadedLog.body).toBe('ok\n');
     const checkpoint = JSON.parse(
       readFileSync(path.join(buildDirectory(state, reference.path), 'latest.json'), 'utf8'),
     ) as Record<string, unknown>;
@@ -574,6 +582,36 @@ describe('local build execution', () => {
     expect((unknown.json() as { detail: string }).detail).toBe('未找到任务日志');
   });
 
+  it('validates the log query parameters', async () => {
+    const { reference } = await project();
+    const saved = await saveSoftware(reference, { software: [software()] });
+    const revision = (saved.json() as { revision: string }).revision;
+    const run = (
+      await inject({
+        method: 'POST',
+        url: '/api/build-deploy/run',
+        payload: { ...reference, software_revision: revision, name: 'demo', action: 'build' },
+      })
+    ).json();
+    const id = String(run['id']);
+    await waitOperation(id);
+    const url = `/api/build-deploy/log/${id}/building`;
+    expect((await inject({ method: 'GET', url: `${url}?offset=-1` })).statusCode).toBe(422);
+    expect((await inject({ method: 'GET', url: `${url}?offset=abc` })).statusCode).toBe(422);
+    expect((await inject({ method: 'GET', url: `${url}?download=maybe` })).statusCode).toBe(422);
+    // FastAPI's boolean spellings are accepted both ways.
+    for (const value of ['1', 'true', 'yes', 'on', 't', 'y']) {
+      const response = await inject({ method: 'GET', url: `${url}?download=${value}` });
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/plain');
+    }
+    for (const value of ['0', 'false', 'no', 'off', 'f', 'n']) {
+      expect((await inject({ method: 'GET', url: `${url}?download=${value}` })).statusCode).toBe(
+        200,
+      );
+    }
+  });
+
   it('rejects unknown software, missing source and a new-task operation id', async () => {
     const { reference } = await project();
     const saved = await saveSoftware(reference, {
@@ -615,6 +653,35 @@ describe('local build execution', () => {
     });
     expect(withId.statusCode).toBe(422);
     expect((withId.json() as { detail: string }).detail).toBe('新任务不能指定任务编号');
+  });
+});
+
+describe('concurrency guard', () => {
+  it('rejects a second run while the project already has an active build', async () => {
+    const { reference } = await project();
+    const saved = await saveSoftware(reference, {
+      software: [software({ build_command: 'echo running; sleep 30' })],
+    });
+    const revision = (saved.json() as { revision: string }).revision;
+    const payload = { ...reference, software_revision: revision, name: 'demo', action: 'build' };
+    const first = await inject({ method: 'POST', url: '/api/build-deploy/run', payload });
+    expect(first.statusCode).toBe(202);
+    const id = String(first.json()['id']);
+    const second = await inject({ method: 'POST', url: '/api/build-deploy/run', payload });
+    expect(second.statusCode).toBe(409);
+    expect((second.json() as { detail: string }).detail).toBe(
+      '此项目或源码目录已有正在执行的构建部署任务',
+    );
+    // `load` reports the live operation so the UI reattaches instead of retrying.
+    const loaded = (await loadSoftware(reference)).json();
+    expect(loaded['operation']).toMatchObject({ id, status: 'running' });
+
+    await inject({
+      method: 'POST',
+      url: '/api/build-deploy/cancel',
+      payload: { operation_id: id },
+    });
+    expect((await waitOperation(id))['status']).toBe('cancelled');
   });
 });
 

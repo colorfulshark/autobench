@@ -36,8 +36,10 @@ import {
 } from '../../core/config/index.js';
 import {
   AutoBenchError,
+  Cancelled,
   ConfigFileConflict,
   ConfigurationFieldError,
+  RemoteError,
 } from '../../shared/errors.js';
 import { posixDirname } from '../../shared/paths.js';
 import {
@@ -149,14 +151,23 @@ const cancelSoftwareBody = z.object({ operation_id: z.string().regex(/^[a-f0-9]{
 
 const workspaceNameBody = z.object({ name: z.string().min(1).max(128) }).strict();
 
-/** FastAPI's boolean query parsing (`true`/`1`/`yes`/`on`). */
+/**
+ * FastAPI's boolean query parsing: a fixed set of truthy/falsy spellings, and
+ * anything else is a validation error rather than a silent `false`.
+ */
+const TRUE_QUERY = new Set(['1', 'true', 'yes', 'on', 't', 'y']);
+const FALSE_QUERY = new Set(['0', 'false', 'no', 'off', 'f', 'n']);
 const booleanQuery = z
   .union([z.boolean(), z.string()])
   .optional()
-  .transform((value) => {
+  .transform((value, ctx) => {
     if (value === undefined) return false;
     if (typeof value === 'boolean') return value;
-    return ['1', 'true', 'yes', 'on', 't', 'y'].includes(value.toLowerCase());
+    const lowered = value.toLowerCase();
+    if (TRUE_QUERY.has(lowered)) return true;
+    if (FALSE_QUERY.has(lowered)) return false;
+    ctx.addIssue({ code: 'custom', message: 'Input should be a valid boolean' });
+    return z.NEVER;
   });
 
 const logQuery = z.object({
@@ -584,22 +595,14 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     return context.operations.get(record.id) ?? record;
   };
 
-  /** Source synchronisation must reuse the builder's authenticated connection. */
+  /**
+   * Source synchronisation must reuse the builder's authenticated connection,
+   * so `remote_build` receives it as an injected adapter loaded up front.
+   */
   const transfer: SyncTransfer = async (args) => {
     const module = await loadSourceSync();
     if (module === null) throw new HttpError(503, SYNC_MODULE_MISSING);
-    await module.syncTransfer({
-      connection: args.connection,
-      sftp: args.sftp,
-      source: args.source,
-      job: args.job,
-      directory: args.directory,
-      software: args.software,
-      protected: args.protected,
-      info: args.info,
-      progress: args.progress as unknown as (update: Record<string, unknown>) => void,
-      requireCleanGit: args.requireCleanGit,
-    });
+    await module.syncTransfer(args);
   };
 
   server.post('/api/build-deploy/workspace-key', async (request, reply) => {
@@ -677,7 +680,10 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     await sendJson(reply, await probeBuilder(builder, parsed.policy));
   });
 
-  const runSoftware = async (request: FastifyRequest): Promise<OperationRecord> => {
+  const runSoftware = async (
+    request: FastifyRequest,
+    resume: boolean,
+  ): Promise<OperationRecord> => {
     const body = parseBody(runSoftwareBody, request);
     const deploy = body.action !== 'build';
     const parsed = await buildProject(context, body, { deploy }, remember);
@@ -705,7 +711,6 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     ) {
       throw new HttpError(409, '此项目或源码目录已有正在执行的构建部署任务');
     }
-    const resume = (request.url.split('?')[0] ?? '').endsWith('/recover');
     let runId = randomUUID().replace(/-/g, '');
     let details: JournalDetails = {
       project,
@@ -759,6 +764,14 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
         }
       }
     }
+    // Reject a request that arrives during shutdown before a checkpoint exists:
+    // the Python controller checks `operations.stopping` inside `start()`, so no
+    // record is written when the service is going down.
+    if (context.operations.isStopping) throw new HttpError(503, '服务正在退出');
+    // The journal is constructed here (not before the validations above) so a
+    // rejected request never leaves a checkpoint directory behind; it is opened
+    // after the remote handle only because progress callbacks close over it.
+    const journal = new Journal(directory, context.secrets);
     if (builder !== null) {
       remote = new RemoteBuild(
         builder,
@@ -785,9 +798,10 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
       }
     }
 
-    const journal = new Journal(directory, context.secrets);
     await journal.acquire();
-    journal.replay = resume;
+    // Replay only applies to a recovered remote build: a local build can never
+    // be resumed (recover requires a builder), so the flag stays off.
+    journal.replay = resume && builder !== null;
     try {
       journal.attach({
         id: runId,
@@ -808,7 +822,6 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     journals.set(runId, journal);
 
     const execute = async (signal: AbortSignal): Promise<unknown> => {
-      const { Cancelled, RemoteError } = await import('../../shared/errors.js');
       const abort = new Promise<never>((_resolve, reject) => {
         if (signal.aborted) {
           reject(new Cancelled());
@@ -892,11 +905,11 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
   };
 
   server.post('/api/build-deploy/run', async (request, reply) => {
-    await sendJson(reply, await runSoftware(request), 202);
+    await sendJson(reply, await runSoftware(request, false), 202);
   });
 
   server.post('/api/build-deploy/recover', async (request, reply) => {
-    await sendJson(reply, await runSoftware(request), 202);
+    await sendJson(reply, await runSoftware(request, true), 202);
   });
 
   server.post('/api/build-deploy/cancel', async (request, reply) => {
