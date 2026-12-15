@@ -429,6 +429,42 @@ describe('merge', () => {
     }
   });
 
+  it('replaces job reasons with the group fingerprint and redacts secrets', async () => {
+    const fix = fixture();
+    try {
+      const first = completedRun(fix.store, fix.config);
+      const second = completedRun(fix.store, fix.config);
+      const failing = fix.store.jobs(second.runId)[0];
+      if (failing === undefined) throw new Error('expected a job');
+      fix.store.update(failing.id, 'failed', {
+        reason: 'auth failed with secret-history-password',
+      });
+      fix.store.setRunStatus(second.runId, 'failed');
+
+      const merged = await merge(fix.store, [first.runId, second.runId], clean);
+      const jobs = fix.store.jobs(merged);
+      expect(jobs).toHaveLength(2);
+      const failed = jobs.find((job) => job.status === 'failed');
+      expect(failed?.details.reason).toBe('auth failed with ********');
+      expect(failed?.details.group_fingerprint).toMatch(/^[0-9a-f]{64}$/);
+      // The fingerprint is the one the frozen configuration produces.
+      const fingerprints = groupFingerprints(
+        fix.store.config(second.runId),
+        fix.store.jobs(second.runId)[0]?.id ?? '',
+      );
+      expect(failed?.details.group_fingerprint).toBe(
+        fingerprints.get(groupKeyId(['host1', 'os1', 'ub'])),
+      );
+      // Re-merging a snapshot keeps the frozen reason and fingerprint verbatim.
+      const again = await merge(fix.store, [merged, first.runId], clean);
+      const carried = fix.store.jobs(again).find((job) => job.status === 'failed');
+      expect(carried?.details.reason).toBe('auth failed with ********');
+      expect(carried?.details.group_fingerprint).toBe(failed?.details.group_fingerprint);
+    } finally {
+      closeQuietly(fix);
+    }
+  });
+
   it('deduplicates origins, copies artifacts and rebuilds provenance', async () => {
     const fix = fixture();
     try {
@@ -605,6 +641,69 @@ describe('merge', () => {
       }
       expect(readdirSync(output)).toEqual([]);
       expect(sortedRunIds(fix.store)).toEqual([a.runId, b.runId].sort());
+      expect(changeRows(fix.store)).toEqual([]);
+    } finally {
+      closeQuietly(fix);
+    }
+  });
+
+  it('skips hidden directories and files nested below the result root', async () => {
+    const fix = fixture();
+    try {
+      const a = completedRun(fix.store, fix.config);
+      const b = completedRun(fix.store, fix.config);
+      const nested = path.join(a.root, 'host1', 'os1', 'ub', 'round-001', 'results', '.cache');
+      mkdirSync(nested, { recursive: true });
+      writeFileSync(path.join(nested, 'ignored.dat'), 'secret');
+      writeFileSync(
+        path.join(a.root, 'host1', 'os1', 'ub', 'round-001', 'results', 'visible.dat'),
+        'kept',
+      );
+      writeFileSync(
+        path.join(a.root, 'host1', 'os1', 'ub', 'round-001', 'results', 'windows\\name'),
+        'skipped',
+      );
+
+      const merged = await merge(fix.store, [a.runId, b.runId], clean);
+      const snapshot = path.join(fix.store.directory, 'merged-results', merged, 'sources', a.runId);
+      const results = path.join(snapshot, 'host1', 'os1', 'ub', 'round-001', 'results');
+      expect(existsSync(path.join(results, 'visible.dat'))).toBe(true);
+      expect(existsSync(path.join(results, 'report'))).toBe(true);
+      expect(existsSync(path.join(results, '.cache'))).toBe(false);
+      expect(existsSync(path.join(results, 'windows\\name'))).toBe(false);
+    } finally {
+      closeQuietly(fix);
+    }
+  });
+
+  it('reports sources without jobs and missing merged snapshots', async () => {
+    const fix = fixture();
+    try {
+      const empty = fix.store.create(fix.config);
+      const jobs = fix.store.jobs(empty);
+      for (const job of jobs) {
+        fix.store.db.prepare('DELETE FROM jobs WHERE id=?').run(job.id);
+      }
+      fix.store.setRunStatus(empty, 'succeeded');
+      const other = completedRun(fix.store, fix.config);
+      await expect(merge(fix.store, [empty, other.runId], clean)).rejects.toThrow(
+        /来源记录没有任务/,
+      );
+
+      const a = completedRun(fix.store, fix.config);
+      const b = completedRun(fix.store, fix.config);
+      const merged = await merge(fix.store, [a.runId, b.runId], clean);
+      rmSync(path.join(fix.store.directory, 'merged-results', merged, 'sources'), {
+        recursive: true,
+        force: true,
+      });
+      const c = completedRun(fix.store, fix.config);
+      await expect(merge(fix.store, [merged, c.runId], clean)).rejects.toThrow(
+        /合并记录的本地快照缺失/,
+      );
+      // The failed merge must not leave staged or published directories behind.
+      const output = path.join(fix.store.directory, 'merged-results');
+      expect(readdirSync(output).filter((name) => name.startsWith('.autobench-'))).toEqual([]);
       expect(changeRows(fix.store)).toEqual([]);
     } finally {
       closeQuietly(fix);

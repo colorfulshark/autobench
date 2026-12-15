@@ -21,6 +21,8 @@ import { registerConfigRoutes } from './routes/config.js';
 import { registerOperationsRoutes } from './routes/operations.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerInspectionRoutes } from './routes/inspections.js';
+import { registerBuildRoutes } from './routes/build.js';
+import { registerPerformanceRoutes, type PerformanceRuntime } from './routes/performance.js';
 import { VERSION } from '../version.js';
 import configSchema from './schema/config-schema.json' with { type: 'json' };
 
@@ -30,6 +32,8 @@ export interface AppOptions {
   host: string;
   baseDir?: string;
   logger?: boolean;
+  /** Test seam: replace the performance harness/build wiring with fakes. */
+  performanceRuntime?: PerformanceRuntime;
 }
 
 export interface AppContext {
@@ -132,10 +136,19 @@ export async function buildApp(options: AppOptions): Promise<AppContext> {
     config: options.config,
     schema: configSchema,
   };
+  const stopPerformance = registerPerformanceRoutes(server, context, {
+    ...(options.performanceRuntime !== undefined ? { runtime: options.performanceRuntime } : {}),
+  });
+  const baseClose = (): Promise<void> => context.operations.stop().then(() => server.close());
+  context.close = async () => {
+    await stopPerformance();
+    await baseClose();
+  };
   registerConfigRoutes(server, context, runtime);
   registerOperationsRoutes(server, context);
   registerInspectionRoutes(server, context);
   registerRunRoutes(server, context);
+  registerBuildRoutes(server, context);
   return context;
 }
 
