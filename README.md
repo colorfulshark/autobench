@@ -6,9 +6,9 @@
 
 <p align="center">
   <a href="https://github.com/colorfulshark/autobench/actions/workflows/tests.yml"><img src="https://github.com/colorfulshark/autobench/actions/workflows/tests.yml/badge.svg" alt="CI Tests"></a>
-  <img src="https://img.shields.io/badge/python-%E2%89%A53.11-blue" alt="Python >= 3.11">
+  <img src="https://img.shields.io/badge/node-%E2%89%A524.22.3-brightgreen" alt="Node.js >= 24.22.3">
   <img src="https://img.shields.io/badge/benchmark-UnixBench-informational" alt="Benchmark: UnixBench">
-  <img src="https://img.shields.io/badge/UI-FastAPI%20%2B%20ES%20Modules-0b6bcb" alt="Web UI: FastAPI + ES Modules">
+  <img src="https://img.shields.io/badge/UI-Fastify%20%2B%20ES%20Modules-0b6bcb" alt="Web UI: Fastify + ES Modules">
 </p>
 
 AutoBench 通过 SSH/SFTP 在多台物理机或虚拟机上自动调度性能测试，支持**在同一台机器的多个 UEFI 操作系统或共享 GRUB 启动项之间自动切换、构建、预热、多轮执行并安全回收原始结果**。内置零前端构建依赖的中文 **Web 测试工作台** 与 **UnixBench 多组对比报告（网页 + Excel）**，即使本地控制端断网、退出或重启，远端由 `systemd` 托管的测试任务仍会继续执行，并可通过 `resume` 无缝接管。
@@ -46,7 +46,7 @@ AutoBench 通过 SSH/SFTP 在多台物理机或虚拟机上自动调度性能测
   - 支持私钥、SSH Agent 与密码认证，支持机器级默认配置与系统级细粒度覆盖；支持按机器或系统开关主机密钥校验（`verify_host_key`），适配同 IP 多系统共享场景。
   - 原生支持通过已有 SOCKS5 服务（含可选用户名/密码认证）执行 SSH、SFTP 与重连。
 - **开箱即用的 Web 工作台与 Excel 对比报告**
-  - 通过 `autobench web` 启动内置中文测试工作台（基于 FastAPI 与原生 ES Modules，无需 Node.js）。
+  - 通过 `autobench web` 启动内置中文测试工作台（基于 Fastify 与原生 ES Modules，无需前端构建）。
   - 提供五步引导配置、YAML 源码双向编辑、一键连接/环境/UEFI/GRUB 探测、多历史记录合并对比，以及按并发度拆分的 **UnixBench 得分报告与标准化 `.xlsx` 导出**。
 
 ---
@@ -70,12 +70,12 @@ flowchart LR
 
 ## 环境要求
 
-| 角色 | 必需环境 | 说明 |
-| --- | --- | --- |
-| **控制端（本地）** | Linux、Python **≥ 3.11** | 运行 `autobench` CLI 或 Web 服务；不需要 Node.js |
-| **被测端（远端系统）** | Python **≥ 3.8**、systemd **≥ 240**、SSH/SFTP、`efibootmgr` | 每个待测操作系统均需满足 |
-| **UnixBench 构建依赖** | `make`、GCC（或通过 `make_args` 指定的编译器）、Perl | 以及所选 UnixBench 源码版本要求的其他工具 |
-| **远端权限** | `root` 登录，或具备**非交互免密 `sudo`** 权限的测试用户 | 管理命令包括 `systemd-run`、`systemctl`、`efibootmgr` 及 GRUB 工具（`grub-probe`/`grub-editenv`/`grubby`）；测试进程仍以 SSH 登录用户身份执行 |
+| 角色                   | 必需环境                                                    | 说明                                                                                                                                          |
+| ---------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **控制端（本地）**     | Linux、Node.js **≥ 24.22.3**、npm                           | 运行 `autobench` CLI 或 Web 服务（npm 包）；控制端不再依赖本地 Python                                                                         |
+| **被测端（远端系统）** | Python **≥ 3.8**、systemd **≥ 240**、SSH/SFTP、`efibootmgr` | 每个待测操作系统均需满足                                                                                                                      |
+| **UnixBench 构建依赖** | `make`、GCC（或通过 `make_args` 指定的编译器）、Perl        | 以及所选 UnixBench 源码版本要求的其他工具                                                                                                     |
+| **远端权限**           | `root` 登录，或具备**非交互免密 `sudo`** 权限的测试用户     | 管理命令包括 `systemd-run`、`systemctl`、`efibootmgr` 及 GRUB 工具（`grub-probe`/`grub-editenv`/`grubby`）；测试进程仍以 SSH 登录用户身份执行 |
 
 > **说明**：多系统可各自拥有独立的 UEFI 启动项，也可以共享同一 UEFI 启动项下的 GRUB 菜单；各系统之间的本地测试目录无需共享。
 
@@ -89,14 +89,16 @@ flowchart LR
 git clone https://github.com/colorfulshark/autobench.git
 cd autobench
 
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e .
-# 如需运行测试与代码检查，可安装 test 扩展依赖：
-# pip install -e '.[test]'
+# 安装依赖并构建
+npm ci
+npm run build
 
+# 全局链接后即可直接使用 autobench 命令
+npm link
 autobench --help
 ```
+
+也可以不链接，直接用 `node dist/cli/entry.js` 或 `npx autobench` 运行。开发时可用 `npm run dev -- --help` 从 TypeScript 源码直接运行。
 
 ### 2. 准备配置文件与源码包
 
@@ -147,18 +149,18 @@ autobench resume 2026-11-03_14-30-25
 
 ## CLI 命令参考
 
-| 命令 | 用途 | 常用选项 |
-| --- | --- | --- |
-| `autobench web` | 启动内置中文 Web 测试工作台 | `--config`、`--state-dir`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8765`）、`--open-browser` |
-| `autobench discover <config>` | 只读读取远端当前 UEFI/GRUB 条目及基础环境（不重启） | `--machine <id>` |
-| `autobench doctor <config>` | 校验当前系统依赖并输出各系统的合并环境变量 | `--machine <id>` |
-| `autobench validate <config>` | 校验 YAML 语法、源码包安全性/SHA-256 及本地密钥路径 | — |
-| `autobench run <config>` | 冻结配置、创建 Run 并执行完整测试矩阵 | — |
-| `autobench status <run_id>` | 读取本地 SQLite 中的运行状态（不连接远端） | `--state-dir <path>` |
-| `autobench resume <run_id>` | 接管未完成任务并按冻结配置继续调度与回收 | `--state-dir <path>` |
-| `autobench fetch <run_id>` | 仅收集远端已封存产物，不提交新测试、不切换系统 | `--state-dir <path>` |
-| `autobench cancel <run_id>` | 持久化取消请求、终止可达的远端任务树并回收已有产物 | `--state-dir <path>` |
-| `autobench version` | 输出当前安装的 AutoBench 版本 | — |
+| 命令                          | 用途                                                | 常用选项                                                                                           |
+| ----------------------------- | --------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `autobench web`               | 启动内置中文 Web 测试工作台                         | `--config`、`--state-dir`、`--host`（默认 `127.0.0.1`）、`--port`（默认 `8765`）、`--open-browser` |
+| `autobench discover <config>` | 只读读取远端当前 UEFI/GRUB 条目及基础环境（不重启） | `--machine <id>`                                                                                   |
+| `autobench doctor <config>`   | 校验当前系统依赖并输出各系统的合并环境变量          | `--machine <id>`                                                                                   |
+| `autobench validate <config>` | 校验 YAML 语法、源码包安全性/SHA-256 及本地密钥路径 | —                                                                                                  |
+| `autobench run <config>`      | 冻结配置、创建 Run 并执行完整测试矩阵               | —                                                                                                  |
+| `autobench status <run_id>`   | 读取本地 SQLite 中的运行状态（不连接远端）          | `--state-dir <path>`                                                                               |
+| `autobench resume <run_id>`   | 接管未完成任务并按冻结配置继续调度与回收            | `--state-dir <path>`                                                                               |
+| `autobench fetch <run_id>`    | 仅收集远端已封存产物，不提交新测试、不切换系统      | `--state-dir <path>`                                                                               |
+| `autobench cancel <run_id>`   | 持久化取消请求、终止可达的远端任务树并回收已有产物  | `--state-dir <path>`                                                                               |
+| `autobench version`           | 输出当前安装的 AutoBench 版本                       | —                                                                                                  |
 
 > 本地默认状态目录为 `~/.local/state/autobench`。若配置中使用了自定义 `policy.state_dir`，执行 `status` / `resume` / `fetch` / `cancel` 时需传入相同的 `--state-dir`。当存在失败或未完成任务时，命令以非零状态码退出。
 
@@ -174,7 +176,7 @@ autobench resume 2026-11-03_14-30-25
 ```yaml
 version: 1
 policy:
-  plan_name: "Kernel Comparison"
+  plan_name: 'Kernel Comparison'
   state_dir: ~/.local/state/autobench
   output_dir: ./results
   parallel_machines: 4
@@ -197,38 +199,38 @@ machines:
     remote_dir: .local/state/autobench
     systems:
       - id: ubuntu
-        boot_entry: "0001"
+        boot_entry: '0001'
         env:
           PATH: /usr/local/bin:/usr/bin:/bin
       - id: debian
-        boot_entry: "0001"
-        grub_entry: "gnulinux-debian-advanced>gnulinux-6.1-debian"
+        boot_entry: '0001'
+        grub_entry: 'gnulinux-debian-advanced>gnulinux-6.1-debian'
 
 benchmarks:
   - id: unixbench-default
     type: unixbench
     source_archive: ./sources/unixbench.tar.gz
-    make_args: ["CC=gcc", "CFLAGS=-O2"]
-    args: ["-c", "1", "-c", "8"]
+    make_args: ['CC=gcc', 'CFLAGS=-O2']
+    args: ['-c', '1', '-c', '8']
     tests: []
     repetitions: 3
     warmup: true
     build_timeout: 1800
     timeout: 21600
     env:
-      OMP_NUM_THREADS: "8"
+      OMP_NUM_THREADS: '8'
 ```
 
-| 策略字段 (`policy`) | 默认值 | 说明 |
-| --- | --- | --- |
-| `parallel_machines` | `4` | 同时并发调度的机器数量上限 |
-| `poll_interval` | `10` s | 轮询远端任务状态的间隔 |
-| `settle_seconds` | `60` s | 预热及每轮正式测试前的系统稳定等待时间（首轮先编译再等待） |
-| `reconnect_timeout` | `900` s | SSH 断线指数退避重连的最大容忍时长（最大间隔 30s + 抖动） |
-| `boot_timeout` | `600` s | 系统重启与启动核验等待超时 |
-| `connect_timeout` | `15` s | SSH 握手及 SOCKS5 代理建连超时 |
-| `build_timeout` | `1800` s | 单次基准编译超时（位于 `benchmarks[]`） |
-| `timeout` | `21600` s | 单次预热或正式轮次测试超时（位于 `benchmarks[]`） |
+| 策略字段 (`policy`) | 默认值    | 说明                                                       |
+| ------------------- | --------- | ---------------------------------------------------------- |
+| `parallel_machines` | `4`       | 同时并发调度的机器数量上限                                 |
+| `poll_interval`     | `10` s    | 轮询远端任务状态的间隔                                     |
+| `settle_seconds`    | `60` s    | 预热及每轮正式测试前的系统稳定等待时间（首轮先编译再等待） |
+| `reconnect_timeout` | `900` s   | SSH 断线指数退避重连的最大容忍时长（最大间隔 30s + 抖动）  |
+| `boot_timeout`      | `600` s   | 系统重启与启动核验等待超时                                 |
+| `connect_timeout`   | `15` s    | SSH 握手及 SOCKS5 代理建连超时                             |
+| `build_timeout`     | `1800` s  | 单次基准编译超时（位于 `benchmarks[]`）                    |
+| `timeout`           | `21600` s | 单次预热或正式轮次测试超时（位于 `benchmarks[]`）          |
 
 </details>
 
@@ -245,7 +247,7 @@ benchmarks:
 ```yaml
 systems:
   - id: ubuntu
-    boot_entry: "0001"
+    boot_entry: '0001'
     init_command: |
       work="$HOME/bench-data"
       mkdir -p "$work"
@@ -311,11 +313,11 @@ systems:
 
 **远程同步** 在软件编辑器中选择远程服务器后，可为该软件单独选择「源码同步方式」。新增软件和未指定方式的旧配置均默认使用 `rsync`。三种方式共用已配置的 SSH 身份验证、主机密钥校验和 SOCKS5 代理。SFTP 用于传输清单、任务脚本和读取日志。
 
-| 方式 | 同步内容 | 依赖 |
-| --- | --- | --- |
-| `rsync`（默认） | 同步本机工作树，包含未提交修改和未跟踪文件（包括 `.config`）。适合内核等文件较多的项目。 | 本机和构建服务器都需要 `rsync` |
-| `git` | 传输本机当前 `HEAD` 中选定目录的 Git 对象。仅包含已提交文件，任务详情显示提交 ID。未提交的修改、未跟踪文件和提交历史不会上传。子模块需排除或改用工作树同步。 | 本机和构建服务器都需要 Git，本机源码目录须有可用提交 |
-| `scp` | 同步与 rsync 相同的本机工作树，逐文件传输，适用于缺少 rsync 的服务器。 | 构建服务器需要支持 SCP 协议的 `scp` 命令 |
+| 方式            | 同步内容                                                                                                                                                     | 依赖                                                 |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------- |
+| `rsync`（默认） | 同步本机工作树，包含未提交修改和未跟踪文件（包括 `.config`）。适合内核等文件较多的项目。                                                                     | 本机和构建服务器都需要 `rsync`                       |
+| `git`           | 传输本机当前 `HEAD` 中选定目录的 Git 对象。仅包含已提交文件，任务详情显示提交 ID。未提交的修改、未跟踪文件和提交历史不会上传。子模块需排除或改用工作树同步。 | 本机和构建服务器都需要 Git，本机源码目录须有可用提交 |
+| `scp`           | 同步与 rsync 相同的本机工作树，逐文件传输，适用于缺少 rsync 的服务器。                                                                                       | 构建服务器需要支持 SCP 协议的 `scp` 命令             |
 
 三种方式均增量同步，直接传输发生变化的文件或 Git 对象。本机仅在 `policy.state_dir` 中临时保存清单等元数据，无需在 `/tmp` 生成源码归档。工具缺失或传输失败时会停止任务，保留所选方式。
 
@@ -323,10 +325,10 @@ systems:
 
 **部署文件和目录** 在「部署配置」中点击「添加传输项」，逐项填写构建端路径和测试系统目标目录。相对源路径以实际构建目录为基准。本机构建使用 AutoBench 主机的源码目录，远程构建使用构建服务器上同步后的源码目录。两端均支持绝对路径、`~/` 和 `$HOME/`，分别按各自登录用户的主目录展开。
 
-| 构建端文件或目录 | 测试系统目标目录 | 传输后的路径 |
-| --- | --- | --- |
-| `modules/lib/modules` | `/lib` | `/lib/modules` |
-| `arch/x86/boot/bzImage` | `/boot` | `/boot/bzImage` |
+| 构建端文件或目录        | 测试系统目标目录 | 传输后的路径    |
+| ----------------------- | ---------------- | --------------- |
+| `modules/lib/modules`   | `/lib`           | `/lib/modules`  |
+| `arch/x86/boot/bzImage` | `/boot`          | `/boot/bzImage` |
 
 AutoBench 按列表顺序执行传输。构建端用 `tar -czf -` 打包，AutoBench 通过已配置的 SSH 连接流式转发，测试系统用 `tar -xzf -` 解压。无需在 AutoBench 主机保存中间归档或配置两台服务器之间的免密登录。两端需要 tar 和 gzip，目标 SSH 用户需要目标目录写权限。程序会创建缺失的目标目录，保留文件或目录原名，可能覆盖同名文件。任一项失败即停止部署，已写入的文件不会自动回滚。可在「文件传输日志」中查看各项路径、压缩字节数及错误。
 
@@ -334,12 +336,12 @@ AutoBench 按列表顺序执行传输。构建端用 `tar -czf -` 打包，AutoB
 
 **已有配置** 请检查原部署脚本中显式连接目标系统的 `ssh` 命令和依赖本机源码目录的相对路径。需要在目标系统使用的构建产物应先添加到传输列表。下表中的 `AUTOBENCH_BUILD_DIR` 指向构建服务器，测试系统可能无法直接访问该路径。
 
-| 部署脚本环境变量 | 内容 |
-| --- | --- |
-| `AUTOBENCH_TARGET_MACHINE`、`AUTOBENCH_TARGET_SYSTEM` | 部署目标的机器和系统 ID |
-| `AUTOBENCH_TARGET_HOST`、`AUTOBENCH_TARGET_PORT`、`AUTOBENCH_TARGET_USER` | 目标系统的 SSH 地址、端口、用户名 |
-| `AUTOBENCH_BUILD_HOST`、`AUTOBENCH_BUILD_PORT`、`AUTOBENCH_BUILD_USER` | 远程构建服务器的 SSH 地址、端口、用户名 |
-| `AUTOBENCH_BUILD_DIR`、`AUTOBENCH_BUILD_ID` | 远程源码目录的绝对路径和构建任务 ID |
+| 部署脚本环境变量                                                          | 内容                                    |
+| ------------------------------------------------------------------------- | --------------------------------------- |
+| `AUTOBENCH_TARGET_MACHINE`、`AUTOBENCH_TARGET_SYSTEM`                     | 部署目标的机器和系统 ID                 |
+| `AUTOBENCH_TARGET_HOST`、`AUTOBENCH_TARGET_PORT`、`AUTOBENCH_TARGET_USER` | 目标系统的 SSH 地址、端口、用户名       |
+| `AUTOBENCH_BUILD_HOST`、`AUTOBENCH_BUILD_PORT`、`AUTOBENCH_BUILD_USER`    | 远程构建服务器的 SSH 地址、端口、用户名 |
+| `AUTOBENCH_BUILD_DIR`、`AUTOBENCH_BUILD_ID`                               | 远程源码目录的绝对路径和构建任务 ID     |
 
 AutoBench 不会把配置中的密码或私钥注入部署脚本。服务器和软件配置保存在项目旁的 `<配置文件名>.build-deploy.yaml` 中。密码以明文存入该文件，请限制访问并避免提交到版本库。不要在脚本中输出凭据。
 
@@ -351,15 +353,14 @@ AutoBench 不会把配置中的密码或私钥注入部署脚本。服务器和�
 
 ## 性能工程
 
-在运行 Web 服务的 Linux 主机上准备 Python 虚拟环境、Node.js（24.x 至少 24.22.3，或 26.13.1 及以上）和 npm。使用 Git 同步源码时还需安装 Git。在启动 AutoBench 的虚拟环境内执行以下命令。
+性能工程需要 Node.js（24.x 至少 24.22.3，或 26.x）与一个支持 [`sdk-preset` Profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/sdk-preset/README.md) 的官方 `dsh` 运行时。使用 Git 同步源码时还需安装 Git。推荐的运行时版本为 `@deepseek-ai/dsh@0.3.0-rc.2`：
 
 ```bash
-python -m pip install -e '.[performance]'
-npm install --prefix "$(python -c 'import sys; print(sys.prefix)')/share/autobench" --no-save @deepseek-ai/dsh@0.3.0-rc.2
+npm install --no-save @deepseek-ai/dsh@0.3.0-rc.2
 autobench web --config my-bench.yaml --open-browser
 ```
 
-AutoBench 通过 [DeepSeek Harness Python SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/) 的 `dsh_bin` 启动上述官方运行时。此版本的 Python 包自带的运行时尚未提供 [`sdk-preset` Profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/sdk-preset/README.md)。已有兼容的官方 CLI 时，也可以设置 `AUTOBENCH_DSH_BIN` 指向其可执行文件的绝对路径，省略 npm 安装步骤。Web 服务的 PATH 中需包含 `node`。缺少可用的 `sdk-preset` 时不会回退到其他 Profile。
+AutoBench 直接以 stdio JSON-RPC 驱动官方 `dsh` CLI（`--profile sdk-preset --patch <profile.yml>`），不再经过 Python SDK。运行时查找顺序为：`AUTOBENCH_DSH_BIN` 环境变量 → 本地 `node_modules/.bin/dsh` → `PATH` 中的 `dsh`。缺少可用的 `sdk-preset` 时不会回退到其他 Profile。
 
 保存项目后，在「构建部署」右侧打开「性能工程」。进入「模型设置」，填写 API Key，测试连接并保存。当前集成 [DeepSeek Harness SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/)，默认模型为 `deepseek-v4-flash`，服务地址使用 [Anthropic Messages 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) `https://api.deepseek.com/anthropic`。更换服务地址时需要重新输入密钥。
 
@@ -421,16 +422,16 @@ AutoBench 通过 [DeepSeek Harness Python SDK](https://pypi.org/project/deepseek
 - 结果不确定时返回 `unknown`。Agent 应先只读核实现状。若同时返回 `resume_required`，说明原测试或构建可能仍在运行，须用原请求恢复跟踪。此时可以查询状态和读取记忆，不能提交冲突操作。系统切换失败、控制器故障或 Agent 明确报告无法继续时，任务仍可能受阻。
 - 诊断或配置操作的系统预检未通过时，重试该操作前根据 `system_recovery` 调用 `switch_system`，再按返回的 `retry` 使用原参数重试。若接下来要跑预设测试，直接调用 `start_benchmark` 即可。AutoBench 按测试配置自动切换并核验系统，无需提前调用 `get_benchmark_method` 或 `switch_system`。
 
-| 操作 | 使用方式 |
-| --- | --- |
-| 正式测试与评估 | 必须用 `start_benchmark` 采集缺失的基线，基线齐全后每次调用正式复测目标系统。`get_performance_data` 默认使用 `current=false` 读取各系统基线，包括用户指定的历史数据。仅在目标系统完成正式复测后使用 `current=true` 读取最新复测数据，再用 `submit_assessment` 提交运行 ID、结论和依据。达标后结束，未达标则继续优化。 |
-| 主动切换或重启测试系统 | Agent 使用 `switch_system`。正式测试和构建部署由 AutoBench 按需切换系统。 |
-| 构建部署任务已关联的软件 | 直接调用 `build_deploy`。构建成功后，AutoBench 在部署前核对目标 EFI 启动项，不匹配时自动重启切换并重新核验。 |
-| 查询测试方法 | `get_benchmark_method()` 默认查询优化目标，传入 `system` 可查询任务中的其他系统。只读取任务配置，测试机离线时也可用。 |
-| 准备手动调试环境 | 按需调用 `prepare_benchmark(system=...)`。AutoBench 通过 SSH 上传源码和运行脚本，构建或复用测试工具，创建独立工作目录，不执行测试。 |
-| 调试和快速验证 | 可以使用原生工具或 `ssh_exec`。直接调用 `run_quick_check` 会自行准备环境并执行一次非正式测试，结果不作为达标依据。 |
-| 临时配置对照 | 用 `run_configuration_experiment` 在目标系统验证单个可恢复参数。工具分别测量原值和实验值，最后尝试恢复原值并回读。 |
-| 工作记录 | 可用 `submit_proposal` 记录方案，`apply_configuration` 执行配置变更，以及 `get_operation_status` 查询最近的 MCP 操作。用 `write_memory` 和 `read_memory` 保存或查看关键记录。 |
+| 操作                     | 使用方式                                                                                                                                                                                                                                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 正式测试与评估           | 必须用 `start_benchmark` 采集缺失的基线，基线齐全后每次调用正式复测目标系统。`get_performance_data` 默认使用 `current=false` 读取各系统基线，包括用户指定的历史数据。仅在目标系统完成正式复测后使用 `current=true` 读取最新复测数据，再用 `submit_assessment` 提交运行 ID、结论和依据。达标后结束，未达标则继续优化。 |
+| 主动切换或重启测试系统   | Agent 使用 `switch_system`。正式测试和构建部署由 AutoBench 按需切换系统。                                                                                                                                                                                                                                             |
+| 构建部署任务已关联的软件 | 直接调用 `build_deploy`。构建成功后，AutoBench 在部署前核对目标 EFI 启动项，不匹配时自动重启切换并重新核验。                                                                                                                                                                                                          |
+| 查询测试方法             | `get_benchmark_method()` 默认查询优化目标，传入 `system` 可查询任务中的其他系统。只读取任务配置，测试机离线时也可用。                                                                                                                                                                                                 |
+| 准备手动调试环境         | 按需调用 `prepare_benchmark(system=...)`。AutoBench 通过 SSH 上传源码和运行脚本，构建或复用测试工具，创建独立工作目录，不执行测试。                                                                                                                                                                                   |
+| 调试和快速验证           | 可以使用原生工具或 `ssh_exec`。直接调用 `run_quick_check` 会自行准备环境并执行一次非正式测试，结果不作为达标依据。                                                                                                                                                                                                    |
+| 临时配置对照             | 用 `run_configuration_experiment` 在目标系统验证单个可恢复参数。工具分别测量原值和实验值，最后尝试恢复原值并回读。                                                                                                                                                                                                    |
+| 工作记录                 | 可用 `submit_proposal` 记录方案，`apply_configuration` 执行配置变更，以及 `get_operation_status` 查询最近的 MCP 操作。用 `write_memory` 和 `read_memory` 保存或查看关键记录。                                                                                                                                         |
 
 `get_benchmark_method` 返回 AutoBench 主机上的源码包路径、SHA256、构建与测试命令、非敏感环境变量、预热和轮次设置、超时及稳定等待时间，以及正式结果的目录规则、指标含义和解析方式。查询不会连接测试机、切换系统或改变当前操作。
 
@@ -444,15 +445,15 @@ AutoBench 通过 [DeepSeek Harness Python SDK](https://pypi.org/project/deepseek
 
 首次启动、上下文压缩后恢复和调用 `get_task_context` 时，系统分别提供目标、补充资料、人工指导、诊断待办和分类记忆。阶段摘要 `memory_summary` 自动摘录最近的进度、发现、剖析证据与实验结论，附带原始序号、轮次、假设状态统计和失败记录数。提交方案、完成正式测试或未达标返回分析阶段时也会返回摘要。摘要由已有记录直接生成，无需额外模型调用。
 
-| 恢复内容 | 选取规则 |
-|---|---|
-| 当前进度与待办 | 保留最新进度，诊断待办单独完整传递 |
-| 环境事实 | 每个系统最近 2 条，未标明系统的记录单独计数 |
-| 分析发现与剖析证据 | 各保留最近 3 条 |
-| 假设 | 最近 3 条待验证假设，以及已证实、已证伪各最近 1 条 |
-| 配置实验与实验结论 | 分开保留最近的有效和无效实验，另保留最近 2 条结论 |
-| 失败经验 | 按系统、关联假设与错误摘要合并，保留最近一组和其余组中出现最多的一组 |
-| 其他类别 | 各保留最近 1 条 |
+| 恢复内容           | 选取规则                                                             |
+| ------------------ | -------------------------------------------------------------------- |
+| 当前进度与待办     | 保留最新进度，诊断待办单独完整传递                                   |
+| 环境事实           | 每个系统最近 2 条，未标明系统的记录单独计数                          |
+| 分析发现与剖析证据 | 各保留最近 3 条                                                      |
+| 假设               | 最近 3 条待验证假设，以及已证实、已证伪各最近 1 条                   |
+| 配置实验与实验结论 | 分开保留最近的有效和无效实验，另保留最近 2 条结论                    |
+| 失败经验           | 按系统、关联假设与错误摘要合并，保留最近一组和其余组中出现最多的一组 |
+| 其他类别           | 各保留最近 1 条                                                      |
 
 `write_memory` 返回稳定的 `memory_id` 和本次写入的 `seq`。记录环境事实时传入 `system`。修订文本时传入最新 `seq` 作为 `supersedes`，使用相同分类和系统，提交完整新内容。旧版本不会覆盖新版本。自动生成的结构化记录保留原样。
 
@@ -490,7 +491,7 @@ Agent 应区分观察到的现象、待验证假设和结论。对比两套系�
 
 Agent 用 `write_memory` 区分「剖析证据」「待验证假设」和「实验结论」。工具自动记录配置实验摘要。连续两组实验没有新增剖析证据时，工具会提醒 Agent 在结果不稳定时停止调参、重新采样。
 
-**部署和内核复测**  性能工程复用「构建部署」的执行流程，在任务内始终启用部署前自动切换，不修改软件保存的自动重启选项。单独使用「构建部署」时仍以该选项为准。两种入口都只在部署前核对 EFI 启动项，不要求当前运行的内核与测试配置中的 GRUB 启动项一致。
+**部署和内核复测** 性能工程复用「构建部署」的执行流程，在任务内始终启用部署前自动切换，不修改软件保存的自动重启选项。单独使用「构建部署」时仍以该选项为准。两种入口都只在部署前核对 EFI 启动项，不要求当前运行的内核与测试配置中的 GRUB 启动项一致。
 
 安装新内核后，机器通常仍在运行旧内核。性能工程调用 `build_deploy(kernel=true)` 时，AutoBench 会列出目标系统可选的 GRUB 启动项，其中可能包含旧内核。Agent 根据部署结果选择要测试的启动项，调用 `switch_system(candidate_grub=...)`。即使启动项 ID 没有变化，AutoBench 也会重启并核验启动项，再允许正式复测。此核验不比对构建产物的二进制哈希。普通软件部署无需此步骤。
 
@@ -506,7 +507,7 @@ Agent 用 `write_memory` 区分「剖析证据」「待验证假设」和「实�
 
 API Key 明文保存在 Web 服务状态目录的 `performance/tasks.sqlite3` 中，文件权限为 `0600`。任务数据库、会话、旧版源码副本和任务产物位于项目 `policy.state_dir/performance/` 下。请保护这些目录和备份。补充资料、源码片段和命令输出可能发送给模型服务，请勿输入敏感信息。下载的补丁和 SVG 等文件应先审查再使用。
 
-本地回归可安装 `.[test,performance]` 并按上文配置官方 dsh 运行时后运行 `python -m pytest -q tests/test_performance.py`。测试使用本地模拟模型端点和测试替身，无需真实 API Key 或测试机。
+本地回归可运行 `npx vitest run tests/unit/performance-*.test.ts tests/integration/performance-*.test.ts`。测试使用本地回环假模型端点、脚本化假 dsh 与真实 `dsh` 启动（只在 `initialize`/关闭路径上验证，不会调用付费模型），无需真实 API Key 或测试机。
 
 ---
 
@@ -555,52 +556,65 @@ results/2026-11-03_14-30-25/
 
 ```bash
 # 安装开发与测试依赖
-pip install -e '.[test]'
+npm ci
 
 # 运行代码规范检查与常规测试套件
-ruff check src tests
-ruff format --check src tests
-pytest -q
+npm run typecheck
+npm run lint
+npm run format:check
+npm test
 ```
+
+单元测试与集成测试使用本地临时 SSH/SFTP 服务器（`tests/python/ssh_test_server.py`，由 AsyncSSH 驱动）与模拟远端，不需要真实机器。后续可用 `AUTOBENCH_TEST_PYTHON` 指定带 `asyncssh` 的解释器，默认使用仓库旁的 `.venv`。
 
 ### 浏览器端到端验收（Playwright）
 
 使用模拟远端验证五步配置向导、文件选择器、YAML 往返、运行控制、报告预览及移动端布局：
 
 ```bash
-pip install -e '.[test,browser-test]'
-python -m playwright install --with-deps chromium
-AUTOBENCH_BROWSER_TESTS=1 pytest -q -m browser
+npm run build
+npx playwright install --with-deps chromium
+npm run test:e2e
 ```
+
+浏览器测试会启动真实的本地 Web 服务与 Chromium，只访问只读页面，不会连接或重启任何目标机器。
 
 ### 真实环境验收（需显式配置）
 
-以下测试会操作真实主机（其中 `uefi` 标记测试会真实重启多系统目标机，建议使用专用的 OVMF 双系统虚拟机）：
+单元与集成测试使用临时 SSH 服务器和模拟远端，不会连接真实机器。若要在专用测试机上做真实验收，请手工执行以下流程并自行核对结果（AutoBench 不会在测试中自动重启主机）：
 
 ```bash
-# 单系统 SSH / systemd 真实环境集成验收
-AUTOBENCH_INTEGRATION_CONFIG=/absolute/path/to/current-os.yaml pytest -q -m integration
-
-# 多系统 UEFI / GRUB 自动切换重启验收
-AUTOBENCH_UEFI_CONFIG=/absolute/path/to/two-os.yaml pytest -q -m uefi
+autobench discover my-bench.yaml --machine server01   # 只读探测
+autobench validate my-bench.yaml
+autobench doctor my-bench.yaml
+# 确认 boot_entry / grub_entry 后再运行
+autobench run my-bench.yaml
 ```
+
+涉及 UEFI/GRUB 自动切换的验收会真实重启目标机，请使用专用的 OVMF 双系统虚拟机，并人工确认每一步的启动项切换结果。
 
 ### 项目结构概览
 
 ```text
-autobench/
-├── examples/autobench.yaml         # 完整示例配置
-├── src/autobench/
-│   ├── cli.py                      # Typer CLI 入口
-│   ├── config.py                   # Pydantic 配置模型与校验
-│   ├── scheduler.py                # 多机并行调度与状态机
-│   ├── ssh.py                      # AsyncSSH 与 SOCKS5 传输层
-│   ├── remote_runner.py            # 远端 systemd 托管脚本
-│   ├── storage.py                  # 本地 SQLite 冻结配置与状态库
-│   ├── artifacts.py                # 断点续传下载与校验提交
-│   ├── reports.py                  # UnixBench INDEX 解析与 Excel 导出
-│   ├── history.py                  # 历史运行检索、删除与合并快照
-│   ├── adapters/unixbench.py       # UnixBench 适配器
-│   └── web/                        # FastAPI 后端与原生 ES Modules 前端
-└── tests/                          # 单元测试、集成测试与 Playwright 浏览器验收
+autobench-ts/
+├── src/
+│   ├── cli/                        # Commander CLI 入口
+│   ├── core/
+│   │   ├── config/                 # 配置模型、校验与 PyYAML 兼容解析
+│   │   ├── storage/                # SQLite 冻结配置、状态库与跨进程锁
+│   │   ├── artifacts/              # 产物路径安全
+│   │   ├── history/                # 历史运行检索、删除与合并快照
+│   │   └── scheduler/              # 多机并行调度、系统切换与恢复
+│   ├── ssh/                        # SSH/SFTP 传输层与远端协议封装
+│   ├── adapters/                   # benchmark 适配器（UnixBench）
+│   ├── build/                      # 远程构建、源码同步与部署编排
+│   ├── reports/                    # UnixBench INDEX 解析与 Excel 导出
+│   ├── performance/                # 性能工程（Harness 客户端、MCP 工具）
+│   ├── server/                     # Fastify 后端（原生 ES Modules 前端在 public/）
+│   └── shared/                     # 错误、无损 JSON、异步与 shell 工具
+├── public/                         # 原生 ES Modules 前端（无需构建）
+├── remote/                         # 远端 Python 执行器（remote_runner/build_worker）
+├── templates/unixbench.xlsx        # Excel 报告模板
+├── tests/                          # 单元、集成、Playwright 浏览器验收与远端 Python 测试
+└── examples/autobench.yaml         # 完整示例配置
 ```
