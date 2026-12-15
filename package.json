@@ -19,7 +19,9 @@
     "examples",
     "README.md",
     "docs",
-    "tests/python"
+    "tests/python",
+    "!**/__pycache__",
+    "!**/*.pyc"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
