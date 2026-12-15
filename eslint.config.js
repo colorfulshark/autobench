@@ -8,7 +8,6 @@ export default tseslint.config(
       'node_modules/**',
       'public/**',
       'scripts/**',
-      'src/autobench/**',
       '*.config.js',
     ],
   },
