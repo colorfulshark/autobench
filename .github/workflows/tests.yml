@@ -15,6 +15,11 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      # The SSH/SFTP integration tests boot a real AsyncSSH fixture server.
+      - run: python -m pip install --upgrade pip asyncssh
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npx eslint .
@@ -46,6 +51,10 @@ jobs:
         with:
           node-version: '26.x'
           cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install --upgrade pip asyncssh
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run build
