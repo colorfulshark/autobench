@@ -1,0 +1,63 @@
+{
+  "name": "linux-autobench",
+  "version": "0.1.0",
+  "description": "Resumable SSH performance testing across UEFI Linux installations (Node.js + TypeScript controller)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "bin": {
+    "autobench": "./dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "public",
+    "remote",
+    "templates",
+    "binaries",
+    "examples",
+    "README.md",
+    "docs"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "start": "node dist/cli/main.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:python-remote": "python3 -m pytest tests/python -q"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "commander": "^15.1.0",
+    "exceljs": "^4.4.0",
+    "fastify": "^5.12.9",
+    "socks": "^2.8.11",
+    "ssh2": "^1.17.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.66.0",
+    "@types/node": "^24.10.1",
+    "@types/ssh2": "^1.15.6",
+    "eslint": "^9.39.5",
+    "prettier": "^3.10.3",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^3.2.7"
+  },
+  "allowScripts": {
+    "ssh2@1.17.0": true,
+    "esbuild@0.28.2": true
+  }
+}

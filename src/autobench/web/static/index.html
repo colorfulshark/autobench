@@ -3,10 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta
-      name="description"
-      content="配置 Linux 性能测试，查看运行进度和 UnixBench 报告。"
-    />
+    <meta name="description" content="配置 Linux 性能测试，查看运行进度和 UnixBench 报告。" />
     <meta name="theme-color" content="#eaf1fc" />
     <meta name="page-type" content="software" />
     <meta name="site-kind" content="software" />
@@ -31,17 +28,10 @@
               stroke-linejoin="round"
               aria-hidden="true"
             >
-              <path
-                d="m3 20 7.4-15a1 1 0 0 1 1.8 0L20 20M6.5 13.5c3 2 7 2 14-1"
-              /></svg></span
+              <path d="m3 20 7.4-15a1 1 0 0 1 1.8 0L20 20M6.5 13.5c3 2 7 2 14-1" /></svg></span
           ><span>AutoBench</span></a
         >
-        <nav
-          class="page-tabs"
-          role="tablist"
-          aria-label="主导航"
-          aria-orientation="horizontal"
-        >
+        <nav class="page-tabs" role="tablist" aria-label="主导航" aria-orientation="horizontal">
           <button
             id="tab-config"
             class="page-tab"
@@ -96,17 +86,22 @@
             aria-controls="page-build-deploy"
             aria-selected="false"
             tabindex="-1"
-          >构建部署</button>
-          <button id="tab-performance" class="page-tab" data-page="performance" role="tab"
-            aria-controls="page-performance" aria-selected="false" tabindex="-1">性能工程</button>
+          >
+            构建部署
+          </button>
+          <button
+            id="tab-performance"
+            class="page-tab"
+            data-page="performance"
+            role="tab"
+            aria-controls="page-performance"
+            aria-selected="false"
+            tabindex="-1"
+          >
+            性能工程
+          </button>
         </nav>
-        <div
-          id="header-config"
-          class="project-bar"
-          role="group"
-          aria-label="配置操作"
-          hidden
-        >
+        <div id="header-config" class="project-bar" role="group" aria-label="配置操作" hidden>
           <button
             id="step-picker"
             type="button"
@@ -161,9 +156,7 @@
               <div class="file-menu-info">
                 <div class="file-title">
                   <strong id="file-name"></strong>
-                  <span id="save-state" class="pill" data-tone="warning"
-                    >未保存</span
-                  >
+                  <span id="save-state" class="pill" data-tone="warning">未保存</span>
                 </div>
                 <div id="file-location" class="secondary mono"></div>
               </div>
@@ -183,12 +176,9 @@
                 aria-checked="false"
                 aria-label="YAML 源码模式"
               >
-                <span>YAML 源码</span
-                ><span class="menu-switch" aria-hidden="true"></span>
+                <span>YAML 源码</span><span class="menu-switch" aria-hidden="true"></span>
               </button>
-              <button id="change-config-path" type="button">
-                更改保存位置…
-              </button>
+              <button id="change-config-path" type="button">更改保存位置…</button>
               <button id="new-config" type="button">新建配置</button>
               <button id="open-config" type="button">打开服务器配置…</button>
               <button id="import-config" type="button">导入本地 YAML…</button>
@@ -226,12 +216,7 @@
           <div class="config-workspace">
             <nav id="wizard-steps" class="wizard-steps" aria-label="配置步骤">
               <div id="wizard-options"></div>
-              <div
-                id="wizard-actions"
-                class="wizard-actions"
-                role="group"
-                aria-label="步骤操作"
-              >
+              <div id="wizard-actions" class="wizard-actions" role="group" aria-label="步骤操作">
                 <button
                   id="prev-step"
                   class="button secondary"
@@ -241,54 +226,29 @@
                 >
                   上一步
                 </button>
-                <button
-                  id="primary-action"
-                  class="button primary"
-                  type="button"
-                >
-                  下一步
-                </button>
+                <button id="primary-action" class="button primary" type="button">下一步</button>
               </div>
             </nav>
             <div class="config-content">
-              <div
-                id="config-errors"
-                class="error-summary"
-                role="alert"
-                hidden
-              ></div>
-              <div
-                id="validation-result"
-                class="callout success"
-                role="status"
-                hidden
-              ></div>
+              <div id="config-errors" class="error-summary" role="alert" hidden></div>
+              <div id="validation-result" class="callout success" role="status" hidden></div>
               <div id="config-layout" class="config-layout">
                 <div id="config-body">
                   <div id="config-step-content"></div>
                 </div>
-                <aside
-                  id="config-plan"
-                  class="config-plan"
-                  aria-label="测试计划预览"
-                ></aside>
+                <aside id="config-plan" class="config-plan" aria-label="测试计划预览"></aside>
               </div>
               <section id="yaml-panel" class="panel yaml-panel" hidden>
                 <div class="yaml-help">
                   <div>
                     <h2>YAML 源码</h2>
                     <p>
-                      源码编辑会保留注释。修改表单字段会重新生成 YAML。按 Ctrl
-                      或 ⌘ + ] 可缩进。
+                      源码编辑会保留注释。修改表单字段会重新生成 YAML。按 Ctrl 或 ⌘ + ] 可缩进。
                     </p>
                   </div>
                   <div id="source-actions"></div>
                 </div>
-                <textarea
-                  id="yaml-editor"
-                  aria-label="YAML 配置源码"
-                  spellcheck="false"
-                ></textarea>
+                <textarea id="yaml-editor" aria-label="YAML 配置源码" spellcheck="false"></textarea>
                 <div id="yaml-meta" class="yaml-meta"></div>
               </section>
             </div>
@@ -303,14 +263,17 @@
           hidden
         >
           <h1 class="visually-hidden">运行记录</h1>
-          <div
-            id="header-runs"
-            class="history-location"
-            aria-label="历史记录位置"
-            hidden
-          >
+          <div id="header-runs" class="history-location" aria-label="历史记录位置" hidden>
             <div class="history-path">
-              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+              <svg
+                class="icon"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.7"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
                 <path d="M3 5h6l3 3h9v12H3z" />
               </svg>
               <div>
@@ -328,26 +291,36 @@
                 <span class="full-label">使用当前配置位置</span
                 ><span class="compact-label">用配置目录</span>
               </button>
-              <button
-                id="change-location"
-                class="button secondary"
-                type="button"
-              >
-                更改位置…
-              </button>
+              <button id="change-location" class="button secondary" type="button">更改位置…</button>
             </div>
           </div>
           <div id="runs-overview" class="panel">
             <div class="section-heading">
               <h2 class="icon-heading runs-heading">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true">
+                <svg
+                  class="icon"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
                   <path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5" />
                 </svg>
                 <span id="run-count"></span>
               </h2>
               <div class="run-filters">
                 <div class="run-search-control">
-                  <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true">
+                  <svg
+                    class="icon"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.7"
+                    stroke-linecap="round"
+                    aria-hidden="true"
+                  >
                     <circle cx="10.5" cy="10.5" r="6.5" />
                     <path d="m15.5 15.5 5 5" />
                   </svg>
@@ -392,8 +365,14 @@
             <div id="run-detail" hidden></div>
           </div>
         </section>
-        <section id="page-build-deploy" class="page" role="tabpanel"
-          aria-labelledby="tab-build-deploy" tabindex="0" hidden>
+        <section
+          id="page-build-deploy"
+          class="page"
+          role="tabpanel"
+          aria-labelledby="tab-build-deploy"
+          tabindex="0"
+          hidden
+        >
           <div id="build-deploy-content">
             <header class="section-heading">
               <div>
@@ -403,12 +382,19 @@
               <button id="build-refresh" class="button secondary" type="button">刷新</button>
             </header>
             <p id="build-load-status" class="callout" role="status" hidden></p>
-            <section id="build-settings" class="panel" aria-labelledby="build-software-title" hidden>
+            <section
+              id="build-settings"
+              class="panel"
+              aria-labelledby="build-software-title"
+              hidden
+            >
               <div class="section-heading">
                 <h2 id="build-software-title">软件配置</h2>
                 <button id="build-add" class="button secondary" type="button">添加软件</button>
               </div>
-              <p id="build-empty" class="hint" hidden>添加软件后，可在本机或远程服务器上构建。仅构建时无需选择部署目标。</p>
+              <p id="build-empty" class="hint" hidden>
+                添加软件后，可在本机或远程服务器上构建。仅构建时无需选择部署目标。
+              </p>
               <div id="build-selected" hidden>
                 <div class="build-software-picker">
                   <div class="field">
@@ -422,39 +408,57 @@
                 <div class="actions" id="build-actions">
                   <button id="build-only" class="button secondary" type="button">仅构建</button>
                   <button id="deploy-only" class="button secondary" type="button">仅部署</button>
-                  <button id="build-and-deploy" class="button primary" type="button">构建并部署</button>
+                  <button id="build-and-deploy" class="button primary" type="button">
+                    构建并部署
+                  </button>
                 </div>
               </div>
               <div id="builders">
                 <div class="section-heading">
                   <h2>构建服务器</h2>
-                  <button id="builder-add" class="button secondary" type="button">添加构建服务器</button>
+                  <button id="builder-add" class="button secondary" type="button">
+                    添加构建服务器
+                  </button>
                 </div>
-                <p id="builder-empty" class="hint">默认在 AutoBench 主机构建。添加 SSH 服务器后，可在软件配置中选择远程构建。</p>
+                <p id="builder-empty" class="hint">
+                  默认在 AutoBench 主机构建。添加 SSH 服务器后，可在软件配置中选择远程构建。
+                </p>
                 <div id="builder-picker" class="build-software-picker" hidden>
                   <div class="field">
                     <label for="builder-list" class="field-label">已配置的服务器</label>
                     <select id="builder-list"></select>
                   </div>
-                  <button id="builder-edit" class="button secondary" type="button">编辑服务器</button>
+                  <button id="builder-edit" class="button secondary" type="button">
+                    编辑服务器
+                  </button>
                 </div>
               </div>
             </section>
             <section id="build-result" class="panel" aria-labelledby="build-result-title" hidden>
               <div class="section-heading">
                 <h2 id="build-result-title">最近一次任务</h2>
-                <button id="build-cancel" type="button" class="button danger" hidden>取消任务</button>
+                <button id="build-cancel" type="button" class="button danger" hidden>
+                  取消任务
+                </button>
               </div>
               <p id="build-operation-status" role="status" tabindex="-1"></p>
               <p id="build-operation-error" class="callout error" role="alert" hidden></p>
               <p id="build-operation-info" class="hint"></p>
-              <button id="build-recover" type="button" class="button secondary" hidden>恢复跟踪</button>
+              <button id="build-recover" type="button" class="button secondary" hidden>
+                恢复跟踪
+              </button>
               <div id="build-output"></div>
             </section>
           </div>
         </section>
-        <section id="page-performance" class="page" role="tabpanel"
-          aria-labelledby="tab-performance" tabindex="0" hidden>
+        <section
+          id="page-performance"
+          class="page"
+          role="tabpanel"
+          aria-labelledby="tab-performance"
+          tabindex="0"
+          hidden
+        >
           <h1 class="visually-hidden">性能工程</h1>
           <div id="performance-content">
             <div class="actions" id="performance-actions"></div>
@@ -464,24 +468,36 @@
         </section>
       </main>
     </div>
-    <dialog id="performance-delete" aria-labelledby="performance-delete-title"
-      aria-describedby="performance-delete-target performance-delete-description">
+    <dialog
+      id="performance-delete"
+      aria-labelledby="performance-delete-title"
+      aria-describedby="performance-delete-target performance-delete-description"
+    >
       <h2 id="performance-delete-title">删除优化任务</h2>
       <p id="performance-delete-target"></p>
       <p id="performance-delete-description">
-        将永久删除该任务及其本地工作记录、Agent 记忆、会话、旧版源码副本、历史补丁和分析产物。删除后无法恢复或继续优化。
+        将永久删除该任务及其本地工作记录、Agent
+        记忆、会话、旧版源码副本、历史补丁和分析产物。删除后无法恢复或继续优化。
       </p>
-      <p class="hint">原始源码和正式运行记录会保留。删除不会取消已提交的远端作业，也不会回滚测试机上的修改。</p>
+      <p class="hint">
+        原始源码和正式运行记录会保留。删除不会取消已提交的远端作业，也不会回滚测试机上的修改。
+      </p>
       <p id="performance-delete-error" class="callout error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button type="button" id="performance-delete-cancel" class="button secondary" autofocus>取消</button>
-        <button type="button" id="performance-delete-confirm" class="button danger">删除任务</button>
+        <button type="button" id="performance-delete-cancel" class="button secondary" autofocus>
+          取消
+        </button>
+        <button type="button" id="performance-delete-confirm" class="button danger">
+          删除任务
+        </button>
       </div>
     </dialog>
     <dialog id="model-editor" aria-labelledby="model-title">
       <form id="model-form">
         <h2 id="model-title">模型设置</h2>
-        <p class="hint">DeepSeek Harness 使用服务端保存的配置。所有可访问此 Web 服务的用户均可更改设置。</p>
+        <p class="hint">
+          DeepSeek Harness 使用服务端保存的配置。所有可访问此 Web 服务的用户均可更改设置。
+        </p>
         <div class="field">
           <label class="field-label" for="model-base">API Base URL</label>
           <input id="model-base" type="url" required spellcheck="false" />
@@ -500,7 +516,9 @@
             <option value="high">高（high）</option>
             <option value="max">最高（max）</option>
           </select>
-          <p id="model-effort-hint" class="hint">测试连接使用当前选择。保存后，任务在下次启动或恢复时使用新设置。</p>
+          <p id="model-effort-hint" class="hint">
+            测试连接使用当前选择。保存后，任务在下次启动或恢复时使用新设置。
+          </p>
         </div>
         <div class="field">
           <label class="field-label" for="model-key">API Key</label>
@@ -563,12 +581,16 @@
           <label class="toggle build-wide">
             <input id="builder-verify" type="checkbox" checked />校验 SSH 主机密钥
           </label>
-          <p id="builder-warning" class="callout warning build-wide" hidden>关闭校验后，无法确认连接的服务器身份，源码和凭据可能泄露。</p>
+          <p id="builder-warning" class="callout warning build-wide" hidden>
+            关闭校验后，无法确认连接的服务器身份，源码和凭据可能泄露。
+          </p>
           <div class="field build-wide">
             <label for="builder-known" class="field-label">known_hosts 文件</label>
             <div class="input-controls">
               <input id="builder-known" value="~/.ssh/known_hosts" spellcheck="false" />
-              <button type="button" id="builder-known-browse" class="browse-button">选择文件…</button>
+              <button type="button" id="builder-known-browse" class="browse-button">
+                选择文件…
+              </button>
             </div>
           </div>
           <div class="field build-wide">
@@ -618,15 +640,27 @@
           <div id="build-template-field" class="field build-wide" hidden>
             <label for="build-template" class="field-label">配置模板</label>
             <select id="build-template" aria-describedby="build-template-help"></select>
-            <p id="build-template-help" class="hint">切换模板会替换下方配置，保留新软件名称。保存不会修改原软件。</p>
+            <p id="build-template-help" class="hint">
+              切换模板会替换下方配置，保留新软件名称。保存不会修改原软件。
+            </p>
           </div>
           <div class="field build-wide">
             <label for="build-source" class="field-label">源码目录</label>
             <div class="input-controls">
-              <input id="build-source" maxlength="4096" required spellcheck="false" aria-describedby="build-source-help" />
-              <button id="build-source-browse" class="browse-button" type="button">选择目录…</button>
+              <input
+                id="build-source"
+                maxlength="4096"
+                required
+                spellcheck="false"
+                aria-describedby="build-source-help"
+              />
+              <button id="build-source-browse" class="browse-button" type="button">
+                选择目录…
+              </button>
             </div>
-            <p id="build-source-help" class="hint">源码目录位于 AutoBench 主机。相对路径以 Web 服务的工作目录为基准。</p>
+            <p id="build-source-help" class="hint">
+              源码目录位于 AutoBench 主机。相对路径以 Web 服务的工作目录为基准。
+            </p>
           </div>
           <h3 class="build-wide">构建配置</h3>
           <div class="field build-wide">
@@ -648,7 +682,13 @@
           </div>
           <div class="field build-wide">
             <label for="build-script" class="field-label">构建命令</label>
-            <textarea id="build-script" class="mono" rows="4" maxlength="65536" spellcheck="false"></textarea>
+            <textarea
+              id="build-script"
+              class="mono"
+              rows="4"
+              maxlength="65536"
+              spellcheck="false"
+            ></textarea>
           </div>
           <h3 class="build-wide">部署配置</h3>
           <div class="field build-wide">
@@ -658,20 +698,44 @@
           <section class="build-wide deploy-files" aria-labelledby="deploy-files-title">
             <div class="section-heading">
               <h3 id="deploy-files-title">文件和目录传输</h3>
-              <button type="button" class="button secondary" id="deploy-file-add">添加传输项</button>
+              <button type="button" class="button secondary" id="deploy-file-add">
+                添加传输项
+              </button>
             </div>
-            <p id="deploy-files-help" class="hint">按列表顺序传输，保留文件或目录名称。源路径相对于构建目录，也可填写绝对路径。目标目录支持绝对路径和 ~/，缺失时自动创建。目标 SSH 用户需有写入权限。</p>
+            <p id="deploy-files-help" class="hint">
+              按列表顺序传输，保留文件或目录名称。源路径相对于构建目录，也可填写绝对路径。目标目录支持绝对路径和
+              ~/，缺失时自动创建。目标 SSH 用户需有写入权限。
+            </p>
             <div id="deploy-files"></div>
           </section>
           <div class="field build-wide">
             <label for="deploy-script" class="field-label">部署命令</label>
-            <textarea id="deploy-script" class="mono" rows="4" maxlength="65536" spellcheck="false" aria-describedby="deploy-script-help"></textarea>
-            <p id="deploy-script-help" class="hint">部署命令可选。全部文件传输成功后，在目标测试系统的 SSH 登录用户主目录执行多行 Bash 脚本。可用 cd 切换目录。未配置传输项时直接执行脚本。</p>
-            <p class="hint">目标信息可通过 AUTOBENCH_TARGET_MACHINE、AUTOBENCH_TARGET_SYSTEM、AUTOBENCH_TARGET_HOST、AUTOBENCH_TARGET_PORT 和 AUTOBENCH_TARGET_USER 获取。</p>
-            <p id="build-remote-help" class="hint" hidden>远程构建信息可通过 AUTOBENCH_BUILD_HOST、AUTOBENCH_BUILD_PORT、AUTOBENCH_BUILD_USER、AUTOBENCH_BUILD_DIR 和 AUTOBENCH_BUILD_ID 获取。AUTOBENCH_BUILD_DIR 是构建服务器上的路径。</p>
+            <textarea
+              id="deploy-script"
+              class="mono"
+              rows="4"
+              maxlength="65536"
+              spellcheck="false"
+              aria-describedby="deploy-script-help"
+            ></textarea>
+            <p id="deploy-script-help" class="hint">
+              部署命令可选。全部文件传输成功后，在目标测试系统的 SSH 登录用户主目录执行多行 Bash
+              脚本。可用 cd 切换目录。未配置传输项时直接执行脚本。
+            </p>
+            <p class="hint">
+              目标信息可通过
+              AUTOBENCH_TARGET_MACHINE、AUTOBENCH_TARGET_SYSTEM、AUTOBENCH_TARGET_HOST、AUTOBENCH_TARGET_PORT
+              和 AUTOBENCH_TARGET_USER 获取。
+            </p>
+            <p id="build-remote-help" class="hint" hidden>
+              远程构建信息可通过
+              AUTOBENCH_BUILD_HOST、AUTOBENCH_BUILD_PORT、AUTOBENCH_BUILD_USER、AUTOBENCH_BUILD_DIR
+              和 AUTOBENCH_BUILD_ID 获取。AUTOBENCH_BUILD_DIR 是构建服务器上的路径。
+            </p>
           </div>
           <label class="toggle build-wide">
-            <input id="build-auto-switch" type="checkbox" />部署前，EFI 启动项不匹配时自动重启并切换至目标系统
+            <input id="build-auto-switch" type="checkbox" />部署前，EFI
+            启动项不匹配时自动重启并切换至目标系统
           </label>
         </div>
         <p id="build-editor-error" class="callout error" role="alert" hidden></p>
@@ -682,13 +746,19 @@
         </div>
       </form>
     </dialog>
-    <dialog id="build-confirm" aria-labelledby="build-confirm-title" aria-describedby="build-confirm-description">
+    <dialog
+      id="build-confirm"
+      aria-labelledby="build-confirm-title"
+      aria-describedby="build-confirm-description"
+    >
       <form id="build-confirm-form">
         <h2 id="build-confirm-title"></h2>
         <p id="build-confirm-description" tabindex="0"></p>
         <p id="build-confirm-error" class="callout error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button id="build-confirm-cancel" class="button secondary" type="button" autofocus>取消</button>
+          <button id="build-confirm-cancel" class="button secondary" type="button" autofocus>
+            取消
+          </button>
           <button id="build-confirm-start" class="button primary" type="submit">开始执行</button>
         </div>
       </form>
@@ -701,25 +771,38 @@
       <form id="run-history-form">
         <h2 id="run-history-title"></h2>
         <p id="run-history-description"></p>
-        <ul id="run-history-targets" class="run-history-targets mono" tabindex="0" aria-label="所选运行"></ul>
+        <ul
+          id="run-history-targets"
+          class="run-history-targets mono"
+          tabindex="0"
+          aria-label="所选运行"
+        ></ul>
         <p id="run-history-error" class="callout error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button id="run-history-cancel" class="button secondary" type="button">
-            取消
-          </button>
+          <button id="run-history-cancel" class="button secondary" type="button">取消</button>
           <button id="run-history-confirm" class="button primary" type="submit"></button>
         </div>
       </form>
     </dialog>
-    <dialog id="run-rename-dialog" aria-labelledby="run-rename-title" aria-describedby="run-rename-target">
+    <dialog
+      id="run-rename-dialog"
+      aria-labelledby="run-rename-title"
+      aria-describedby="run-rename-target"
+    >
       <h2 id="run-rename-title">修改测试计划名称</h2>
       <p id="run-rename-target" class="hint mono"></p>
       <form id="run-rename-form">
         <div class="field">
           <label for="run-rename-name" class="field-label">测试计划名称</label>
           <div class="input-controls">
-            <input id="run-rename-name" type="text" autocomplete="off" spellcheck="false"
-              aria-describedby="run-rename-help run-rename-error" autofocus />
+            <input
+              id="run-rename-name"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              aria-describedby="run-rename-help run-rename-error"
+              autofocus
+            />
           </div>
           <p id="run-rename-help" class="hint">留空将显示为「未命名」。</p>
           <p id="run-rename-error" class="field-error" role="alert" hidden></p>
@@ -730,11 +813,7 @@
         </div>
       </form>
     </dialog>
-    <dialog
-      id="preview-drawer"
-      class="preview-drawer"
-      aria-labelledby="preview-title"
-    >
+    <dialog id="preview-drawer" class="preview-drawer" aria-labelledby="preview-title">
       <div class="section-heading">
         <h2 class="icon-heading">
           <span id="preview-file-icon" class="preview-file-icon" aria-hidden="true"></span>
@@ -759,11 +838,7 @@
         <pre id="artifact-preview"></pre>
       </div>
     </dialog>
-    <dialog
-      id="startup-dialog"
-      aria-labelledby="startup-title"
-      aria-describedby="startup-help"
-    >
+    <dialog id="startup-dialog" aria-labelledby="startup-title" aria-describedby="startup-help">
       <div class="startup-heading">
         <h2 id="startup-title">选择配置文件</h2>
         <label class="theme-toggle ui-switch">
@@ -771,20 +846,18 @@
         </label>
       </div>
       <p id="startup-help" class="hint">
-        选择已有 YAML，或指定文件名创建默认配置。文件保存在 Web
-        服务所在的服务器。
+        选择已有 YAML，或指定文件名创建默认配置。文件保存在 Web 服务所在的服务器。
       </p>
       <form id="startup-form">
         <fieldset id="startup-fields" disabled>
           <div class="field">
             <label for="startup-directory" class="field-label">保存目录</label>
             <div class="input-controls">
-              <input
-                id="startup-directory"
-                required
-                autocomplete="off"
-                spellcheck="false"
-              /><button id="startup-browse" class="browse-button" type="button">
+              <input id="startup-directory" required autocomplete="off" spellcheck="false" /><button
+                id="startup-browse"
+                class="browse-button"
+                type="button"
+              >
                 选择目录…
               </button>
             </div>
@@ -798,12 +871,8 @@
             placeholder="autobench.yaml"
           />
           <div class="dialog-actions">
-            <button id="startup-open" class="button secondary" type="button">
-              打开已有 YAML…
-            </button>
-            <button id="startup-save" class="button primary" type="submit">
-              保存并进入
-            </button>
+            <button id="startup-open" class="button secondary" type="button">打开已有 YAML…</button>
+            <button id="startup-save" class="button primary" type="submit">保存并进入</button>
           </div>
         </fieldset>
         <p id="startup-error" class="callout error" role="alert" hidden></p>
@@ -815,32 +884,19 @@
         <p class="hint">配置文件保存在运行 Web 服务的服务器上。</p>
         <label for="save-path" class="field-label">服务器文件路径</label>
         <div class="input-controls">
-          <input
-            id="save-path"
-            required
-            placeholder="/path/to/autobench.yaml"
-          /><button id="path-browse" class="browse-button" type="button">
+          <input id="save-path" required placeholder="/path/to/autobench.yaml" /><button
+            id="path-browse"
+            class="browse-button"
+            type="button"
+          >
             选择目录…
           </button>
         </div>
         <p class="hint">配置中的相对路径以 YAML 所在目录为基准。</p>
         <p id="path-error" class="callout error" role="alert" hidden></p>
         <div class="dialog-actions">
-          <button
-            value="cancel"
-            type="submit"
-            formnovalidate
-            class="button secondary"
-          >
-            取消</button
-          ><button
-            id="path-confirm"
-            value="save"
-            type="submit"
-            class="button primary"
-          >
-            确定
-          </button>
+          <button value="cancel" type="submit" formnovalidate class="button secondary">取消</button
+          ><button id="path-confirm" value="save" type="submit" class="button primary">确定</button>
         </div>
       </form>
     </dialog>
@@ -856,9 +912,7 @@
           spellcheck="false"
           aria-describedby="id-help"
         />
-        <p id="id-help" class="hint">
-          使用 1–64 位字母、数字、下划线或连字符，以字母或数字开头。
-        </p>
+        <p id="id-help" class="hint">使用 1–64 位字母、数字、下划线或连字符，以字母或数字开头。</p>
         <div class="dialog-actions">
           <button id="id-cancel" class="button secondary" type="button">取消</button>
           <button class="button primary" type="submit">确定</button>
@@ -880,11 +934,7 @@
       </header>
       <div class="file-path-bar">
         <button id="file-up" class="icon-button" type="button" aria-label="上级目录"></button>
-        <input
-          id="file-path"
-          aria-label="服务器目录路径"
-          spellcheck="false"
-        />
+        <input id="file-path" aria-label="服务器目录路径" spellcheck="false" />
         <button id="file-go" class="button secondary" type="button">前往</button>
       </div>
       <label class="toggle file-hidden-toggle">
