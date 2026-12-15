@@ -4,6 +4,7 @@ import { playNavigationMotion } from "./navigation-motion.js";
 import { conversation, operationPhases, queryInfo, replyText } from "./performance-conversation.js";
 
 const base = "/api/performance";
+const selectionKey = "autobench-performance-selection";
 const statuses = {
   pending: "待确认",
   running: "运行中",
@@ -84,6 +85,25 @@ let visible,
   currentScreen;
 const query = () => new URLSearchParams({ state_dir: project.state_dir });
 const taskUrl = (suffix = "") => base + "/tasks/" + selected + suffix + "?" + query();
+function rememberSelection() {
+  if (!selected || !reference || !project) return;
+  sessionStorage.setItem(
+    selectionKey,
+    JSON.stringify({ id: selected, path: reference.path, stateDir: project.state_dir }),
+  );
+}
+function forgetSelection() {
+  sessionStorage.removeItem(selectionKey);
+}
+function savedSelection() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(selectionKey) || "null");
+    return saved?.id ? saved : null;
+  } catch {
+    forgetSelection();
+    return null;
+  }
+}
 
 function group(cls, ...items) {
   const div = node("div", cls);
@@ -248,8 +268,25 @@ export async function setPerformanceVisible(value) {
     const data = await Promise.all([api(base + "/project", saved), api(base + "/settings")]);
     if (token !== version) return;
     [project, settings] = data;
-    if (selected) await detail(selected);
-    else await list();
+    if (selected) {
+      await detail(selected);
+      return;
+    }
+    const restored = savedSelection();
+    if (restored?.path === reference.path && restored.stateDir === project.state_dir) {
+      selected = restored.id;
+      try {
+        await detail(restored.id);
+        return;
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        selected = null;
+        forgetSelection();
+      }
+    } else if (restored) {
+      forgetSelection();
+    }
+    await list();
   } catch (e) {
     if (token !== version) return;
     toolbar().replaceChildren(secondary("刷新", () => setPerformanceVisible(true), "refresh"));
@@ -311,6 +348,7 @@ function deleteButton(task, index = 0) {
 async function list(focusIndex) {
   clearTimeout(timer);
   selected = null;
+  forgetSelection();
   const token = ++version;
   const create = primary("新建优化任务", () => createForm(tasks), "plus");
   create.disabled = true;
@@ -707,6 +745,7 @@ async function detail(id) {
   clearTimeout(timer);
   const token = ++version;
   selected = id;
+  rememberSelection();
   transition(id);
   toolbar().replaceChildren();
   const status = node("span");
