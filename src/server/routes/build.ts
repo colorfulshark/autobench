@@ -34,7 +34,7 @@ import {
   type PolicyConfig,
   type SSHConfig,
 } from '../../core/config/index.js';
-import { ConfigFileConflict, ConfigurationFieldError } from '../../shared/errors.js';
+import { AutoBenchError, ConfigFileConflict, ConfigurationFieldError } from '../../shared/errors.js';
 import { posixDirname } from '../../shared/paths.js';
 import {
   DEFAULT_ROOT,
@@ -434,10 +434,8 @@ function restorePasswords(
       auth.port !== savedAuth.port ||
       auth.username !== savedAuth.username
     ) {
-      throw new ConfigurationFieldError('连接地址或用户已更改，请重新输入密码', [
-        'ssh',
-        'password',
-      ]);
+      // Python raises a bare ValueError here, so the error carries no field path.
+      throw new AutoBenchError('连接地址或用户已更改，请重新输入密码');
     }
     auth.password = savedAuth.password;
   }

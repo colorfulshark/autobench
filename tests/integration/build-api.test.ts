@@ -308,7 +308,7 @@ describe('build-deploy settings', () => {
     const saved = await saveSoftware(reference, { software: [item] });
     expect(saved.statusCode).toBe(200);
     const text = readFileSync(`${reference.path}.build-deploy.yaml`, 'utf8');
-    expect(text).toContain("'yes'");
+    expect(text).toContain('"yes"');
     const loaded = (await loadSoftware(reference)).json()['software'] as Array<
       Record<string, unknown>
     >;
@@ -367,7 +367,7 @@ describe('build-deploy settings', () => {
     expect(response.statusCode).toBe(422);
     const body = response.json() as { detail: string; errors: Array<{ path: unknown[] }> };
     expect(body.detail).toBe('连接地址或用户已更改，请重新输入密码');
-    expect(body.errors[0]?.path).toEqual(['builders', 0, 'ssh', 'password']);
+    expect(body.errors[0]?.path).toEqual([]);
   });
 
   it('hides empty optional fields and the unset builder in the public view', async () => {
