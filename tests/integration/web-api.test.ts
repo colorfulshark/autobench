@@ -7,6 +7,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,6 @@ let stateDir: string;
 let outputDir: string;
 
 function revisionOf(text: string): string {
-  const { createHash } = require('node:crypto') as typeof import('node:crypto');
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
@@ -122,16 +122,23 @@ describe('access guards', () => {
   });
 
   it('rejects unknown hosts and cross-origin requests', async () => {
-    expect((await inject({ method: 'GET', url: '/api/info', headers: { host: 'attacker.example' } })).statusCode).toBe(403);
     expect(
-      (await inject({
-        method: 'GET',
-        url: '/api/info',
-        headers: { origin: 'http://attacker.example' },
-      })).statusCode,
+      (await inject({ method: 'GET', url: '/api/info', headers: { host: 'attacker.example' } }))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await inject({
+          method: 'GET',
+          url: '/api/info',
+          headers: { origin: 'http://attacker.example' },
+        })
+      ).statusCode,
     ).toBe(403);
     for (const host of ['[broken', 'user@127.0.0.1', '127.0.0.1:not-a-port', 'localhost#']) {
-      expect((await inject({ method: 'GET', url: '/api/info', headers: { host } })).statusCode).toBe(403);
+      expect(
+        (await inject({ method: 'GET', url: '/api/info', headers: { host } })).statusCode,
+      ).toBe(403);
     }
   });
 
@@ -151,7 +158,8 @@ describe('access guards', () => {
     expect(bad.statusCode).toBe(422);
     const missing = await inject({ method: 'GET', url: '/api/operations/missing' });
     expect(missing.statusCode).toBe(404);
-    expect(missing.json()).toMatchObject({ detail: expect.stringContaining('操作不存在') });
+    const missingBody = missing.json() as { detail: string };
+    expect(missingBody.detail).toContain('操作不存在');
   });
 });
 
@@ -200,7 +208,8 @@ describe('configuration editing', () => {
       payload: { path: 'copy.yaml', text, revision: 'a'.repeat(64) },
     });
     expect(conflict.statusCode).toBe(409);
-    expect(conflict.json()).toMatchObject({ detail: expect.stringContaining('已存在或已被外部修改') });
+    const conflictBody = conflict.json() as { detail: string };
+    expect(conflictBody.detail).toContain('已存在或已被外部修改');
   });
 
   it('reports located validation errors', async () => {

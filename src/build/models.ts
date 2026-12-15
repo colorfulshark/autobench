@@ -78,13 +78,18 @@ export function validateBuilder(
   if (object.name === undefined) fail('Field required', [...path, 'name'], 'missing');
   if (object.ssh === undefined) fail('Field required', [...path, 'ssh'], 'missing');
   const rawName = text(object.name, [...path, 'name']);
-  if (rawName.length < 1) fail('String should have at least 1 character', [...path, 'name'], 'string_too_short');
+  if (rawName.length < 1)
+    fail('String should have at least 1 character', [...path, 'name'], 'string_too_short');
   maxLength(rawName, 128, [...path, 'name']);
-  if (/[\r\n\x00]/.test(rawName)) fail('String should match pattern', [...path, 'name'], 'string_pattern_mismatch');
+  if (rawName.includes('\0') || rawName.includes('\r') || rawName.includes('\n')) {
+    fail('String should match pattern', [...path, 'name'], 'string_pattern_mismatch');
+  }
   const name = rawName.trim();
   if (!name) fail('请填写构建服务器名称', [...path, 'name']);
   const rawRoot =
-    object.root === undefined ? DEFAULT_ROOT : maxLength(text(object.root, [...path, 'root']), 4096, [...path, 'root']);
+    object.root === undefined
+      ? DEFAULT_ROOT
+      : maxLength(text(object.root, [...path, 'root']), 4096, [...path, 'root']);
   if (!rawRoot.startsWith('/') && !rawRoot.startsWith('~/')) {
     fail('工作根目录须为绝对路径或以 ~/ 开头', [...path, 'root']);
   }
@@ -117,7 +122,8 @@ export function validateDeployFile(value: unknown, path: Path = []): DeployFile 
     if (!raw.trim() || /[\0\r\n]/.test(raw)) {
       fail('请填写非空的单行路径', [...path, field]);
     }
-    if (raw.length < 1) fail('String should have at least 1 character', [...path, field], 'string_too_short');
+    if (raw.length < 1)
+      fail('String should have at least 1 character', [...path, field], 'string_too_short');
     maxLength(raw, 4096, [...path, field]);
     if (raw.split('/').includes('..')) {
       fail('部署路径不能包含 ..，请使用绝对路径', [...path, field]);
@@ -190,19 +196,29 @@ export function validateSoftware(value: unknown, path: Path = []): Software {
   if (object.name === undefined) fail('Field required', [...path, 'name'], 'missing');
   if (object.source_dir === undefined) fail('Field required', [...path, 'source_dir'], 'missing');
   const rawName = maxLength(text(object.name, [...path, 'name']), 128, [...path, 'name']);
-  const rawSource = maxLength(text(object.source_dir, [...path, 'source_dir']), 4096, [...path, 'source_dir']);
+  const rawSource = maxLength(text(object.source_dir, [...path, 'source_dir']), 4096, [
+    ...path,
+    'source_dir',
+  ]);
   if (rawName.includes('\0')) fail('不能包含空字符', [...path, 'name']);
   if (!rawName.trim() || /[\r\n]/.test(rawName)) fail('请填写单行文本', [...path, 'name']);
   if (rawSource.includes('\0')) fail('不能包含空字符', [...path, 'source_dir']);
-  if (!rawSource.trim() || /[\r\n]/.test(rawSource)) fail('请填写单行文本', [...path, 'source_dir']);
+  if (!rawSource.trim() || /[\r\n]/.test(rawSource))
+    fail('请填写单行文本', [...path, 'source_dir']);
   const buildRaw =
     object.build_command === undefined
       ? ''
-      : maxLength(text(object.build_command, [...path, 'build_command']), 65536, [...path, 'build_command']);
+      : maxLength(text(object.build_command, [...path, 'build_command']), 65536, [
+          ...path,
+          'build_command',
+        ]);
   const deployRaw =
     object.deploy_command === undefined
       ? ''
-      : maxLength(text(object.deploy_command, [...path, 'deploy_command']), 65536, [...path, 'deploy_command']);
+      : maxLength(text(object.deploy_command, [...path, 'deploy_command']), 65536, [
+          ...path,
+          'deploy_command',
+        ]);
   for (const [field, raw] of [
     ['build_command', buildRaw],
     ['deploy_command', deployRaw],
@@ -211,18 +227,22 @@ export function validateSoftware(value: unknown, path: Path = []): Software {
   }
   let excludes: string[] = [];
   if (object.excludes !== undefined) {
-    if (!Array.isArray(object.excludes)) fail('Input should be a valid list', [...path, 'excludes'], 'list_type');
-    if (object.excludes.length > 256) fail('List should have at most 256 items', [...path, 'excludes'], 'too_long');
-    excludes = object.excludes.map((item, index) =>
-      text(item, [...path, 'excludes', index]),
-    );
+    if (!Array.isArray(object.excludes))
+      fail('Input should be a valid list', [...path, 'excludes'], 'list_type');
+    if (object.excludes.length > 256)
+      fail('List should have at most 256 items', [...path, 'excludes'], 'too_long');
+    excludes = object.excludes.map((item, index) => text(item, [...path, 'excludes', index]));
   }
   let deployFiles: DeployFile[] = [];
   if (object.deploy_files !== undefined) {
     const raw = object.deploy_files;
-    if (!Array.isArray(raw)) fail('Input should be a valid list', [...path, 'deploy_files'], 'list_type');
-    if (raw.length > 256) fail('List should have at most 256 items', [...path, 'deploy_files'], 'too_long');
-    deployFiles = raw.map((item, index) => validateDeployFile(item, [...path, 'deploy_files', index]));
+    if (!Array.isArray(raw))
+      fail('Input should be a valid list', [...path, 'deploy_files'], 'list_type');
+    if (raw.length > 256)
+      fail('List should have at most 256 items', [...path, 'deploy_files'], 'too_long');
+    deployFiles = raw.map((item, index) =>
+      validateDeployFile(item, [...path, 'deploy_files', index]),
+    );
   }
   const syncMethod = object.sync_method === undefined ? 'rsync' : object.sync_method;
   if (typeof syncMethod !== 'string' || !SYNC_METHODS.includes(syncMethod as SyncMethod)) {
@@ -233,16 +253,20 @@ export function validateSoftware(value: unknown, path: Path = []): Software {
     source_dir: rawSource,
     machine: object.machine === undefined ? '' : text(object.machine, [...path, 'machine']),
     system: object.system === undefined ? '' : text(object.system, [...path, 'system']),
-    builder: object.builder === undefined ? null : optionalText(object.builder, [...path, 'builder']),
+    builder:
+      object.builder === undefined ? null : optionalText(object.builder, [...path, 'builder']),
     sync_method: syncMethod as SyncMethod,
     excludes,
     build_command: buildRaw.replace(/\r\n/g, '\n'),
     deploy_files: deployFiles,
     deploy_command: deployRaw.replace(/\r\n/g, '\n'),
-    auto_switch: object.auto_switch === undefined ? false : bool(object.auto_switch, [...path, 'auto_switch']),
+    auto_switch:
+      object.auto_switch === undefined ? false : bool(object.auto_switch, [...path, 'auto_switch']),
   };
-  if (software.machine.length > 64) fail('String should have at most 64 characters', [...path, 'machine'], 'string_too_long');
-  if (software.system.length > 64) fail('String should have at most 64 characters', [...path, 'system'], 'string_too_long');
+  if (software.machine.length > 64)
+    fail('String should have at most 64 characters', [...path, 'machine'], 'string_too_long');
+  if (software.system.length > 64)
+    fail('String should have at most 64 characters', [...path, 'system'], 'string_too_long');
   if (Boolean(software.machine) !== Boolean(software.system)) {
     fail('请同时选择目标机器和系统', path);
   }
@@ -287,14 +311,18 @@ export function validateSoftwareList(
   const object = asMapping(value, path);
   rejectExtra(object, LIST_KEYS, path);
   const rawSoftware = object.software === undefined ? [] : object.software;
-  if (!Array.isArray(rawSoftware)) fail('Input should be a valid list', [...path, 'software'], 'list_type');
-  if (rawSoftware.length > 100) fail('List should have at most 100 items', [...path, 'software'], 'too_long');
+  if (!Array.isArray(rawSoftware))
+    fail('Input should be a valid list', [...path, 'software'], 'list_type');
+  if (rawSoftware.length > 100)
+    fail('List should have at most 100 items', [...path, 'software'], 'too_long');
   const software = rawSoftware.map((item, index) =>
     validateSoftware(item, [...path, 'software', index]),
   );
   const rawBuilders = object.builders === undefined ? [] : object.builders;
-  if (!Array.isArray(rawBuilders)) fail('Input should be a valid list', [...path, 'builders'], 'list_type');
-  if (rawBuilders.length > 100) fail('List should have at most 100 items', [...path, 'builders'], 'too_long');
+  if (!Array.isArray(rawBuilders))
+    fail('Input should be a valid list', [...path, 'builders'], 'list_type');
+  if (rawBuilders.length > 100)
+    fail('List should have at most 100 items', [...path, 'builders'], 'too_long');
   const builders = rawBuilders.map((item, index) =>
     validateBuilder(item, [...path, 'builders', index], validateSsh),
   );
@@ -323,4 +351,3 @@ export function softwareTarget(
   }
   fail('目标系统已不在当前配置的参与测试系统中，请重新选择', ['machine']);
 }
-
