@@ -11,24 +11,15 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { ConnectionLost, RemoteError } from '../shared/errors.js';
 import { sleep } from '../shared/async.js';
 import { posixJoin } from '../shared/paths.js';
 import { shellJoin } from '../shared/shell.js';
-import {
-  SshConnection,
-  type SftpSession,
-  type RemoteCallOptions,
-} from '../ssh/client.js';
-import {
-  validateBuilder,
-  COMMAND_TIMEOUT,
-  type Builder,
-  type Software,
-} from './models.js';
+import { SshConnection, type SftpSession, type RemoteCallOptions } from '../ssh/client.js';
+import { validateBuilder, COMMAND_TIMEOUT, type Builder, type Software } from './models.js';
 import { validateSSHConfig } from '../core/config/index.js';
 import type { PolicyConfig, SSHConfig } from '../core/config/types.js';
 
@@ -357,7 +348,6 @@ export class RemoteBuild {
   ): Promise<void> {
     const sftp = await connection.sftp();
     try {
-      this.progress({ phase: 'syncing' });
       // The Python implementation created the state directory here; a machine
       // resume can point at a state directory that has not been used yet.
       const stateDir = resolveStateDir(this.policy.state_dir);
@@ -378,9 +368,12 @@ export class RemoteBuild {
         });
       } catch (error) {
         if (isFilesystemError(error)) {
-          throw new RemoteError(`${this.software.sync_method} 同步源码失败：${errorMessage(error)}`, {
-            cause: error,
-          });
+          throw new RemoteError(
+            `${this.software.sync_method} 同步源码失败：${errorMessage(error)}`,
+            {
+              cause: error,
+            },
+          );
         }
         throw error;
       } finally {
@@ -489,7 +482,8 @@ export class RemoteBuild {
       for (;;) {
         const statusPath = posixJoin(this.job, 'status.json');
         let state: BuildState | null = null;
-        if ((await sftp.stat(statusPath)) === null) {
+        const read = await readStatusFile(sftp, statusPath);
+        if (read === null) {
           missing += 1;
           if (missing > 10) {
             let diagnostic = '';
@@ -506,8 +500,7 @@ export class RemoteBuild {
           continue;
         }
         try {
-          const text = (await sftp.readFile(statusPath)).subarray(0, 16384).toString('utf8');
-          const parsed = JSON.parse(text) as unknown;
+          const parsed = JSON.parse(read) as unknown;
           if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
             throw new TypeError('status is not an object');
           }
@@ -573,13 +566,44 @@ export class RemoteBuild {
 }
 
 function resolveStateDir(stateDir: string): string {
-  if (stateDir === '~') return tmpdir();
-  if (stateDir.startsWith('~/')) return path.join(tmpdir(), stateDir.slice(2));
+  if (stateDir === '~') return homedir();
+  if (stateDir.startsWith('~/')) return path.join(homedir(), stateDir.slice(2));
   return path.resolve(stateDir);
 }
 
+/** Read `status.json`; `null` means it does not exist yet. */
+async function readStatusFile(sftp: SftpSession, file: string): Promise<string | null> {
+  const SFTP_NO_SUCH_FILE = 2;
+  const handle = await new Promise<Buffer | null>((resolve, reject) => {
+    sftp.wrapper.open(file, 'r', (error, result) => {
+      if (error) {
+        if ((error as { code?: unknown }).code === SFTP_NO_SUCH_FILE) resolve(null);
+        else reject(error);
+        return;
+      }
+      resolve(result);
+    });
+  });
+  if (handle === null) return null;
+  try {
+    const buffer = Buffer.alloc(16384);
+    const read = await new Promise<number>((resolve, reject) => {
+      sftp.wrapper.read(handle, buffer, 0, buffer.length, 0, (error, bytes) =>
+        error ? reject(error) : resolve(bytes),
+      );
+    });
+    return buffer.subarray(0, read).toString('utf8');
+  } finally {
+    await new Promise<void>((resolve) => sftp.wrapper.close(handle, () => resolve()));
+  }
+}
+
 function isFilesystemError(error: unknown): error is NodeJS.ErrnoException {
-  return typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string';
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    typeof (error as { code?: unknown }).code === 'string'
+  );
 }
 
 function errorMessage(error: unknown): string {

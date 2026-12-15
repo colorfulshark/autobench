@@ -12,6 +12,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,12 +26,15 @@ import {
   TargetMismatch,
   UncertainSubmission,
 } from '../shared/errors.js';
-import { connectionFor, type Config, type MachineConfig, type SystemConfig } from '../core/config/types.js';
+import {
+  connectionFor,
+  type Config,
+  type MachineConfig,
+  type SystemConfig,
+} from '../core/config/types.js';
 import { withFileLock, machineLockPath } from '../core/storage/locks.js';
-import { withDeploymentLock } from '../ssh/remote.js';
+import { runDeploymentScript, withDeploymentLock } from '../ssh/remote.js';
 import type { RemoteClient, SshConnection } from '../ssh/client.js';
-import type { ClientChannel } from 'ssh2';
-import { shellJoin } from '../shared/shell.js';
 import { SystemSwitcher, type ClientFactory } from '../core/scheduler/switcher.js';
 import {
   COMMAND_TIMEOUT,
@@ -89,18 +93,22 @@ export async function runLocalBuild(
     const killOnAbort = (): void => killGroup(child.pid);
     options.signal?.addEventListener('abort', killOnAbort, { once: true });
     try {
-      const streams: Array<Promise<void>> = [
-        drain(child.stdout, progress),
-        drain(child.stderr, progress),
-      ];
+      // Python merged stderr into stdout (`stderr=STDOUT`); a shared pass-through
+      // preserves the arrival order of both streams in one progress sequence.
+      const merged = new PassThrough();
+      child.stdout?.pipe(merged);
+      child.stderr?.pipe(merged);
+      const streamed = drain(merged, progress);
       const status = await new Promise<number>((resolve, reject) => {
         child.once('spawn', () => undefined);
         child.once('error', (error: Error) =>
-          reject(new RemoteError(`无法在 AutoBench 主机启动 Bash：${error.message}`, { cause: error })),
+          reject(
+            new RemoteError(`无法在 AutoBench 主机启动 Bash：${error.message}`, { cause: error }),
+          ),
         );
         child.once('close', (code: number | null) => resolve(code ?? 1));
       });
-      await Promise.all(streams);
+      await streamed;
       if (timedOut) throw new RemoteError('命令运行超过 24 小时，已终止');
       return status;
     } finally {
@@ -124,10 +132,7 @@ function killGroup(pid: number | undefined): void {
   }
 }
 
-async function drain(
-  stream: NodeJS.ReadableStream | null,
-  progress: Progress,
-): Promise<void> {
+async function drain(stream: NodeJS.ReadableStream | null, progress: Progress): Promise<void> {
   if (stream === null) return;
   for await (const chunk of stream) progress({ chunk: chunk as Buffer });
 }
@@ -213,10 +218,7 @@ export async function prepareTarget(
   const verified = await switcher.retry(() => switcher.probeSystem(target, system), {
     signal: options.signal,
   });
-  if (
-    !SystemSwitcher.isTarget(verified, system, grub) ||
-    verified.boot_id !== probe.boot_id
-  ) {
+  if (!SystemSwitcher.isTarget(verified, system, grub) || verified.boot_id !== probe.boot_id) {
     throw new RemoteError('目标系统在准备期间发生变化，已停止部署');
   }
   return { client: target, probe: verified, grub };
@@ -277,17 +279,11 @@ export async function retryTargetLock(
   }
 }
 
-type ExitableChannel = ClientChannel & {
-  once(event: 'exit', listener: (code: number | null) => void): void;
-};
-
 /**
  * Run the deploy script on the connection holding the deployment reservation.
  *
- * The payload is one JSON line on stdin; stdin then stays open as the
- * cancellation channel (`remote_runner.py` aborts the script when it reaches
- * EOF or receives a byte). The script must therefore never be sent with an
- * implicit EOF: that would report exit 130 before anything runs.
+ * Thin wrapper over the transport helper so callers keep the richer progress
+ * callback shape used by the build journal.
  */
 export async function runDeployScript(
   connection: SshConnection,
@@ -298,72 +294,18 @@ export async function runDeployScript(
   timeoutSeconds: number,
   options: { strict?: boolean; signal?: AbortSignal } = {},
 ): Promise<number> {
-  const command = shellJoin(['python3', '-c', runnerSource, 'deployment-script']);
-  const payload = Buffer.from(
-    JSON.stringify({
-      script,
-      env,
-      timeout: timeoutSeconds,
-      strict: options.strict ?? true,
-    }) + '\n',
-    'utf8',
+  return runDeploymentScript(
+    connection,
+    runnerSource,
+    script,
+    env,
+    (update) => {
+      if (update.chunk !== undefined) progress({ chunk: update.chunk });
+      if (update.exitCode !== undefined) progress({ exit_code: update.exitCode });
+    },
+    timeoutSeconds,
+    options,
   );
-  const channel = await connection.openChannel(command, { signal: options.signal });
-  let code: number | null = null;
-  const exited = new Promise<number | null>((resolve) => {
-    (channel as ExitableChannel).once('exit', (status: number | null) => {
-      if (typeof status === 'number') code = status;
-      resolve(code);
-    });
-    channel.once('error', () => resolve(null));
-  });
-  let cancelled = false;
-  const cancel = (): void => {
-    if (cancelled) return;
-    cancelled = true;
-    try {
-      channel.end();
-    } catch {
-      // Already closed.
-    }
-  };
-  options.signal?.addEventListener('abort', cancel, { once: true });
-  // The helper enforces the timeout itself; this is only a backstop so a hung
-  // channel cannot hold the reservation forever (Python used timeout + 15s).
-  const timer = setTimeout(cancel, (timeoutSeconds + 15) * 1000);
-  timer.unref();
-  try {
-    const chunks: Buffer[] = [];
-    channel.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-      progress({ chunk });
-    });
-    channel.stderr.on('data', (chunk: Buffer) => {
-      chunks.push(chunk);
-      progress({ chunk });
-    });
-    const closed = new Promise<void>((resolve) => {
-      channel.once('close', () => resolve());
-    });
-    channel.write(payload);
-    const status = await Promise.race([exited, closed.then(() => code)]);
-    if (options.signal?.aborted === true) {
-      throw new UncertainSubmission('无法确认部署命令已停止，请检查目标系统');
-    }
-    if (status === null) throw new ConnectionLost('未收到测试系统的部署命令退出码');
-    progress({ exit_code: status });
-    void chunks;
-    return status;
-  } finally {
-    clearTimeout(timer);
-    options.signal?.removeEventListener('abort', cancel);
-    try {
-      channel.end();
-      channel.close();
-    } catch {
-      // Already closed.
-    }
-  }
 }
 
 export interface ExecuteOptions {
@@ -433,10 +375,9 @@ export async function execute(
         progress({ phase: 'connecting' });
         const expected = remote.runId;
         if (retryConnections) {
-          await new SystemSwitcher(config, options.clientFactory).retry(
-            () => remote.latest(),
-            { signal: options.signal },
-          );
+          await new SystemSwitcher(config, options.clientFactory).retry(() => remote.latest(), {
+            signal: options.signal,
+          });
         } else {
           await remote.latest();
         }
@@ -467,16 +408,13 @@ export async function execute(
           AUTOBENCH_TARGET_PORT: String(ssh.port),
           AUTOBENCH_TARGET_USER: ssh.username,
         };
-        const deploy = async (connection: import('../ssh/client.js').SshConnection): Promise<void> => {
+        const deploy = async (
+          connection: import('../ssh/client.js').SshConnection,
+        ): Promise<void> => {
           if (software.deploy_files.length > 0) {
-            await transferFiles(
-              software.deploy_files,
-              source,
-              remote,
-              connection,
-              progress,
-              { signal: options.signal },
-            );
+            await transferFiles(software.deploy_files, source, remote, connection, progress, {
+              signal: options.signal,
+            });
           }
           if (command.trim()) {
             progress({ phase: 'deploying' });

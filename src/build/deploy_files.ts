@@ -14,12 +14,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import type { ClientChannel } from 'ssh2';
-import {
-  Cancelled,
-  ConnectionLost,
-  RemoteError,
-  UncertainSubmission,
-} from '../shared/errors.js';
+import { Cancelled, ConnectionLost, RemoteError, UncertainSubmission } from '../shared/errors.js';
 import { posixJoin } from '../shared/paths.js';
 import { shellQuote } from '../shared/shell.js';
 import { shellPath, COMMAND_TIMEOUT, type DeployFile } from './models.js';
@@ -36,6 +31,11 @@ export interface SenderProcess {
   returncode(): number | null;
   /** Resolves with the exit status, or `null` when the peer vanished. */
   readonly closed: Promise<number | null>;
+  /**
+   * Resolves as soon as `terminate()` is called. Cleanup after an abandoned
+   * transfer must not wait for a peer status that will never be observed.
+   */
+  readonly interrupted: Promise<void>;
   /** Kill/close the packer; safe to call more than once. */
   terminate(): void;
 }
@@ -60,11 +60,12 @@ function trackExit(
   channel: ClientChannel,
   set: (code: number | null) => void,
 ): Promise<number | null> {
-  (channel as ExitableChannel).once('exit', (code: number | null) => {
-    // `exit-status` is optional: only a numeric status proves a clean exit.
-    if (typeof code === 'number') set(code);
-  });
   return new Promise<number | null>((resolve) => {
+    (channel as ExitableChannel).once('exit', (code: number | null) => {
+      // `exit-status` is optional: only a numeric status proves a clean exit.
+      if (typeof code === 'number') set(code);
+      resolve(null);
+    });
     channel.once('close', () => resolve(null));
     channel.once('error', () => resolve(null));
   });
@@ -75,11 +76,14 @@ class ChannelSender implements SenderProcess {
   readonly stdout: Readable;
   readonly stderr: Readable;
   readonly closed: Promise<number | null>;
+  readonly interrupted: Promise<void>;
   private code: number | null = null;
+  private readonly stop = createDeferred<void>();
 
   constructor(private readonly channel: ClientChannel) {
     this.stdout = channel;
     this.stderr = channel.stderr;
+    this.interrupted = this.stop.promise;
     this.closed = trackExit(channel, (code) => {
       this.code = code;
     }).then(() => this.code);
@@ -90,6 +94,15 @@ class ChannelSender implements SenderProcess {
   }
 
   terminate(): void {
+    this.stop.resolve();
+    // A paused stream never emits `end`, and ssh2 then never emits `close`
+    // either, so `closed` above also settles on `exit`. Resume first so the
+    // buffered output drains and the channel can be torn down normally.
+    try {
+      this.channel.resume();
+    } catch {
+      // Already destroyed.
+    }
     try {
       this.channel.close();
     } catch {
@@ -153,11 +166,14 @@ class LocalSender implements SenderProcess {
   readonly stdout: Readable;
   readonly stderr: Readable;
   readonly closed: Promise<number | null>;
+  readonly interrupted: Promise<void>;
   private code: number | null = null;
+  private readonly stop = createDeferred<void>();
 
   constructor(private readonly child: ChildProcess) {
     this.stdout = child.stdout as Readable;
     this.stderr = child.stderr as Readable;
+    this.interrupted = this.stop.promise;
     this.closed = new Promise<number | null>((resolve) => {
       child.once('close', (code: number | null) => {
         this.code = code;
@@ -171,6 +187,7 @@ class LocalSender implements SenderProcess {
   }
 
   terminate(): void {
+    this.stop.resolve();
     // The packer runs in its own session: signal the group so no writer remains.
     try {
       if (this.child.pid !== undefined) process.kill(-this.child.pid, 'SIGKILL');
@@ -218,7 +235,9 @@ export async function archive<T>(
       } catch {
         // Already closed.
       }
-      await sender.closed;
+      // `terminate()` settles `interrupted`, so a cancelled transfer never
+      // waits for an exit status the peer will not report.
+      await Promise.race([sender.closed, sender.interrupted, withSleep(TEARDOWN_TIMEOUT_MS)]);
     }
   }
   // Only the leading home marker expands; every other character is literal.
@@ -238,8 +257,21 @@ export async function archive<T>(
     return await use(sender);
   } finally {
     if (sender.returncode() === null) sender.terminate();
-    await sender.closed;
+    await Promise.race([sender.closed, sender.interrupted, withSleep(TEARDOWN_TIMEOUT_MS)]);
   }
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
 }
 
 /** The receiver disappeared mid-write; treated like a broken pipe. */
@@ -327,7 +359,10 @@ export interface PipeOptions {
   signal?: AbortSignal;
 }
 
-/** Pending timer that is always cleared, so vitest exits promptly. */
+/** How long cleanup waits for a terminated packer to report its status. */
+const TEARDOWN_TIMEOUT_MS = 5_000;
+
+/** Pending timer that is unref-ed, so vitest can exit before it fires. */
 async function withSleep(ms: number): Promise<'timeout'> {
   return new Promise<'timeout'>((resolve) => {
     const timer = setTimeout(() => resolve('timeout'), ms);
@@ -465,9 +500,15 @@ export async function transferFiles(
       const dest = shellPath(item.target_dir);
       const command = `mkdir -p -- ${dest} && exec tar -xzf - -C ${dest}`;
       // COMMAND_TIMEOUT is 24h; a deadline is still enforced so a wedged tar
-      // can never hold the target reservation indefinitely.
+      // can never hold the target reservation indefinitely. A caller cancel and
+      // a deadline expiry have very different meanings for the reservation, so
+      // they are tracked separately.
       const deadline = new AbortController();
-      const timer = setTimeout(() => deadline.abort(), COMMAND_TIMEOUT * 1000);
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        deadline.abort();
+      }, COMMAND_TIMEOUT * 1000);
       timer.unref();
       const forward = (): void => deadline.abort();
       options.signal?.addEventListener('abort', forward, { once: true });
@@ -486,8 +527,11 @@ export async function transferFiles(
           }
         });
       } catch (error) {
+        // A caller cancel propagates unchanged; only a deadline expiry is an
+        // uncertain remote outcome.
         if (error instanceof Cancelled) throw error;
-        if (deadline.signal.aborted) {
+        if (options.signal?.aborted === true && !timedOut) throw new Cancelled();
+        if (timedOut) {
           throw new UncertainSubmission(`${current} 传输超时，请核对已传输文件`, {
             cause: error,
           });

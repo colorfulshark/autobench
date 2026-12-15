@@ -495,7 +495,14 @@ function readLine(channel: ClientChannel, timeoutMs: number): Promise<string> {
   });
 }
 
-/** Run a deployment script through the verified connection holding the lock. */
+/**
+ * Run a deployment script through the verified connection holding the lock.
+ *
+ * The helper reads one JSON line from stdin and then keeps stdin open as a
+ * cancellation channel: any further byte or EOF makes it return 130 and abort
+ * the script's process group. Sending the payload must therefore never close
+ * stdin implicitly.
+ */
 export async function runDeploymentScript(
   connection: SshConnection,
   runnerSource: string,
@@ -507,36 +514,72 @@ export async function runDeploymentScript(
 ): Promise<number> {
   const command = shellJoin(['python3', '-c', runnerSource, 'deployment-script']);
   const payload = Buffer.from(
-    JSON.stringify({
+    `${JSON.stringify({
       script,
       env,
       timeout: timeoutSeconds,
       strict: options.strict ?? true,
-    }) + '\n',
+    })}\n`,
+    'utf8',
   );
   const channel = await connection.openChannel(command, { signal: options.signal });
-  channel.end(payload);
+  let code: number | null = null;
+  const exited = new Promise<number | null>((resolve) => {
+    (
+      channel as ClientChannel & { once(event: 'exit', cb: (status: number | null) => void): void }
+    ).once('exit', (status: number | null) => {
+      if (typeof status === 'number') code = status;
+      resolve(code);
+    });
+    channel.once('error', () => resolve(null));
+  });
   let cancelled = false;
-  const onAbort = (): void => {
+  let expired = false;
+  const cancel = (): void => {
+    if (cancelled) return;
     cancelled = true;
-    channel.end();
+    try {
+      channel.end();
+    } catch {
+      // Already closed.
+    }
   };
-  options.signal?.addEventListener('abort', onAbort, { once: true });
+  options.signal?.addEventListener('abort', cancel, { once: true });
+  // The helper enforces its own timeout; this is a backstop so a hung channel
+  // cannot hold the deployment reservation forever.
+  const timer = setTimeout(
+    () => {
+      expired = true;
+      cancel();
+    },
+    (timeoutSeconds + 15) * 1000,
+  );
+  timer.unref();
   try {
-    await new Promise<void>((resolve, reject) => {
-      channel.on('data', (chunk: Buffer) => progress({ chunk }));
-      channel.stderr.on('data', (chunk: Buffer) => progress({ chunk }));
-      channel.once('error', () => reject(new ConnectionLost('未收到测试系统的部署命令退出码')));
+    channel.on('data', (chunk: Buffer) => progress({ chunk }));
+    channel.stderr.on('data', (chunk: Buffer) => progress({ chunk }));
+    const closed = new Promise<void>((resolve) => {
       channel.once('close', () => resolve());
     });
-    const code = (channel as ClientChannel & { exitCode?: number | null }).exitCode;
-    if (cancelled) throw new UncertainSubmission('无法确认部署命令已停止，请检查目标系统');
-    if (code === null || code === undefined) {
-      throw new ConnectionLost('未收到测试系统的部署命令退出码');
+    channel.write(payload);
+    const status = await Promise.race([exited, closed.then(() => code)]);
+    if (options.signal?.aborted === true) {
+      throw new UncertainSubmission('无法确认部署命令已停止，请检查目标系统');
     }
-    return code;
+    if (expired) {
+      throw new UncertainSubmission('等待远端命令结束超时，请检查测试系统状态');
+    }
+    if (status === null) throw new ConnectionLost('未收到测试系统的部署命令退出码');
+    return status;
   } finally {
-    options.signal?.removeEventListener('abort', onAbort);
+    clearTimeout(timer);
+    options.signal?.removeEventListener('abort', cancel);
+    try {
+      channel.end();
+      channel.close();
+    } catch {
+      // Already closed.
+    }
   }
 }
 

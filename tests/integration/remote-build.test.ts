@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { ConnectionLost, RemoteError } from '../../src/shared/errors.js';
+import { ConnectionLost, RemoteError, UncertainSubmission } from '../../src/shared/errors.js';
 import {
   probeBuilder,
   RemoteBuild,
@@ -22,6 +22,8 @@ import {
   type SyncTransferArgs,
 } from '../../src/build/remote_build.js';
 import { transferFiles } from '../../src/build/deploy_files.js';
+import { runDeployScript } from '../../src/build/build_deploy.js';
+import { withDeploymentLock } from '../../src/ssh/remote.js';
 import { execute as buildDeployExecute } from '../../src/build/build_deploy.js';
 import { shellQuote } from '../../src/shared/shell.js';
 import { RemoteClient, type SshConnection } from '../../src/ssh/client.js';
@@ -365,7 +367,6 @@ describe('RemoteBuild', () => {
       transfer: fakeTransfer({ files: { file: 'payload' } }),
     });
     expect(await remote.run(path.join(root, 'unused'), new Set())).toBe(0);
-    const stale = remote.runId;
     // A newer build changes `success`; deploying the old one must be refused.
     const newer = remoteFor({
       root,
@@ -387,7 +388,6 @@ describe('RemoteBuild', () => {
           recordProgress().progress,
         ),
       ).rejects.toThrow('远程构建产物已更新');
-      void stale;
     } finally {
       connection.close();
     }
@@ -568,5 +568,95 @@ cp ${shellQuote(path.join(targetDir, 'artifact'))} ${shellQuote(path.join(root, 
     );
     expect(recorded.updates.at(-1)).toEqual({ exit_code: 23 });
     expect(recorded.text()).toContain('working');
+  }, 120_000);
+});
+
+describe('cancellation', () => {
+  it('stops the remote deploy shell before releasing the reservation', async () => {
+    const root = workdir();
+    const stateDir = path.join(root, 'state');
+    const shellDir = path.join(root, 'shell');
+    mkdirSync(shellDir, { recursive: true });
+    const pidFile = path.join(shellDir, 'shell.pid');
+    const finishedFile = path.join(shellDir, 'finished');
+    const client = targetClient(stateDir);
+    const probe = await client.probe();
+    const controller = new AbortController();
+    const recorded = recordProgress();
+    let locked = false;
+    const deployment = withDeploymentLock(
+      client,
+      client.root(probe),
+      probe.boot_id,
+      async (connection) => {
+        locked = true;
+        await runDeployScript(
+          connection,
+          client.runnerSource,
+          `echo $$ > ${shellQuote(pidFile)}; echo running; sleep 30; touch ${shellQuote(finishedFile)}`,
+          {},
+          recorded.progress,
+          60,
+          { signal: controller.signal },
+        );
+      },
+    ).finally(() => {
+      locked = false;
+    });
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline && !recorded.text().includes('running')) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    expect(locked).toBe(true);
+    controller.abort();
+    // The runner reports an unknown outcome: the local cancel was requested, but
+    // the remote shell's exit status could not be observed.
+    await expect(deployment).rejects.toBeInstanceOf(UncertainSubmission);
+    // The helper kills the shell's process group, so the script never finishes.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(existsSync(finishedFile)).toBe(false);
+    const pid = Number(readFileSync(pidFile, 'utf8').trim());
+    expect(Number.isInteger(pid)).toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow();
+  }, 60_000);
+
+  it('skips the remaining artifacts when a transfer is cancelled', async () => {
+    const root = workdir();
+    const software = softwareFor({
+      name: 'linux',
+      build_command: 'head -c 2097152 /dev/urandom > large\ntouch next',
+    });
+    const remote = remoteFor({
+      root,
+      software,
+      runId: '8'.repeat(32),
+      transfer: fakeTransfer({ files: { file: 'payload' } }),
+    });
+    expect(await remote.run(path.join(root, 'unused'), new Set())).toBe(0);
+    const destination = path.join(root, 'target');
+    const controller = new AbortController();
+    const recorded = recordProgress();
+    const client = targetClient(path.join(root, 'state'));
+    const connection = await client.connection();
+    try {
+      const task = transferFiles(
+        [
+          { source: 'large', target_dir: destination },
+          { source: 'next', target_dir: destination },
+        ],
+        path.join(root, 'unused'),
+        remote,
+        connection,
+        (update) => {
+          recorded.updates.push(update);
+          if (update.transfer_bytes) controller.abort();
+        },
+        { signal: controller.signal },
+      );
+      await expect(task).rejects.toBeTruthy();
+    } finally {
+      connection.close();
+    }
+    expect(existsSync(path.join(destination, 'next'))).toBe(false);
   }, 120_000);
 });
