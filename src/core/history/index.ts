@@ -931,12 +931,14 @@ function insertSnapshot(store: Store, runId: string, now: number, sources: Sourc
       });
     }
   }
+  // Python sorts the full `(time, sequence, source_key, job_id, message)` tuple.
   events.sort(
     (left, right) =>
       left.when - right.when ||
       left.sequence - right.sequence ||
       compareCodePoints(left.sourceKey, right.sourceKey) ||
-      compareNullableStrings(left.jobId, right.jobId),
+      compareNullableStrings(left.jobId, right.jobId) ||
+      compareCodePoints(left.message, right.message),
   );
   for (const event of events) {
     const result = store.db
@@ -958,11 +960,16 @@ function compareSources(left: Source, right: Source): number {
   return compareCodePoints(left.metadata.key, right.metadata.key);
 }
 
-/** Non-merged origins first, newest first, as in the Python `sorted(..., reverse=True)`. */
+/**
+ * Order the selected runs the way Python's
+ * `sorted(..., key=(status != "merged", created, id), reverse=True)` does:
+ * already-merged snapshots first (so their frozen snapshot sources win the
+ * `setdefault` deduplication), then newest first, then by descending id.
+ */
 function compareRunSelection(left: RunRow, right: RunRow): number {
   const leftMerged = left.status === 'merged' ? 1 : 0;
   const rightMerged = right.status === 'merged' ? 1 : 0;
-  if (leftMerged !== rightMerged) return leftMerged - rightMerged;
+  if (leftMerged !== rightMerged) return rightMerged - leftMerged;
   const created = (right.created ?? 0) - (left.created ?? 0);
   if (created !== 0) return created;
   return compareCodePoints(right.id, left.id);
