@@ -85,24 +85,21 @@ let visible,
   currentScreen;
 const query = () => new URLSearchParams({ state_dir: project.state_dir });
 const taskUrl = (suffix = "") => base + "/tasks/" + selected + suffix + "?" + query();
-function rememberSelection() {
-  if (!selected || !reference || !project) return;
-  sessionStorage.setItem(
-    selectionKey,
-    JSON.stringify({ id: selected, path: reference.path, stateDir: project.state_dir }),
-  );
-}
-function forgetSelection() {
-  sessionStorage.removeItem(selectionKey);
-}
+
 function savedSelection() {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(selectionKey) || "null");
-    return saved?.id ? saved : null;
+    const saved = JSON.parse(sessionStorage.getItem(selectionKey));
+    if (
+      saved?.path === reference.path &&
+      saved.revision === reference.revision &&
+      saved.stateDir === project.state_dir &&
+      typeof saved.id === "string" &&
+      /^[a-f0-9]{32}$/.test(saved.id)
+    ) return saved.id;
   } catch {
-    forgetSelection();
-    return null;
+    // Opening the list clears an unreadable selection.
   }
+  return null;
 }
 
 function group(cls, ...items) {
@@ -268,25 +265,9 @@ export async function setPerformanceVisible(value) {
     const data = await Promise.all([api(base + "/project", saved), api(base + "/settings")]);
     if (token !== version) return;
     [project, settings] = data;
-    if (selected) {
-      await detail(selected);
-      return;
-    }
-    const restored = savedSelection();
-    if (restored?.path === reference.path && restored.stateDir === project.state_dir) {
-      selected = restored.id;
-      try {
-        await detail(restored.id);
-        return;
-      } catch (e) {
-        if (e.status !== 404) throw e;
-        selected = null;
-        forgetSelection();
-      }
-    } else if (restored) {
-      forgetSelection();
-    }
-    await list();
+    const id = selected || savedSelection();
+    if (id) await detail(id);
+    else await list();
   } catch (e) {
     if (token !== version) return;
     toolbar().replaceChildren(secondary("刷新", () => setPerformanceVisible(true), "refresh"));
@@ -348,7 +329,7 @@ function deleteButton(task, index = 0) {
 async function list(focusIndex) {
   clearTimeout(timer);
   selected = null;
-  forgetSelection();
+  sessionStorage.removeItem(selectionKey);
   const token = ++version;
   const create = primary("新建优化任务", () => createForm(tasks), "plus");
   create.disabled = true;
@@ -745,7 +726,10 @@ async function detail(id) {
   clearTimeout(timer);
   const token = ++version;
   selected = id;
-  rememberSelection();
+  sessionStorage.setItem(
+    selectionKey,
+    JSON.stringify({ ...reference, stateDir: project.state_dir, id }),
+  );
   transition(id);
   toolbar().replaceChildren();
   const status = node("span");
@@ -1176,7 +1160,11 @@ async function detail(id) {
         ["paused", "blocked", "pending"].includes(t.status);
       delay = events.length === 100 ? 50 : active(t.status) ? 2000 : 5000;
     } catch (e) {
-      if (token === version) notice(e.message + "，将重新同步。", true);
+      if (token !== version) return;
+      if (e.status === 404) {
+        return list().catch((error) => notice(error.message, true));
+      }
+      notice(e.message + "，将重新同步。", true);
       delay = Math.min(30000, delay * 2);
       again = true;
     } finally {

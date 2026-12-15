@@ -6435,6 +6435,45 @@ def test_performance_workspace_scrolls_inside_columns(browser_page, ui_server, m
     assert page.get_by_role("button", name="模型设置").is_visible()
 
 
+def test_performance_task_reload(browser_page, ui_server):
+    from playwright.sync_api import expect
+
+    from autobench.performance import goals
+    from autobench.performance.store import Journal
+
+    page, server = browser_page, ui_server
+    journal = Journal(server.config.policy.state_dir)
+    spec = goals.TaskSpec(
+        path=str(server.existing),
+        revision="a" * 64,
+        name="刷新后恢复的任务",
+        systems=["server01/os1"],
+        target="server01/os1",
+        benchmark="ub",
+        goal="核对测试配置。",
+    )
+    task = journal.new(spec, "old")
+    task.update(status="stopped")
+    journal.save(task)
+    ready(page, server, server.existing)
+    page.get_by_role("tab", name="性能工程").click()
+    link = page.get_by_role("button", name=spec.name, exact=True)
+    title = page.get_by_role("heading", name=spec.name, exact=True)
+    link.click()
+    page.reload()
+    expect(title).to_be_visible()
+    page.get_by_role("button", name="返回任务列表").click()
+    expect(link).to_be_visible()
+    page.reload()
+    expect(link).to_be_visible()
+
+    link.click()
+    expect(title).to_be_visible()
+    journal.delete(task["id"], spec.path, task["updated"])
+    page.reload()
+    expect(page.get_by_text("暂无优化任务", exact=True)).to_be_visible()
+
+
 def test_performance_conversation(browser_page, ui_server, monkeypatch):
     from playwright.sync_api import expect
 
@@ -6490,9 +6529,6 @@ def test_performance_conversation(browser_page, ui_server, monkeypatch):
     ready(page, server, server.existing)
     page.get_by_role("tab", name="性能工程").click()
     page.get_by_role("button", name=spec.name, exact=True).click()
-    page.reload()
-    page.get_by_role("heading", name=spec.name, exact=True).wait_for()
-    assert page.get_by_role("button", name="返回任务列表").is_visible()
     chat = page.get_by_role("region", name="工作记录会话")
     expect(chat.get_by_text("请先核对运行内核的配置。")).to_be_visible()
     expect(chat.locator("strong").get_by_text("内核配置", exact=True)).to_be_visible()
