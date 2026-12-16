@@ -24,7 +24,7 @@ import {
 import { RULES } from '../../src/performance/harness/messages.js';
 import { ASSESSMENT, phaseContext } from '../../src/performance/tool-policy.js';
 import type { RecordRow } from '../../src/performance/store.js';
-import { Cancelled } from '../../src/shared/errors.js';
+import { Cancelled, TargetMismatch } from '../../src/shared/errors.js';
 import {
   SECRET,
   SYSTEMS,
@@ -204,7 +204,9 @@ describe('task context and prompts', () => {
     expect(opening).toContain('不要为初始化调用 get_task_context 或 read_memory');
     expect(opening).toContain('get_performance_data（current=false）');
     expect(opening).not.toContain('start_benchmark');
-    expect(JSON.parse(payload!)).toMatchObject({
+    const context = JSON.parse(payload!) as Record<string, unknown>;
+    expect(context.phase_guidance).toContain('先调用 switch_system 核验');
+    expect(context).toMatchObject({
       phase: 'analysis',
       missing: [],
       baseline: Object.fromEntries(SYSTEMS.map((system) => [system, initial])),
@@ -227,10 +229,12 @@ describe('task context and prompts', () => {
     controller.prompt([]);
     controller.received();
     const state = fixture.task.prompt_state as Record<string, unknown>;
-    state.mcp_rules_version = 8;
+    state.mcp_rules_version = 9;
     delete state.progress_rules_version;
     const upgrade = controller.prompt([]);
     expect(upgrade).toContain('updated_mcp_rules');
+    expect(upgrade).toContain('同一系统连续操作无需重复调用 switch_system');
+    expect(upgrade).toContain('原来未填就不填');
     expect(upgrade).toContain('updated_progress_rules');
     expect(upgrade).toContain('current=false');
     expect(upgrade).toContain('phase_tools');
@@ -788,21 +792,55 @@ describe('remote operations and diagnostics', () => {
     expect(String(reply.instruction)).toContain('疑似写入错误');
   });
 
-  it('rejects a retry that needs a system switch', async () => {
-    const fixture = await controllerFixture();
-    fixture.actions.remoteHandler = async () => {
-      const error = new Error('当前系统与目标系统不匹配，请切换系统或启用自动重启');
-      error.name = 'TargetMismatch';
-      throw error;
-    };
-    const controller = fixture.controller;
-    const first = (await controller.dispatch('ssh_exec', {
-      system: TARGET,
-      command: 'echo once',
-    })) as Record<string, unknown>;
-    // A plain Error is not a TargetMismatch; simulate it through the actions.
-    expect(first).toBeTruthy();
-  });
+  it.each([false, true])(
+    'preserves the original retry_of across a preflight failure (linked=%s)',
+    async (linked) => {
+      const { actions, controller } = await controllerFixture();
+      const args = { system: TARGET, command: 'echo once', retry_of: null as string | null };
+      if (linked) {
+        actions.remoteHandler = async () => ({ exit_code: 1, output: 'failed' });
+        const failure = (await controller.tool('ssh_exec', args)) as Record<string, unknown>;
+        args.retry_of = String(failure.operation_id);
+      }
+      let verified = false;
+      const detail = 'UEFI 启动项 Boot0002 已匹配，当前运行内核 old 与目标内核镜像 new 不匹配';
+      actions.remoteHandler = async (tool) => {
+        if (tool === 'switch_system') {
+          verified = true;
+          return { system: TARGET, boot_id: 'boot' };
+        }
+        if (!verified) throw new TargetMismatch(detail);
+        return { exit_code: 0, output: 'once' };
+      };
+      const failed = (await controller.tool('ssh_exec', args)) as Record<string, unknown>;
+      expect(failed.error).toContain(detail);
+      expect(failed.error).toContain('原操作尚未执行');
+      expect(failed.diagnostic).toBeUndefined();
+      expect(controller.context().pending_diagnostics).toHaveLength(linked ? 1 : 0);
+      await expect(controller.tool('ssh_exec', args)).rejects.toThrow('switch_system');
+      const switched = (await controller.tool('switch_system', { system: TARGET })) as {
+        operation_id: string;
+        result: Record<string, unknown>;
+      };
+      expect(switched.result?.retry).toEqual({ system: TARGET, tool: 'ssh_exec', params: args });
+      expect(switched.result?.instruction).toContain('不要新增或改写 retry_of');
+      expect(controller.switchRequest()).toBeNull();
+      for (const id of [failed.operation_id, switched.operation_id]) {
+        await expect(controller.tool('ssh_exec', { ...args, retry_of: id })).rejects.toThrow(
+          '原来未填就不填',
+        );
+      }
+      const retried = (await controller.tool('ssh_exec', args)) as Record<string, unknown>;
+      expect(retried.status).toBe('completed');
+      if (linked) expect(retried.diagnostic).toMatchObject({ status: 'needs_review', attempts: 2 });
+      else expect(retried.diagnostic).toBeUndefined();
+      expect(actions.remoteCalls.map((call) => call.tool).slice(-3)).toEqual([
+        'ssh_exec',
+        'switch_system',
+        'ssh_exec',
+      ]);
+    },
+  );
 });
 
 describe('native tool audit and questions', () => {

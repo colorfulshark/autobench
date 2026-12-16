@@ -134,7 +134,10 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   ),
   tool(
     'switch_system',
-    'Boot an authorized system via AutoBench. Optional verified deployed kernel GRUB ID on the target.',
+    'Verify the requested EFI entry and configured kernel before the first live diagnostic if unverified, ' +
+      'or when changing systems on one machine. Wait for success. A match needs no reboot. ' +
+      'Group work on the same system. Only pass candidate_grub to force a newly deployed kernel boot. ' +
+      'After a preflight failure, use retry.tool and retry.params unchanged.',
     {
       system: z.string().meta({ title: 'System' }),
       candidate_grub: z.string().default('').meta({ title: 'Candidate Grub' }),
@@ -142,7 +145,9 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   ),
   tool(
     'ssh_exec',
-    'Profile, trace or install tools. Briefly explain the purpose in Chinese in description.\nRuns in a fresh non-interactive Bash in the remote home directory. The shell exit status\ndetermines success. Use && for dependent commands or set -eo pipefail for strict execution.\nCheck intermediate errors. Use run_configuration_experiment for temporary tuning trials.\nFor a corrected rerun of a pending diagnostic on the same system, set retry_of to its latest\noperation_id. Omit it for separate probes. Check the data before calling resolve_diagnostic.\nNo boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact.',
+    'Use switch_system first if the system or kernel is unverified or the system changes. ' +
+      'Preflight failures run no command. Never use a preflight or switch ID as retry_of.\n' +
+      'Profile, trace or install tools. Briefly explain the purpose in Chinese in description.\nRuns in a fresh non-interactive Bash in the remote home directory. The shell exit status\ndetermines success. Use && for dependent commands or set -eo pipefail for strict execution.\nCheck intermediate errors. Use run_configuration_experiment for temporary tuning trials.\nFor a corrected rerun of a pending diagnostic on the same system, set retry_of to its latest\noperation_id. Omit it for separate probes. Check the data before calling resolve_diagnostic.\nNo boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact.',
     {
       system: z.string().meta({ title: 'System' }),
       command: z.string().meta({ title: 'Command' }),

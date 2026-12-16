@@ -37,7 +37,8 @@ export const GUIDANCE: Record<Phase, string> = {
     '分析初始性能时，对 baseline 中的目标和对照系统分别调用 get_performance_data' +
     '（current=false），包括用户指定的历史运行。仅在目标系统正式复测完成后，' +
     '才可用 current=true 读取其最新复测数据。' +
-    '可用 get_benchmark_method 离线查询测试方法。手动分析时可用原生工具或 ssh_exec，' +
+    '可用 get_benchmark_method 离线查询测试方法。首次远程诊断若未核验系统及内核，或要切换系统，' +
+    '先调用 switch_system 核验，按系统集中采集。手动分析时可用原生工具或 ssh_exec，' +
     '按需用 prepare_benchmark 准备远程工具并获取路径，或直接用 run_quick_check 快速验证。可用 submit_proposal 记录方案。' +
     '先对两侧做同口径 profiling 或 tracing，区分现象和根因。调度问题优先采集调度事件。' +
     '用 run_configuration_experiment 验证有实测依据的单变量假设，结果不稳定时返回剖析。' +

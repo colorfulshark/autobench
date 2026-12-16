@@ -329,6 +329,18 @@ describe('Actions metadata', () => {
 });
 
 describe('Actions.remote command semantics', () => {
+  it('reports the verified boot and kernel even when verification needs no reboot', async () => {
+    const actions = fixtureActions(await performanceFixture());
+    const reply = await actions.remote('switch_system', TARGET, {}, () => undefined);
+    expect(reply).toMatchObject({
+      system: TARGET,
+      boot_entry: '0002',
+      boot_id: 'boot-1',
+      kernel_release: '6.6-test',
+      rebooted: false,
+    });
+  });
+
   it('runs ssh_exec without strict bash and reports the exit code', async () => {
     const fixture = await performanceFixture();
     const actions = fixtureActions(fixture);
@@ -769,6 +781,7 @@ function fakeDeps(cwd: string): ActionDeps {
         } as never,
         probe: {
           boot_id: 'boot-1',
+          kernel_release: '6.6-test',
           home: '/home/bench',
           python: [3, 12],
           systemd_version: 252,

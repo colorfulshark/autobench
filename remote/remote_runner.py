@@ -649,6 +649,7 @@ def probe(payload):
         "gid": os.getgid(),
         "home": str(Path.home()),
         "boot_id": boot_id(),
+        "kernel_release": platform.release(),
         "hostname": platform.node(),
         "commands": {name: shutil.which(name) for name in payload.get("requirements", [])},
     }

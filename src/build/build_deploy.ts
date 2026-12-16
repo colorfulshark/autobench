@@ -148,6 +148,7 @@ export interface PreparedTarget {
   client: RemoteClient;
   probe: import('../ssh/client.js').RemoteProbe;
   grub: Record<string, unknown> | null;
+  switchReason?: string;
 }
 
 /**
@@ -199,10 +200,13 @@ export async function prepareTarget(
   });
   let probe = current.probe;
   const firmware = probe.efi ?? {};
-  if (!firmware.current) throw new RemoteError('无法识别当前 UEFI 启动项，已停止部署');
+  if (!firmware.current) throw new RemoteError('无法识别当前 UEFI 启动项，已停止操作');
   let grub: Record<string, unknown> | null = null;
-  if (options.forceReboot === true || !SystemSwitcher.isTarget(probe, system)) {
-    if (!autoSwitch) throw new TargetMismatch();
+  const switchReason = options.forceReboot
+    ? '已要求强制重启'
+    : SystemSwitcher.targetMismatch(probe, system);
+  if (switchReason) {
+    if (!autoSwitch) throw new TargetMismatch(switchReason);
     if (system.grub_entry !== null && firmware.current !== system.boot_entry) {
       // Boot the EFI entry first; the GRUB menu can only be read from it.
       current = await reboot(current.client, probe, { efiOnly: true });
@@ -221,10 +225,13 @@ export async function prepareTarget(
   const verified = await switcher.retry(() => switcher.probeSystem(target, system), {
     signal: options.signal,
   });
-  if (!SystemSwitcher.isTarget(verified, system, grub) || verified.boot_id !== probe.boot_id) {
-    throw new RemoteError('目标系统在准备期间发生变化，已停止部署');
+  const mismatch = SystemSwitcher.targetMismatch(verified, system, grub);
+  if (mismatch || verified.boot_id !== probe.boot_id) {
+    throw new RemoteError(
+      `目标系统在准备期间发生变化，${mismatch ?? '启动 ID 已改变'}，已停止操作`,
+    );
   }
-  return { client: target, probe: verified, grub };
+  return { client: target, probe: verified, grub, switchReason: switchReason ?? undefined };
 }
 
 export interface RetryTargetLockOptions {

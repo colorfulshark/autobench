@@ -220,6 +220,7 @@ describe('prepareTarget', () => {
       { clientFactory: fakeClientFactory(client) },
     );
     expect(result.probe.boot_id).toBe('boot-0');
+    expect(result.switchReason).toBeUndefined();
     expect(client.switchCalls).toHaveLength(0);
     expect(recorded.updates.map((update) => update.phase)).toContain('checking');
   });
@@ -230,8 +231,70 @@ describe('prepareTarget', () => {
       buildDeploy.prepareTarget(config, machine, systemFor(), false, recordProgress().progress, {
         clientFactory: fakeClientFactory(client),
       }),
-    ).rejects.toBeInstanceOf(TargetMismatch);
+    ).rejects.toMatchObject({
+      name: TargetMismatch.name,
+      detail: '当前系统的 UEFI 启动项 Boot0002 与目标 Boot0001 不匹配',
+    });
     expect(client.switchCalls).toHaveLength(0);
+  });
+
+  it('identifies the running kernel and target image on the same EFI entry', async () => {
+    const grub = grubMenu('0001', 'linux', false);
+    const entries = grub.entries as Record<string, unknown>[];
+    entries[0]!.kernel = '/boot/vmlinuz-feature';
+    const { client, config, machine } = switchFixture({ ...BASE_STATE, grub }, (probe) => ({
+      ...probe,
+      kernel_release: '6.6-default',
+    }));
+    await expect(
+      buildDeploy.prepareTarget(
+        config,
+        machine,
+        systemFor({ grub_entry: 'linux' }),
+        false,
+        recordProgress().progress,
+        { clientFactory: fakeClientFactory(client) },
+      ),
+    ).rejects.toMatchObject({
+      name: TargetMismatch.name,
+      detail:
+        'UEFI 启动项 Boot0001 已匹配，当前运行内核 6.6-default 与目标内核镜像 /boot/vmlinuz-feature 不匹配',
+    });
+    expect(client.switchCalls).toHaveLength(0);
+  });
+
+  it('does not infer a kernel mismatch when the GRUB menu cannot be verified', async () => {
+    const { client, config, machine } = switchFixture({ ...BASE_STATE, grub: {} });
+    await expect(
+      buildDeploy.prepareTarget(
+        config,
+        machine,
+        systemFor({ grub_entry: 'linux' }),
+        false,
+        recordProgress().progress,
+        { clientFactory: fakeClientFactory(client) },
+      ),
+    ).rejects.toThrow('无法核验该启动项的 GRUB 菜单');
+    expect(client.switchCalls).toHaveLength(0);
+  });
+
+  it('switches the kernel only once across repeated checks of the same system', async () => {
+    const { client, config, machine } = switchFixture({
+      ...BASE_STATE,
+      grub: grubMenu('0001', 'linux', false),
+    });
+    const verify = () =>
+      buildDeploy.prepareTarget(
+        config,
+        machine,
+        systemFor({ grub_entry: 'linux' }),
+        true,
+        recordProgress().progress,
+        { clientFactory: fakeClientFactory(client) },
+      );
+    expect((await verify()).switchReason).toContain('目标 GRUB 条目 linux');
+    expect((await verify()).switchReason).toBeUndefined();
+    expect(client.switchCalls).toHaveLength(1);
   });
 
   it('reboots into the target system when auto_switch is enabled', async () => {

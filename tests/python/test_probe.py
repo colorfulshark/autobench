@@ -53,10 +53,12 @@ def test_probe_reads_only_boot_state_from_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", read_text)
     monkeypatch.setattr(rr, "command", command)
+    monkeypatch.setattr(rr.platform, "release", lambda: "6.6.145-current")
     result = rr.probe({"requirements": ["make", "perl"]})
 
     assert result["schema_version"] == 1
     assert result["boot_id"] == "fake-boot-id"
+    assert result["kernel_release"] == "6.6.145-current"
     assert result["efi"]["current"] == "0001"
     assert result["efi"]["next"] == "0002"
     assert result["efi"]["entries"]["0001"] == {"active": True, "label": "Linux One"}

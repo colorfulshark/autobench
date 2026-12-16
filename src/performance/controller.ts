@@ -128,7 +128,7 @@ export interface SystemRecovery {
 }
 
 /** The journal task as the controller sees it (adds the controller fields). */
-export interface PerformanceTask extends TaskRecord {
+export interface PerformanceTask extends TaskRecord, diagnostics.DiagnosticTask {
   baseline: Record<string, BaselineGroup>;
   operation: Operation | null;
   system_recovery?: SystemRecovery | null;
@@ -629,13 +629,15 @@ export class Controller {
   }
 
   /** Record that a retry needs an explicit system switch. */
-  requireSwitch(op: Operation): void {
+  requireSwitch(op: Operation, detail?: string): void {
     const params = op.params;
     const system = typeof params.system === 'string' ? params.system : this.spec.target;
     this.t.system_recovery = { system, tool: op.tool, params };
     op.needs_switch = true;
     op.status = 'failed';
-    op.error = `当前系统与 ${system} 不匹配，重试此操作前请调用 switch_system。`;
+    op.error = this.clean(
+      `${system} 预检未通过，${detail ?? '未能确认目标系统及内核'}。原操作尚未执行，重试前请调用 switch_system。`,
+    );
   }
 
   /** The pending switch instruction, if any (`system_recovery` in prompts). */
@@ -648,7 +650,8 @@ export class Controller {
       tool: raw.tool,
       instruction:
         `重试 ${raw.tool} 前请调用 switch_system(system=${pythonRepr(raw.system)})，` +
-        '核验成功后重试原操作。start_benchmark 和 build_deploy 由 AutoBench 自动切换系统。',
+        '不传 candidate_grub。核验成功后按 retry.params 原样重试，预检失败的 ID 不可用于 retry_of。' +
+        'start_benchmark 和 build_deploy 由 AutoBench 自动切换系统。',
     };
   }
 
@@ -699,7 +702,7 @@ export class Controller {
     const t = this.t;
     const op = t.operation;
     return {
-      mcp_rules_version: 9,
+      mcp_rules_version: 10,
       progress_rules_version: 1,
       phase: t.phase,
       iteration: t.iteration,
@@ -1484,10 +1487,6 @@ export class Controller {
       this.db.save(t, 'memory', { category: '诊断处理', text: note });
       return { saved: true, operation_id: p.operation_id, outcome: p.outcome };
     }
-    if (name === 'ssh_exec' && p.retry_of !== null && p.retry_of !== undefined) {
-      const item = diagnostics.lookup(t, asText(p.retry_of));
-      if (item.system !== asText(p.system)) throw new Error('请在原诊断系统上重试');
-    }
     // Only direct machine operations depend on the diagnostic preflight.
     // Official runs and deployments handle their own boot verification.
     const switchRequest = this.switchRequest();
@@ -1499,6 +1498,19 @@ export class Controller {
       ) {
         throw new Error(switchRequest.instruction);
       }
+    }
+    if (name === 'ssh_exec' && p.retry_of !== null && p.retry_of !== undefined) {
+      const id = asText(p.retry_of);
+      if (!t.pending_diagnostics?.[id]) {
+        const previous = this.db.operation(t.id, { operation_id: id });
+        if (previous?.needs_switch || previous?.tool === 'switch_system') {
+          throw new Error(
+            '预检和切换均未执行原命令。请沿用 retry.params 中的 retry_of，原来未填就不填。',
+          );
+        }
+      }
+      const item = diagnostics.lookup(t, id);
+      if (item.system !== asText(p.system)) throw new Error('请在原诊断系统上重试');
     }
     if (name === 'submit_assessment') {
       if (!pending || asText(p.run_id) !== pending) {
@@ -1721,7 +1733,8 @@ export class Controller {
           delete t.system_recovery;
           result.retry = retry;
           result.instruction =
-            '系统已核验，请按 retry 中的工具和原参数重新调用 MCP，' +
+            '系统已核验，原操作在预检时尚未执行。请用 retry.tool 和 retry.params 重试，' +
+            '不要新增或改写 retry_of，预检及切换的 operation_id 均不可用于 retry_of。' +
             '遵守最新人工指导，不得将脱敏占位符作为实参。';
         }
         if (name === 'switch_system') {
@@ -1795,7 +1808,7 @@ export class Controller {
         return;
       }
       if (error instanceof TargetMismatch && SYSTEM_OPERATIONS.has(name)) {
-        this.requireSwitch(op);
+        this.requireSwitch(op, error.detail);
         return;
       }
       this.operationFailed(op, error);

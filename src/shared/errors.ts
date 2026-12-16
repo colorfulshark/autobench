@@ -37,8 +37,8 @@ export class RemoteError extends AutoBenchError {}
 
 /** The target check failed before any command or deployment on the test system. */
 export class TargetMismatch extends RemoteError {
-  constructor() {
-    super('当前系统与目标系统不匹配，请切换系统或启用自动重启');
+  constructor(readonly detail?: string) {
+    super(`${detail ?? '当前系统与目标系统不匹配'}，请切换系统或启用自动重启`);
   }
 }
 

@@ -62,6 +62,7 @@ export interface CommandOutput {
 export interface PreparedTarget {
   client: RemoteClient;
   probe: RemoteProbe;
+  switchReason?: string;
 }
 
 export interface PrepareTargetOptions {
@@ -442,7 +443,15 @@ export class Actions {
       const probe = prepared.probe;
       if (switching) {
         if (candidate) entry.system.grub_entry = candidate;
-        return { system, boot_id: probe.boot_id, grub: target.grub_entry };
+        return {
+          system,
+          boot_id: probe.boot_id,
+          boot_entry: probe.efi.current,
+          kernel_release: probe.kernel_release,
+          grub: target.grub_entry,
+          rebooted: Boolean(prepared.switchReason),
+          switch_reason: prepared.switchReason,
+        };
       }
       progress({ phase: 'connecting' });
       const root = client.root(probe);

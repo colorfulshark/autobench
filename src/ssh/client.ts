@@ -595,6 +595,7 @@ export class RemoteClient {
 
 export interface RemoteProbe {
   boot_id: string;
+  kernel_release?: string;
   home: string;
   python: number[];
   systemd_version: number;

@@ -202,21 +202,53 @@ export class SystemSwitcher {
     system: SystemConfig,
     grub: Record<string, unknown> | null = null,
   ): boolean {
-    if (probe.efi?.current !== system.boot_entry) return false;
-    if (!system.grub_entry) return true;
+    return SystemSwitcher.targetMismatch(probe, system, grub) === null;
+  }
+
+  /** Explain the same boot checks used to authorize execution. */
+  static targetMismatch(
+    probe: RemoteProbe,
+    system: SystemConfig,
+    grub: Record<string, unknown> | null = null,
+  ): string | null {
+    const boot = `Boot${system.boot_entry}`;
+    if (!probe.efi?.current) return '无法识别当前 UEFI 启动项';
+    if (probe.efi.current !== system.boot_entry) {
+      return `当前系统的 UEFI 启动项 Boot${probe.efi.current} 与目标 ${boot} 不匹配`;
+    }
+    if (!system.grub_entry) return null;
+    const prefix = `UEFI 启动项 ${boot} 已匹配，`;
     const menu = (probe.grub ?? {}) as Record<string, unknown>;
-    if (menu.boot_entry !== system.boot_entry) return false;
+    if (menu.boot_entry !== system.boot_entry) return prefix + '无法核验该启动项的 GRUB 菜单';
     const entries = (menu.entries ?? []) as Array<Record<string, unknown>>;
     const entry = resolveGrubEntry(entries, system.grub_entry);
-    if (!entry || !entry.selectable || !entry.matches_boot) return false;
-    if (grub !== null) {
-      return (
-        grub.id === entry.id &&
-        grub.signature === entry.signature &&
-        isDeepStrictEqual(grub.identity, menu.identity)
-      );
+    if (!entry || !entry.selectable) {
+      return prefix + `无法唯一确定可启动的 GRUB 条目 ${system.grub_entry}`;
     }
-    return entries.filter((item) => Boolean(item.matches_boot)).length === 1;
+    if (!entry.matches_boot) {
+      if (entry.same_os === false) {
+        return prefix + `当前系统的根分区参数与目标 GRUB 条目 ${system.grub_entry} 不匹配`;
+      }
+      if (entry.matches_boot !== false) return prefix + '缺少运行内核与 GRUB 条目的匹配信息';
+      const current = probe.kernel_release ? ` ${probe.kernel_release}` : '';
+      const target =
+        typeof entry.kernel === 'string' && entry.kernel
+          ? `目标内核镜像 ${entry.kernel}`
+          : `目标 GRUB 条目 ${system.grub_entry}`;
+      return prefix + `当前运行内核${current} 与${target} 不匹配`;
+    }
+    if (grub !== null) {
+      if (
+        grub.id !== entry.id ||
+        grub.signature !== entry.signature ||
+        !isDeepStrictEqual(grub.identity, menu.identity)
+      ) {
+        return prefix + 'GRUB 条目或菜单与切换前的记录不一致';
+      }
+    } else if (entries.filter((item) => Boolean(item.matches_boot)).length !== 1) {
+      return prefix + '多个 GRUB 条目匹配当前内核，无法唯一核验启动项';
+    }
+    return null;
   }
 
   static grubTarget(
@@ -343,7 +375,12 @@ export class SystemSwitcher {
             if (target.efi_only) {
               throw new RemoteError(`重启后未确认已进入 UEFI 启动项 Boot${system.boot_entry}`);
             }
-            throw new RemoteError('boot ID changed but target UEFI or GRUB entry did not match');
+            const detail = SystemSwitcher.targetMismatch(
+              current.probe,
+              system,
+              (target.grub as Record<string, unknown>) ?? null,
+            );
+            throw new RemoteError(`重启后核验失败，${detail ?? '一次性启动项尚未清除'}`);
           }
           return current;
         }

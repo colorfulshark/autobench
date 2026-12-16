@@ -32,6 +32,14 @@ get_performance_data 默认 current=false，读取 baseline 中已有的初始�
 预设基线采集和正式复测直接调用 start_benchmark，AutoBench 按配置自动切换并核验系统。
 关联软件直接调用 build_deploy，构建成功后 AutoBench 在部署前自动核对并按需切换目标 EFI 启动项。
 两者均无需预先准备诊断环境或调用 switch_system。system_recovery 只针对远程诊断和配置操作。
+按机器和系统集中安排诊断。首次远程操作前若尚未核验当前系统及指定内核，或要在同一台机器上改查
+另一系统，先调用 switch_system(system=所需系统)，等待成功后再执行 ssh_exec、prepare_benchmark、
+run_quick_check、run_configuration_experiment 或 apply_configuration。不要并发提交跨系统操作。
+普通核验不传 candidate_grub，已匹配时不会重启。同一系统连续操作无需重复调用 switch_system。
+先利用已有数据，集中完成当前系统所需的采集、核验和记录，再切换。读取历史数据不能确认当前启动状态。
+收到 system_recovery 时，原操作尚未执行。区分 UEFI 启动项、系统根分区和内核，勿据此猜测运行系统。
+按指定 system 调用 switch_system，不传 candidate_grub。成功后用 retry.tool 和 retry.params 原样重试。
+ssh_exec 保留原有 retry_of，原来未填就不填。禁止用预检失败或切换操作的 operation_id 作为 retry_of。
 get_benchmark_method 只读查询测试配置，默认查询优化目标，可离线使用，不要求切换系统。
 需要手动调试的实际工作目录和工具路径时才调用 prepare_benchmark。它会上传并准备工具，不运行测试。
 run_quick_check 可直接执行非正式快速验证，无需先调用 prepare_benchmark。
@@ -66,8 +74,7 @@ export const RULES = `你是 AutoBench 性能工程师。使用中文，根据 g
 使用完整 Harness 原生工具。阶段和方案仅供参考，可自主安排工作，不要求提交方案或生成补丁。
 以下操作必须使用 AutoBench MCP：
 1. 正式采集和验收用 start_benchmark。先补齐缺失基线，其后每次调用复测目标系统。
-2. 主动切换或重启测试系统用 switch_system。重试 system_recovery 中的操作前用指定 system 核验或切换，
-不指定 candidate_grub，成功后按 retry 重试原操作。系统不匹配本身无需人工介入。
+2. 用 switch_system 提前核验所需系统及内核，按需切换。系统不匹配本身无需人工介入。
 3. 任务关联软件的构建和部署用 build_deploy。直接编辑 sources 中的原始 source_dir。
 远程 Git 同步前核对并提交本次修改，勿代为提交无关变更。rsync 和 SCP 同步工作目录。
 有 legacy_copy 时先对比旧副本与原目录，按需迁移修改，保留用户现有工作。

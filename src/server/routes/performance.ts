@@ -381,7 +381,7 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
   );
   return new actionsModule.Actions(input.root, input.config, input.software, input.protected, {
     prepareTarget: async (options) => {
-      const prepared = await buildDeploy.prepareTarget(
+      return buildDeploy.prepareTarget(
         options.config,
         options.machine,
         options.system,
@@ -389,7 +389,6 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
         options.progress,
         { forceReboot: options.forceReboot, signal: options.signal },
       );
-      return { client: prepared.client, probe: prepared.probe };
     },
     retryTargetLock: async (options) => {
       await buildDeploy.retryTargetLock(
