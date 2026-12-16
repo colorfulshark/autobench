@@ -537,7 +537,7 @@ async function createForm(tasks) {
       review.replaceChildren();
       return;
     }
-    review.replaceChildren(authorization(selection(), startTask));
+    review.replaceChildren(panel(authorization(selection(), startTask)));
   }
   fields.oninput = (event) => {
     if (event.target === template) return;
@@ -611,7 +611,8 @@ function authorization(t, submit, resume = false) {
   grant.onchange = () => {
     start.disabled = !grant.firstChild.checked;
   };
-  return panel(
+  const content = document.createDocumentFragment();
+  content.append(
     heading("确认执行权限", "Agent 将依据优化目标和正式测试数据判断是否达标。"),
     node(
       "p",
@@ -633,11 +634,13 @@ function authorization(t, submit, resume = false) {
     grant,
     row(start),
   );
+  return content;
 }
 
 function questionPanel(request, submit) {
   const change = request.questions[0]?.id === "adopt_configuration" && request.id.startsWith("config-");
-  const card = panel(change
+  const card = document.createDocumentFragment();
+  card.append(change
     ? heading("继续优化前请核对配置", "确认后会按新配置重新采集基线。")
     : heading("Agent 正在等待回答", "提交后将继续当前操作。"));
   const readers = request.questions.map((q) => {
@@ -730,7 +733,7 @@ function promptDisclosure(seq, body) {
   return details;
 }
 
-function memoryPanel(token) {
+function memorySection(token) {
   const scope = select([
     ["grouped", "当前记忆"],
     ["focus", "恢复重点"],
@@ -747,7 +750,7 @@ function memoryPanel(token) {
   refresh.hidden = true;
   const header = heading("Agent 记忆", null, refresh, "database");
   const tools = group("perf-memory-tools", scope, search);
-  const card = panel(group("perf-memory-head", header, tools), notes);
+  const head = group("perf-memory-head", header, tools);
   const labels = { pending: "待验证", confirmed: "已证实", refuted: "已证伪" };
   let request = 0,
     timeout;
@@ -815,7 +818,7 @@ function memoryPanel(token) {
     if (notes.scrollTop > 0 || notes.querySelector("details[open]")) refresh.hidden = false;
     else load();
   }
-  return { card, update };
+  return { head, notes, update };
 }
 
 async function detail(id) {
@@ -833,7 +836,7 @@ async function detail(id) {
   const controls = row();
   const target = hint("");
   const meta = hint("");
-  const goal = node("p", "perf-text");
+  const goal = node("span");
   const title = node("h2");
   const review = group("perf-review");
   const questions = group("perf-review");
@@ -855,17 +858,31 @@ async function detail(id) {
   let latestSeq = 0,
     latestLog;
   const assessment = group("perf-name");
-  const history = group("perf-history");
-  const summary = panel(
+  const iterations = group("perf-notes");
+  const runs = group("perf-notes");
+  const baselines = group("perf-notes");
+  const formal = group(
+    "perf-section",
+    heading("正式运行", null, null, "flask"),
+    group("perf-notes perf-scroll", runs, baselines),
+  );
+  const overview = panel(
     group("perf-name", backToList(), title, target, meta),
     row(status, controls),
-    goal,
+    group(
+      "perf-section perf-evaluation",
+      heading("目标评估"),
+      group("perf-text", node("span", "hint", "优化目标　"), goal),
+      group("perf-history perf-scroll", assessment, iterations),
+    ),
     phase,
     diagnostics,
     progress,
+    questions,
+    review,
+    formal,
   );
-  summary.classList.add("perf-summary");
-  const overview = group("perf-overview", summary, questions, review);
+  overview.classList.add("perf-overview");
   const messages = group("perf-stream");
   messages.tabIndex = 0;
   messages.setAttribute("role", "region");
@@ -912,11 +929,9 @@ async function detail(id) {
     group("field-label", guidanceLabel, pending),
     group("perf-message-input", guidance, send),
   );
-  const memory = memoryPanel(token);
+  const memory = memorySection(token);
   const artifacts = group("perf-notes");
   const proposals = group("perf-notes");
-  const runs = group("perf-notes");
-  const iterations = group("perf-notes");
   const iterationRows = new Map();
   let featuredRun;
   const filter = select([
@@ -1018,18 +1033,13 @@ async function detail(id) {
     composer,
   );
   log.classList.add("perf-records");
-  const baselines = group("perf-notes");
-  const changes = panel(
+  const changes = group(
+    "perf-section perf-changes",
     heading("优化方案与产物", null, null, "code"),
     group("perf-notes", proposals, artifacts),
   );
-  const formal = panel(
-    heading("正式运行", null, null, "flask"),
-    group("perf-notes", runs, baselines),
-  );
-  history.append(assessment, iterations);
-  const evaluation = panel(heading("目标评估", "Agent 根据正式复测数据判断是否达标。"), history);
-  const side = group("perf-side", evaluation, memory.card, changes, formal);
+  const side = panel(memory.head, memory.notes, changes);
+  side.classList.add("perf-side");
   view().replaceChildren(group("perf-work", overview, log, side));
   let cursor = 0,
     lastStatus,
@@ -1229,7 +1239,7 @@ async function detail(id) {
           : []),
       );
     } else {
-      assessment.replaceChildren(hint("暂无 Agent 评估结果。"));
+      assessment.replaceChildren(hint("暂无 Agent 评估结果。Agent 根据正式复测数据判断是否达标。"));
     }
     if (lastStatus === t.status && lastSessionLive === t.session_live) return;
     lastStatus = t.status;

@@ -5096,55 +5096,51 @@ main:has(#page-performance:not([hidden])) {
   gap: var(--ui-shell-gap);
   --ui-card-padding: clamp(14px, 1.4vw, 24px);
 }
-.perf-work .panel {
+.perf-work > .panel {
   margin: 0;
+  overflow: auto;
 }
-.perf-overview, .perf-records {
+.perf-records {
   display: flex;
   flex-direction: column;
-  min-inline-size: 0;
 }
 .perf-overview, .perf-side {
-  gap: var(--ui-space-4);
-}
-.perf-work > * {
-  overflow: auto;
-}
-.perf-review:empty, .perf-notes:empty {
-  display: none;
-}
-.perf-summary {
-  display: grid;
-  gap: var(--ui-space-4);
-}
-.perf-summary > .actions {
-  justify-content: space-between;
-}
-.perf-summary > .perf-text {
-  margin: 0;
-  max-block-size: 9rem;
-  overflow: auto;
-}
-.perf-side {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
 }
-/* Let the card headers keep their height and share remaining space between bodies. */
-.perf-side > .panel {
+.perf-overview {
+  gap: var(--ui-space-4);
+}
+.perf-review:empty, .perf-notes:empty {
+  display: none;
+}
+.perf-overview > .actions {
+  justify-content: space-between;
+}
+.perf-evaluation > .perf-text {
+  margin: 0 0 var(--ui-space-3);
+  max-block-size: 9rem;
+  overflow: auto;
+}
+.perf-history .perf-text {
+  margin: 0;
+}
+#performance-content .perf-section > .section-heading {
+  margin-block-end: var(--ui-space-2);
+}
+/* Keep both headings visible while long lists scroll independently. */
+.perf-changes {
   display: grid;
   grid-row: span 2;
   grid-template-rows: subgrid;
-  row-gap: 0;
+  margin-block-start: var(--ui-space-4);
 }
-.perf-side > .panel > :last-child {
+.perf-side > .perf-notes, .perf-changes > .perf-notes {
   min-block-size: var(--ui-height-md);
   overflow: auto;
 }
-.perf-side > .panel > .perf-history {
-  min-block-size: var(--leading-sm);
-}
-.perf-side > .panel > :last-child:has(details[open]) {
+.perf-side .perf-notes:has(details[open]) {
   min-block-size: min(10rem, 30dvh);
 }
 .perf-records > :not(.perf-stream) {
@@ -5221,9 +5217,20 @@ main:has(#page-performance:not([hidden])) {
   font-weight: var(--weight-semibold);
   box-shadow: inset 3px 0 var(--ui-primary);
 }
-.perf-progress {
+.perf-section, .perf-progress, .perf-overview > .perf-review {
   padding-block-start: var(--ui-space-4);
   border-block-start: 1px solid var(--ui-border-subtle);
+}
+@media (min-width: 1024px) and (max-height: 800px) {
+  .perf-overview {
+    gap: var(--ui-space-2);
+  }
+  .perf-overview > .perf-section {
+    padding-block-start: var(--ui-space-3);
+  }
+  .perf-phases span {
+    padding-block: var(--ui-space-1);
+  }
 }
 .perf-progress .actions {
   flex-wrap: wrap;
@@ -5371,7 +5378,7 @@ details[open] .perf-memory-preview {
   .perf-stream {
     overscroll-behavior: auto;
   }
-  .perf-side > .panel > :last-child {
+  .perf-side > .perf-notes, .perf-changes > .perf-notes {
     max-block-size: 40dvh;
   }
   .page-tabs { flex-wrap: wrap; }

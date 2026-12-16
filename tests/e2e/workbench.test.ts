@@ -172,6 +172,9 @@ test('shows the final performance report, preserves the trace and downloads Mark
     const task = journal.load(((await created.json()) as { id: string }).id);
     task.phase = 'review';
     task.status = 'succeeded';
+    task.iteration = 1;
+    journal.record(task, 'proposal', { hypothesis: '减少重复查找' });
+    journal.record(task, 'run', 'official-1');
     task.assessment = { iteration: 1, run_id: 'official-1', achieved: true, reason: '提升 6%' };
     task.final_report = '# 性能优化最终报告\n\n## 关键修改\n\n优化 cache.c <img src="x">';
     journal.save(task);
@@ -182,6 +185,11 @@ test('shows the final performance report, preserves the trace and downloads Mark
     const report = page.getByRole('region', { name: '性能优化最终报告' });
     await expect(report).toContainText('优化 cache.c');
     await expect(report.locator('img')).toHaveCount(0);
+    const panels = page.locator('.perf-work .panel');
+    await expect(panels).toHaveCount(3);
+    await expect(panels.first()).toContainText(/目标评估.*提升 5%.*提升 6%.*正式运行.*official-1/s);
+    await expect(panels.nth(1)).toContainText('工作记录');
+    await expect(panels.last()).toContainText(/Agent 记忆.*优化方案与产物.*减少重复查找/s);
     await page.getByRole('button', { name: '执行轨迹', exact: true }).click();
     await expect(report).toBeHidden();
     await page.getByRole('button', { name: '最终报告', exact: true }).click();
