@@ -4290,8 +4290,6 @@ main {
 #build-deploy-content {
   display: grid;
   gap: var(--ui-space-6);
-  max-inline-size: 64rem;
-  margin-inline: auto;
 }
 #build-deploy-content > .panel {
   margin-block-end: 0;
