@@ -5,11 +5,14 @@
  * guidance and assessment instructions.
  */
 
+import { REPORT_RULES, REPORT_TOOLS, REVIEW_RULES } from './report.js';
+
 export const TOOLS = [
   'get_task_context',
   'get_performance_data',
   'get_operation_status',
   'read_memory',
+  'read_task_history',
   'write_memory',
   'start_benchmark',
   'switch_system',
@@ -27,9 +30,11 @@ export const TOOLS = [
 
 export type ToolName = (typeof TOOLS)[number];
 
-export type Phase = 'collection' | 'analysis' | 'validation';
+export type Phase = 'collection' | 'analysis' | 'validation' | 'reporting' | 'review';
 
 export const GUIDANCE: Record<Phase, string> = {
+  reporting: REPORT_RULES,
+  review: REVIEW_RULES,
   collection:
     '测试方法见 method。调用 start_benchmark 采集 missing 中缺失的基线，' +
     'AutoBench 会自动调度各系统。建议在变更环境前先取得完整基线。',
@@ -53,11 +58,13 @@ export const GUIDANCE: Record<Phase, string> = {
 export const ASSESSMENT =
   'pending_assessment 是待评估的正式复测运行 ID。用 get_performance_data 读取本轮目标系统' +
   '数据（current=true）和所需的基线（current=false），根据 goal 和最新人工指导判断。' +
-  '调用 submit_assessment 提交该 run_id、是否达标 achieved 和包含实测数据的判断依据 reason。';
+  '调用 submit_assessment 提交该 run_id、是否达标 achieved 和包含实测数据的判断依据 reason。' +
+  '达标时必须同时填写 change_summary，交代跨轮次最终保留的源码文件、函数、配置、修改前后逻辑及部署状态。' +
+  '无修改时明确说明。达标后在当前会话调用 submit_final_report 提交报告，等待用户反馈。';
 
 export interface PhaseContext {
   phase: Phase;
-  phase_tools: readonly ToolName[];
+  phase_tools: readonly ToolName[] | typeof REPORT_TOOLS;
   phase_guidance: string;
 }
 
@@ -65,7 +72,7 @@ export interface PhaseContext {
 export function phaseContext(phase: Phase, pending = false): PhaseContext {
   return {
     phase,
-    phase_tools: TOOLS,
+    phase_tools: phase === 'reporting' || phase === 'review' ? REPORT_TOOLS : TOOLS,
     phase_guidance: pending ? ASSESSMENT : GUIDANCE[phase],
   };
 }

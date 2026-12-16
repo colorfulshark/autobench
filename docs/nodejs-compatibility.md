@@ -106,7 +106,7 @@ TypeScript: 字段类型错误）。配置的使用场景不受影响。
   `POST /api/runs`、`POST /api/runs/merge`、`POST /api/runs/{id}/{rename,delete,start,resume,pause,stop}`
 - 构建部署：`GET /api/build-deploy`、`POST /api/build-deploy/{load,save,probe,run,recover,cancel,workspace-key}`、
   `GET /api/build-deploy/log/{operation_id}/{phase}`
-- 性能工程：`/api/performance/*`（settings、project、tasks、records、artifacts、messages、answers、action）
+- 性能工程：`/api/performance/*`（settings、project、tasks、records、artifacts、report、messages、answers、action）
 
 ## 性能工程
 
@@ -116,7 +116,7 @@ TypeScript: 字段类型错误）。配置的使用场景不受影响。
 | Profile | `sdk-preset` + patch YAML | 同左 | ✅ |
 | 权限 | `danger-full-access` | 同左 | ✅ |
 | Agent Preset | `standard` | 同左 | ✅ |
-| MCP 工具 | 17 个 FastMCP 工具 | 17 个官方 SDK 工具（name/description/schema 逐字一致） | ✅ |
+| MCP 工具 | 17 个 FastMCP 工具 | 同一会话提供 20 个工具，按阶段限制调用。达标评估新增 `change_summary`，新增 `read_task_history`、`submit_final_report` 和 `continue_optimization` 支持报告与后续反馈 | ✅ |
 | 任务库 | `performance/tasks.sqlite3` | schema 逐字一致 | ✅ |
 | 记忆/诊断/实验/目标 | 各自模块 | 逐项迁移 | ✅ |
 | request_id 幂等 | `operation.origin IS NULL` 去重 | 同左 | ✅ |

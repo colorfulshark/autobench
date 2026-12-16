@@ -25,6 +25,7 @@ import {
   runtimeVersion,
 } from '../../src/performance/harness/index.js';
 import type { RunResult } from '../../src/performance/harness/index.js';
+import { TOOL_NAMES } from '../../src/performance/mcp/tools.js';
 import packageJson from '../../package.json' with { type: 'json' };
 import { startFakeModel, type FakeModelServer } from '../helpers/performance-fixtures.js';
 
@@ -114,7 +115,7 @@ describe('real dsh runtime', () => {
     }
   }, 120_000);
 
-  it('mounts all 17 MCP tools when a controller socket exists', async () => {
+  it('mounts all MCP tools when a controller socket exists', async () => {
     const socketPath = path.join(work, 'controller.sock');
     const calls: Array<[string, Record<string, unknown>]> = [];
     const server = await PrivateSocketServer.listen(socketPath, async (name, params) => {
@@ -137,7 +138,7 @@ describe('real dsh runtime', () => {
         .filter((name) => name.startsWith('mcp__autobench__'))
         .map((name) => name.replace('mcp__autobench__', ''))
         .sort();
-      expect(names).toHaveLength(17);
+      expect(names).toEqual([...TOOL_NAMES].sort());
       // The model never ran, so no tool call reached the controller.
       expect(calls).toEqual([]);
       expect(harness.transport.stderr().join('\n')).not.toContain(
@@ -146,6 +147,57 @@ describe('real dsh runtime', () => {
     } finally {
       await harness.close();
       await server.close();
+    }
+  }, 120_000);
+
+  it('submits a report and takes another turn in the same full dsh session', async () => {
+    const local = await startFakeModel('report');
+    const calls: unknown[] = [];
+    try {
+      const model = {
+        model: 'deepseek-v4-flash',
+        base_url: local.url,
+        api_key: 'fake-test-key',
+      };
+      const open = (resume: boolean) =>
+        openSession(model, work, 'integration-report', {
+          resume,
+          dispatch: async (name, params) => {
+            calls.push({ name, params });
+            return { phase: 'review' };
+          },
+        });
+      const session = await open(false);
+      try {
+        expect(await session.run('撰写报告')).toBe('OK');
+        const tools = local.requests[0]!.body.tools as { name: string }[];
+        const names = tools.map((tool) => tool.name);
+        expect(names).toContain('mcp__autobench__continue_optimization');
+        expect(names).toContain('mcp__autobench__start_benchmark');
+        expect(names).toContain('bash');
+        expect(await session.run('请解释关键修改')).toBe('OK');
+        expect(JSON.stringify(local.requests.at(-1)?.body.messages)).toContain('撰写报告');
+        expect(calls).toMatchObject([
+          {
+            name: 'submit_final_report',
+            params: { run_id: 'official-1', changes: '优化查找路径' },
+          },
+        ]);
+      } finally {
+        await session.close();
+      }
+      // A Web service restart releases the runtime but preserves its session log.
+      const restored = await open(true);
+      try {
+        expect(await restored.run('再说明一下回退步骤')).toBe('OK');
+        const history = JSON.stringify(local.requests.at(-1)?.body.messages);
+        expect(history).toContain('优化查找路径');
+        expect(history).toContain('请解释关键修改');
+      } finally {
+        await restored.close();
+      }
+    } finally {
+      await local.close();
     }
   }, 120_000);
 

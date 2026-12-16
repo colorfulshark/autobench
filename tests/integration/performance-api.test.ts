@@ -12,6 +12,7 @@ import { mkdtemp, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { loadConfig } from '../../src/core/config/index.js';
 import { makeTarArchive } from '../helpers/config-fixtures.js';
 import { buildApp, type AppContext } from '../../src/server/app.js';
 import { revisionOf } from '../../src/server/services/config-files.js';
@@ -250,6 +251,29 @@ describe('task lifecycle', () => {
     target: TARGET,
     benchmark: 'ub',
     goal: '比对照提升 5%',
+  });
+
+  it('serves only an existing task report as a Markdown download', async () => {
+    const journal = new Journal(stateDir);
+    const task = journal.new(
+      { ...project(), systems: SYSTEMS, target: TARGET, benchmark: 'ub', goal: '复测' },
+      'digest',
+    );
+    const get = (suffix: string) =>
+      context.server.inject({
+        method: 'GET',
+        url: `${API}/tasks/${task.id}${suffix}?state_dir=${encodeURIComponent(stateDir)}`,
+      });
+    expect((await get('/report')).statusCode).toBe(404);
+    task.phase = 'reporting';
+    task.status = 'succeeded';
+    task.final_report = '# 最终报告\n\n## 关键修改\n\n保留缓存';
+    journal.save(task);
+    expect((await get('')).json<{ final_report: string }>().final_report).toBe(task.final_report);
+    const response = await get('/report');
+    expect(response.headers['content-type']).toContain('text/markdown');
+    expect(response.headers['content-disposition']).toContain(`autobench-${task.id}.md`);
+    expect(response.body).toBe(task.final_report);
   });
 
   it('creates a pending task with the public projection', async () => {
@@ -639,7 +663,7 @@ describe('messages and answers', () => {
     });
     expect(blank.statusCode).toBe(409);
     expect(blank.json().detail).toBe('任务已结束或消息为空');
-    task.status = 'succeeded';
+    task.status = 'stopped';
     journal.save(task);
     const rejected = await inject({
       method: 'POST',
@@ -648,6 +672,235 @@ describe('messages and answers', () => {
     });
     expect(rejected.statusCode).toBe(409);
     expect(rejected.json().detail).toBe('任务已结束或消息为空');
+  });
+
+  it('resumes the original task key once and keeps the feedback conversation open', async () => {
+    const db = new Journal(stateDir);
+    const created = (
+      await inject({
+        method: 'POST',
+        url: `${API}/tasks`,
+        payload: {
+          ...project(),
+          systems: SYSTEMS,
+          target: TARGET,
+          benchmark: 'ub',
+          goal: '提升 5%',
+        },
+      })
+    ).json();
+    const task = db.load(String(created.id));
+    task.status = 'succeeded';
+    task.session = true;
+    task.phase = 'review';
+    task.assessment = { iteration: 1, run_id: 'official', achieved: true, reason: '提升 6%' };
+    task.final_report = '# 报告\n优化读取路径';
+    task.current = { run_id: 'official', scores: [{ mean: 106 }] };
+    db.save(task);
+    const url = (suffix = '') =>
+      `${API}/tasks/${task.id}${suffix}?state_dir=${encodeURIComponent(stateDir)}`;
+    const send = (text: string) =>
+      inject({ method: 'POST', url: url('/messages'), payload: { text } });
+    const detail = async () => (await inject({ method: 'GET', url: url() })).json();
+    const previous = runtime.deps.sessionFactory;
+    const prompts: string[] = [];
+    const queries: unknown[] = [];
+    const sessions = runtime.deps.sessions.length;
+    const secret = db.settings().api_key;
+    try {
+      runtime.deps.sessionFactory = fakeSession([
+        async (prompt, opts) => {
+          prompts.push(prompt);
+          queries.push(
+            await opts.dispatch!('get_performance_data', { system: TARGET, current: true }),
+          );
+          queries.push(await opts.dispatch!('ssh_exec', {}));
+          return '修改了缓存 ' + secret;
+        },
+        async (prompt) => {
+          prompts.push(prompt);
+          throw new Error('服务中断 ' + secret);
+        },
+        async (prompt, opts) => {
+          prompts.push(prompt);
+          await opts.dispatch!('submit_final_report', {
+            run_id: 'official',
+            summary: '新报告',
+            changes: '修改缓存',
+            performance: '提升 6%',
+            bottleneck: '重复读取',
+            iterations: '一轮',
+            deliverables: '已部署',
+            rollback: '回滚配置',
+          });
+          return '已更新';
+        },
+      ]);
+      for (const message of ['优化了什么？' + secret, '还有呢？', '请修订报告']) {
+        const sent = await send(message);
+        expect(sent.statusCode).toBe(200);
+        await waitFor(() => {
+          const current = db.load(task.id);
+          return current.status === 'succeeded' && current.handled === sent.json().seq;
+        });
+        if (prompts.length === 2) expect((await detail()).error).toContain('回复未完成');
+      }
+      expect(prompts[0]).toContain('优化读取路径');
+      expect(prompts[0]).not.toContain(secret);
+      expect(queries[0]).toMatchObject({ run_id: 'official' });
+      expect(queries[1]).toHaveProperty('error');
+      expect(runtime.deps.sessions.length).toBe(sessions + 1);
+      expect(runtime.deps.sessions.at(-1)?.resume).toBe(true);
+      const result = await detail();
+      expect(result).toMatchObject({ status: 'succeeded', session_live: true, error: '' });
+      expect(result.final_report).toContain('新报告');
+      expect(JSON.stringify(db.records(task.id))).not.toContain(secret);
+    } finally {
+      await inject({ method: 'POST', url: url('/stop'), payload: {} });
+      runtime.deps.sessionFactory = previous;
+    }
+  });
+
+  it('keeps the old report through a stale confirmation, then binds only the approved settings and retests', async () => {
+    const db = new Journal(stateDir);
+    const file = path.join(workspace, 'changed.yaml');
+    const original = (await configText()) + '\n    tests: [fsbuffer]\n    args: ["-c", "256"]';
+    const changed = (await configText()) + '\n    tests: [fsbuffer, fstime, fsdisk]';
+    await writeFile(file, original);
+    const created = await inject({
+      method: 'POST',
+      url: API + '/tasks',
+      payload: {
+        path: file,
+        revision: revisionOf(original),
+        systems: SYSTEMS,
+        target: TARGET,
+        benchmark: 'ub',
+        goal: '提升 5%',
+        initial: '2026-02-02_00-00-00',
+      },
+    });
+    expect(created.statusCode).toBe(201);
+    const task = db.load(String(created.json().id));
+    task.status = 'succeeded';
+    task.session = true;
+    task.phase = 'validation';
+    task.iteration = 1;
+    // Existing tasks have a frozen official run but no public configuration snapshot.
+    delete task.configuration;
+    const run = runtime.deps.createRun(await loadConfig(file));
+    await runtime.deps.executeRun(run, stateDir);
+    task.assessment = { iteration: 1, run_id: run, achieved: true, reason: '提升 6%' };
+    task.final_report = '# 旧报告';
+    task.current = { run_id: run, scores: [{ mean: 106 }] };
+    task.baseline = { [TARGET]: { run_id: 'old-baseline' } };
+    db.save(task, 'agent', task.final_report);
+    const url = (suffix = '') =>
+      API + '/tasks/' + task.id + suffix + '?state_dir=' + encodeURIComponent(stateDir);
+    const send = async (text: string) => {
+      const response = await inject({ method: 'POST', url: url('/messages'), payload: { text } });
+      expect(response.statusCode).toBe(200);
+    };
+    const approve = async (beforeConfirm?: () => Promise<void>) => {
+      await waitFor(() => db.records(task.id, { kind: 'question' }).length > confirmations);
+      confirmations++;
+      const detail = await inject({ method: 'GET', url: url() });
+      const { question } = detail.json<{
+        question: { id: string; questions: { detail: string; id: string }[] };
+      }>();
+      expect(question.questions[0]!.detail).toContain('fsbuffer → fsbuffer、fstime、fsdisk');
+      expect(question.questions[0]!.detail).toContain('-c 256 → 无');
+      expect(db.load(task.id).final_report).toBe('# 旧报告');
+      expect(runtime.actionsInputs).toHaveLength(actionCount);
+      if (beforeConfirm) await beforeConfirm();
+      const response = await inject({
+        method: 'POST',
+        url: url('/answers'),
+        payload: {
+          request_id: question.id,
+          answers: [{ id: question.questions[0]!.id, selected: ['采用新配置并重新采集基线'] }],
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      const replay = await inject({
+        method: 'POST',
+        url: url('/answers'),
+        payload: {
+          request_id: question.id,
+          answers: [{ id: question.questions[0]!.id, selected: ['采用新配置并重新采集基线'] }],
+        },
+      });
+      expect(replay.statusCode).not.toBe(200);
+    };
+    let confirmations = 0;
+    const actionCount = runtime.actionsInputs.length;
+    const runCount = runtime.deps.createRunCalls.length;
+    const sessions = runtime.deps.sessions.length;
+    const previous = runtime.deps.sessionFactory;
+    const results: unknown[] = [];
+    try {
+      runtime.deps.sessionFactory = fakeSession([
+        async (_prompt, opts) => {
+          results.push(await opts.dispatch!('get_benchmark_method', {}));
+          return '使用了 fsbuffer。';
+        },
+        async (_prompt, opts) => {
+          results.push(await opts.dispatch!('continue_optimization', { reason: '补充两项测试' }));
+          return '等待确认。';
+        },
+        async (_prompt, opts) => {
+          const dispatch = opts.dispatch!;
+          results.push(await dispatch('continue_optimization', { reason: '补充两项测试' }));
+          results.push(await dispatch('get_performance_data', { system: TARGET, current: true }));
+          results.push(await dispatch('start_benchmark', { request_id: 'new-baseline' }));
+          results.push(await dispatch('start_benchmark', { request_id: 'new-retest' }));
+          return 'BLOCKED: 测试结束';
+        },
+      ]);
+      await writeFile(file, 'broken: [');
+      await send('当时用的什么参数？');
+      await waitFor(() => db.load(task.id).status === 'succeeded');
+      expect(results[0]).toMatchObject({ historical: true, method: { 运行参数: '-c 256' } });
+      await writeFile(file, changed);
+      await send('补充两项测试，继续优化');
+      await approve(() => writeFile(file, changed + '\n# changed again'));
+      await waitFor(() => db.load(task.id).status === 'succeeded');
+      expect(results[1]).toHaveProperty('error', expect.stringContaining('确认期间配置再次变化'));
+      expect(db.load(task.id).spec.revision).toBe(revisionOf(original));
+      expect(runtime.deps.createRunCalls).toHaveLength(runCount);
+      await send('请再试一次');
+      await approve();
+      await waitFor(() => db.load(task.id).status === 'blocked');
+      expect(results[2]).toMatchObject({
+        phase: 'collection',
+        baseline: {},
+        missing: SYSTEMS,
+        assessment: null,
+      });
+      expect(results[3]).toHaveProperty('error');
+      expect(runtime.deps.sessions).toHaveLength(sessions + 1);
+      expect(runtime.actionsInputs).toHaveLength(actionCount + 1);
+      expect(runtime.deps.createRunCalls).toHaveLength(runCount + 2);
+      expect(runtime.deps.createRunCalls.at(-2)?.benchmarks[0]?.tests).toEqual([
+        'fsbuffer',
+        'fstime',
+        'fsdisk',
+      ]);
+      const updated = db.load(task.id);
+      expect(updated.spec.initial).toBeNull();
+      expect(updated.spec.revision).toBe(revisionOf(changed + '\n# changed again'));
+      expect(updated.final_report).toBeUndefined();
+      expect(updated.iteration).toBe(2);
+      expect(updated.configuration_from_iteration).toBe(2);
+      expect(updated.baseline[TARGET]).toMatchObject({
+        run_id: (results[4] as { run_id: string }).run_id,
+      });
+      expect(updated.pending_assessment).toEqual((results[5] as { run_id: string }).run_id);
+      expect(db.records(task.id, { kind: 'agent' })[0]?.body).toBe('# 旧报告');
+    } finally {
+      await inject({ method: 'POST', url: url('/stop'), payload: {} });
+      runtime.deps.sessionFactory = previous;
+    }
   });
 
   it('rejects answers when the task is not running', async () => {

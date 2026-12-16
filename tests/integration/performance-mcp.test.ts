@@ -127,7 +127,7 @@ describe('AutoBench MCP server', () => {
     await rm(work, { recursive: true, force: true });
   });
 
-  it('lists exactly the 17 MCP tools with identical descriptions', async () => {
+  it('lists exactly the 20 MCP tools with identical descriptions', async () => {
     const { client, transport } = await connect(controller.socketPath);
     try {
       const listing = await client.listTools();
@@ -231,7 +231,7 @@ describe('AutoBench MCP server', () => {
   });
 
   it('preserves every published tool name, description and schema', async () => {
-    expect(reference).toHaveLength(17);
+    expect(reference).toHaveLength(20);
     const { client, transport } = await connect(controller.socketPath);
     try {
       const listing = await client.listTools();

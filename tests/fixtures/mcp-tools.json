@@ -50,7 +50,7 @@
   },
   {
     "name": "submit_assessment",
-    "description": "Judge the pending official retest against the user's goal. Cite scores and explain the decision.",
+    "description": "Judge the pending official retest against the user's goal. Cite scores and explain the decision. When achieved, change_summary is required. Describe retained code and configuration changes across all iterations, or explicitly state none. When achieved, submit the report in this same session.",
     "schema": {
       "properties": {
         "run_id": {
@@ -64,6 +64,18 @@
         "reason": {
           "title": "Reason",
           "type": "string"
+        },
+        "change_summary": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retained changes"
         }
       },
       "required": ["run_id", "achieved", "reason"],
@@ -564,6 +576,92 @@
       "required": ["evidence", "hypothesis", "changes", "benefit", "risks", "verification"],
       "title": "submit_proposalArguments",
       "type": "object"
+    }
+  },
+  {
+    "name": "read_task_history",
+    "description": "Read up to 12 task records by kind. Use the last seq as after. Iterations include assessed changes, tool records include source edit paths. Long bodies are abbreviated.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["iteration", "tool", "result", "agent", "artifact", "message"]
+        },
+        "after": {
+          "default": 0,
+          "title": "After",
+          "type": "integer"
+        }
+      },
+      "required": ["kind"],
+      "title": "read_task_historyArguments"
+    }
+  },
+  {
+    "name": "submit_final_report",
+    "description": "Submit or revise all seven sections in Chinese for the achieved official run. Explain retained changes and their mechanism. State any evidence gaps explicitly.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "run_id": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string",
+          "description": "优化结论"
+        },
+        "changes": {
+          "type": "string",
+          "description": "关键修改"
+        },
+        "performance": {
+          "type": "string",
+          "description": "性能对比"
+        },
+        "bottleneck": {
+          "type": "string",
+          "description": "瓶颈分析"
+        },
+        "iterations": {
+          "type": "string",
+          "description": "优化历程"
+        },
+        "deliverables": {
+          "type": "string",
+          "description": "最终交付物"
+        },
+        "rollback": {
+          "type": "string",
+          "description": "风险与回退"
+        }
+      },
+      "required": [
+        "run_id",
+        "summary",
+        "changes",
+        "performance",
+        "bottleneck",
+        "iterations",
+        "deliverables",
+        "rollback"
+      ],
+      "title": "submit_final_reportArguments"
+    }
+  },
+  {
+    "name": "continue_optimization",
+    "description": "Return to analysis when new user feedback calls for further optimization or retesting. Do not call for questions or report edits. Explain the updated target or unresolved issue.",
+    "schema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": ["reason"],
+      "title": "continue_optimizationArguments"
     }
   }
 ]

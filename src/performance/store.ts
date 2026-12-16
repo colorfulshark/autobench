@@ -13,12 +13,13 @@ import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { AutoBenchError, ConfigFileConflict, ConfigurationFieldError } from '../shared/errors.js';
 import { acquireFileLock, privateDir, type FileLock } from '../core/storage/locks.js';
+import type { ConfigurationSummary } from './configuration.js';
 import { Memory, type MemoryRecord } from './memory.js';
 
-/** Task statuses owned by a live controller. */
+/** Controller work in progress, excluding idle conversations. */
 export const ACTIVE = new Set(['running', 'pausing', 'stopping']);
 
-/** Task statuses that need no further controller work. */
+/** No automatic work remains. A succeeded task still accepts user feedback. */
 export const CLOSED = new Set(['succeeded', 'stopped', 'failed']);
 
 /** Statuses in which the task's local data may be removed. */
@@ -312,6 +313,11 @@ export interface TaskRecord {
   operation: Record<string, unknown> | null;
   pending_assessment: string | null;
   assessment: Record<string, unknown> | null;
+  configuration?: ConfigurationSummary;
+  final_report?: string;
+  /** Last guidance covered by the current assessment, report or completed reply. */
+  review_after?: number;
+  report_revision?: number;
   proposal: Record<string, unknown> | null;
   changes: Array<Record<string, unknown>>;
   harness_profile?: string;
@@ -502,11 +508,12 @@ export class Journal {
     );
   }
 
-  new(spec: TaskSpecLike, digest: string): TaskRecord {
+  new(spec: TaskSpecLike, digest: string, configuration?: ConfigurationSummary): TaskRecord {
     const task: TaskRecord = {
       id: randomUUID().replace(/-/g, ''),
       spec: taskSpecDump(spec),
       digest,
+      ...(configuration ? { configuration } : {}),
       created: nowSeconds(),
       status: 'pending',
       phase: 'collection',
@@ -537,6 +544,9 @@ export class Journal {
     ) as { data: string } | undefined;
     if (row === undefined) throw new JournalNotFoundError('未找到优化任务');
     const task = JSON.parse(row.data) as TaskRecord;
+    // Treat an existing unversioned report as the first edition, even if the
+    // next user request returns to analysis and clears the current report.
+    if (task.final_report) task.report_revision ??= 1;
     // Previous versions stored parsed conditions and automatically scored each run.
     if ('conditions' in task.spec) {
       delete task.spec.conditions;

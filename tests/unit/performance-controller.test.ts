@@ -8,7 +8,7 @@
  * layer live in `tests/helpers/performance-api-fixtures.ts`.
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Store } from '../../src/core/storage/store.js';
 import {
   Controller,
@@ -151,6 +151,7 @@ describe('operation detach rules', () => {
       'get_performance_data',
       'get_task_context',
       'read_memory',
+      'read_task_history',
     ]);
     expect(QUERY_PARAMS.get_task_context).toEqual([]);
     expect(QUERY_PARAMS.get_performance_data).toEqual(['system', 'current', 'offset']);
@@ -617,13 +618,21 @@ describe('benchmark and assessment flow', () => {
     expect(
       await controller.dispatch('get_performance_data', { system: TARGET, current: true }),
     ).toBeTruthy();
-    const accepted = (await controller.dispatch('submit_assessment', {
-      run_id: runId,
-      achieved: true,
-      reason: '单并发综合分提升 6%',
-    })) as Record<string, unknown>;
-    expect(accepted.status).toBe('succeeded');
-    expect(fixture.journal.load(fixture.task.id).status).toBe('succeeded');
+    const assessment = { run_id: runId, achieved: true, reason: '单并发综合分提升 6%' };
+    expect(await controller.dispatch('submit_assessment', assessment)).toHaveProperty(
+      'error',
+      expect.stringContaining('change_summary'),
+    );
+    const accepted = await controller.dispatch('submit_assessment', {
+      ...assessment,
+      change_summary: '保留缓存修改',
+    });
+    expect(accepted).toMatchObject({ status: 'running', phase: 'reporting' });
+    expect(fixture.journal.load(fixture.task.id)).toMatchObject({
+      status: 'running',
+      phase: 'reporting',
+      pending_assessment: null,
+    });
   });
 
   it('returns the phase context and memory summary for an unsuccessful assessment', async () => {
@@ -907,6 +916,250 @@ describe('native tool audit and questions', () => {
     expect(() => controller.respond('r', [{ id: 'q', selected: ['cycles'] }])).toThrow();
     const memory = fixture.journal.memory(fixture.task.id).search({ category: '人工问答' });
     expect(memory).toHaveLength(1);
+  });
+});
+
+describe('final report', () => {
+  const fields = {
+    summary: '达到 5% 目标',
+    changes: '优化 cache.c 中的查找路径',
+    performance: '单并发综合分从 100 提升至 106',
+    bottleneck: '重复查找',
+    iterations: '撤销临时实验后复测',
+    deliverables: '已部署',
+    rollback: '恢复旧版本',
+  };
+
+  async function achieve(controller: Controller) {
+    await controller.dispatch('start_benchmark', { request_id: 'baseline' });
+    const retest = (await controller.dispatch('start_benchmark', { request_id: 'retest' })) as {
+      run_id: string;
+    };
+    await controller.dispatch('get_performance_data', { system: TARGET, current: true });
+    await controller.dispatch('submit_assessment', {
+      run_id: retest.run_id,
+      achieved: true,
+      reason: '提高 6%',
+      change_summary: '修改 cache.c',
+    });
+    return retest.run_id;
+  }
+
+  it('parks the same session, answers, revises and optimizes again without idle prompts', async () => {
+    const { controller, deps, journal, task } = await controllerFixture();
+    let closed = 0;
+    const prompts: string[] = [];
+    let id = '';
+    const results: unknown[] = [];
+    deps.sessionFactory = (options) => ({
+      key: task.id,
+      async run(prompt) {
+        prompts.push(prompt);
+        const dispatch = options.dispatch!;
+        switch (prompts.length) {
+          case 1:
+            id = await achieve(controller);
+            return '已达标，整理报告。';
+          case 2:
+            results.push(await dispatch('continue_optimization', { reason: '无新消息' }));
+            results.push(
+              await dispatch('submit_final_report', {
+                run_id: id,
+                ...fields,
+                rollback: '恢复 ' + SECRET,
+              }),
+            );
+            results.push(await dispatch('submit_final_report', { run_id: id, ...fields }));
+            return '报告已保存。';
+          case 3:
+            return '缓存减少了重复查找。';
+          case 4:
+            results.push(
+              await dispatch('submit_final_report', {
+                run_id: id,
+                ...fields,
+                changes: '新版修改说明',
+              }),
+            );
+            return '报告已修订。';
+          case 5: {
+            results.push(await dispatch('continue_optimization', { reason: '还需验证多并发' }));
+            return '继续分析。';
+          }
+          case 6: {
+            const run = (await dispatch('start_benchmark', { request_id: 'retest-two' })) as {
+              run_id: string;
+            };
+            await dispatch('get_performance_data', { system: TARGET, current: true });
+            await dispatch('submit_assessment', {
+              run_id: run.run_id,
+              achieved: true,
+              reason: '多并发也达标',
+              change_summary: '修改缓存',
+            });
+            results.push(
+              await dispatch('submit_final_report', {
+                run_id: run.run_id,
+                ...fields,
+                summary: '多并发达标',
+              }),
+            );
+            return '已复测。';
+          }
+          default:
+            return 'BLOCKED: 不应自动调用模型';
+        }
+      },
+      async close() {
+        closed++;
+      },
+    });
+    const feedback = async (text: string) => {
+      const seq = journal.record(task, 'message', text);
+      controller.notifyGuidance();
+      await waitFor(() => task.status === 'succeeded' && task.handled === seq);
+    };
+    await controller.begin();
+    try {
+      await waitFor(() => task.status === 'succeeded');
+      expect(prompts).toHaveLength(2);
+      expect(prompts[1]).toContain('修改 cache.c');
+      expect(results[0]).toHaveProperty('error');
+      expect(results[1]).toMatchObject({ phase: 'review' });
+      expect(results[2]).toHaveProperty('error');
+      expect(task.final_report).toContain('[已隐藏]');
+      expect(task.final_report).not.toContain(SECRET);
+      const first = task.final_report;
+      await feedback('为什么修改缓存？');
+      expect(task.final_report).toEqual(first);
+      await feedback('重写报告，补充作用机制');
+      expect(task.final_report).toContain('新版修改说明');
+      expect(deps.createRunCalls).toHaveLength(2);
+      expect(task.report_revision).toBe(2);
+      await feedback('还需验证多并发，请继续优化');
+      expect(results[4]).toMatchObject({ phase: 'analysis', assessment: null });
+      expect(task.iteration).toBe(2);
+      expect(deps.createRunCalls).toHaveLength(3);
+      expect(task.report_revision).toBe(3);
+      expect(task.final_report).toContain('多并发达标');
+      expect(journal.records(task.id, { kind: 'agent' }).map((r) => r.body)).toContain(first);
+      expect(prompts).toHaveLength(6);
+      expect(deps.sessions).toHaveLength(1);
+      expect(closed).toBe(0);
+    } finally {
+      controller.request('stop');
+      await controller.job;
+    }
+    expect(closed).toBe(1);
+  });
+
+  it('restricts tools, pages recorded edits and rejects mismatched or incomplete reports', async () => {
+    const { controller, task, deps } = await controllerFixture();
+    expect(await controller.dispatch('submit_final_report', fields)).toHaveProperty('error');
+    controller.nativeTool('s', {
+      type: 'tool/call',
+      data: { name: 'edit', arguments: { path: 'cache.c' } },
+    });
+    const id = await achieve(controller);
+    for (const name of [
+      'start_benchmark',
+      'build_deploy',
+      'submit_assessment',
+      'apply_configuration',
+      'write_memory',
+      'ssh_exec',
+      'switch_system',
+    ]) {
+      expect(await controller.dispatch(name, {})).toHaveProperty(
+        'error',
+        expect.stringContaining('报告阶段'),
+      );
+    }
+    expect(deps.createRunCalls).toHaveLength(2);
+    const rows = (await controller.dispatch('read_task_history', { kind: 'tool' })) as RecordRow[];
+    expect(rows[0]?.body).toMatchObject({ params: { path: 'cache.c' } });
+    expect(
+      await controller.dispatch('read_task_history', { kind: 'tool', after: rows.at(-1)?.seq }),
+    ).toEqual([]);
+    expect(await controller.dispatch('read_task_history', { kind: 'prompt' })).toHaveProperty(
+      'error',
+    );
+    expect(
+      await controller.dispatch('submit_final_report', { ...fields, run_id: 'other' }),
+    ).toHaveProperty('error');
+    expect(
+      await controller.dispatch('submit_final_report', { ...fields, run_id: id, changes: ' ' }),
+    ).toHaveProperty('error');
+    expect(task.status).toBe('running');
+    expect(task.final_report).toBeUndefined();
+  });
+
+  it('keeps all iterations, accepts late guidance and retries failed report persistence', async () => {
+    const { controller, journal, task } = await controllerFixture();
+    await controller.dispatch('start_benchmark', { request_id: 'baseline' });
+    const first = (await controller.dispatch('start_benchmark', { request_id: 'first' })) as {
+      run_id: string;
+    };
+    await controller.dispatch('get_performance_data', { system: TARGET, current: true });
+    await controller.dispatch('submit_assessment', {
+      run_id: first.run_id,
+      achieved: false,
+      reason: '未达标，撤销预读修改',
+    });
+    const id = await achieve(controller);
+    expect(controller.context().recent_iterations).toMatchObject([
+      { iteration: 1, body: { achieved: false, reason: '未达标，撤销预读修改' } },
+      { iteration: 2, body: { achieved: true, change_summary: '修改 cache.c' } },
+    ]);
+    const submit = () => controller.dispatch('submit_final_report', { ...fields, run_id: id });
+    journal.record(task, 'message', '请补充恢复方法');
+    expect(await submit()).toHaveProperty('error', expect.stringContaining('人工指导'));
+    expect(await controller.dispatch('get_task_context', {})).toMatchObject({
+      new_guidance: ['请补充恢复方法'],
+    });
+    controller.received();
+    const save = vi.spyOn(journal, 'save').mockImplementationOnce(() => {
+      throw new Error('写入失败');
+    });
+    expect(await submit()).toHaveProperty('error', '写入失败');
+    save.mockRestore();
+    expect(task.status).toBe('running');
+    expect(task.final_report).toBeUndefined();
+    expect(await submit()).toMatchObject({ phase: 'review' });
+    expect(journal.load(task.id).final_report).toContain('第 2 轮');
+  });
+
+  it('resumes the same session after reporting was interrupted', async () => {
+    const fixture = await controllerFixture();
+    const { controller, task, deps, journal } = fixture;
+    controller.prompt([]);
+    const id = await achieve(controller);
+    deps.sessionFactory = fakeSession([() => new Promise<string>(() => undefined)]);
+    await controller.begin();
+    await waitFor(() => deps.sessions.length === 1);
+    controller.request('pause');
+    await controller.job;
+    expect(task.status).toBe('paused');
+    deps.sessionFactory = fakeSession(['完成', '完成']);
+    const retry = fixture.reopen();
+    await retry.begin();
+    await retry.job;
+    expect(retry.t.status).toBe('blocked');
+    expect(retry.t.error).toContain('未提交完整');
+    deps.sessionFactory = fakeSession([
+      async (_, options) => {
+        await options.dispatch!('submit_final_report', { ...fields, run_id: id });
+        return '已提交';
+      },
+    ]);
+    const resume = fixture.reopen();
+    await resume.begin();
+    await waitFor(() => resume.t.status === 'succeeded');
+    await resume.cancel();
+    await resume.job;
+    expect(journal.load(task.id).status).toBe('succeeded');
+    expect(deps.sessions.every((s) => s.resume)).toBe(true);
+    expect(deps.createRunCalls).toHaveLength(2);
   });
 });
 

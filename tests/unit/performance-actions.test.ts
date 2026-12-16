@@ -58,12 +58,13 @@ import { performanceFixture, SYSTEMS, TARGET } from '../helpers/performance-data
 const run = promisify(execFile);
 
 describe('tool policy', () => {
-  it('exposes exactly the 17 Python tools', () => {
+  it('exposes the optimization phase tools', () => {
     expect([...TOOLS]).toEqual([
       'get_task_context',
       'get_performance_data',
       'get_operation_status',
       'read_memory',
+      'read_task_history',
       'write_memory',
       'start_benchmark',
       'switch_system',
@@ -78,7 +79,7 @@ describe('tool policy', () => {
       'apply_configuration',
       'submit_assessment',
     ]);
-    expect(new Set(TOOLS).size).toBe(17);
+    expect(new Set(TOOLS).size).toBe(18);
   });
 
   it('returns phase context with the assessment guidance while pending', () => {

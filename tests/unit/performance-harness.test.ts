@@ -403,7 +403,7 @@ describe('line framing', () => {
 });
 
 describe('MCP tool declarations', () => {
-  it('declares all 17 tools in the published order', () => {
+  it('declares all 20 tools in the published order', () => {
     expect(TOOL_NAMES).toEqual([
       'get_task_context',
       'get_performance_data',
@@ -422,6 +422,9 @@ describe('MCP tool declarations', () => {
       'read_memory',
       'write_memory',
       'submit_proposal',
+      'read_task_history',
+      'submit_final_report',
+      'continue_optimization',
     ]);
   });
 

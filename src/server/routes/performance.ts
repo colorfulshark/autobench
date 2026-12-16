@@ -27,7 +27,7 @@ import {
 } from '../../core/config/index.js';
 import { acquireFileLock, type FileLock } from '../../core/storage/locks.js';
 import { Store } from '../../core/storage/store.js';
-import { ConfigurationFieldError } from '../../shared/errors.js';
+import { ConfigurationFieldError, ConfigFileConflict } from '../../shared/errors.js';
 import { validateSoftwareList, softwareCommands, type SoftwareList } from '../../build/models.js';
 import type { AppContext } from '../app.js';
 import { HttpError, NotFoundError } from '../middleware/errors.js';
@@ -40,7 +40,9 @@ import {
   type ControllerDeps,
   type ControllerStore,
   type PerformanceTask,
+  type PrepareOptimization,
 } from '../../performance/controller.js';
+import { configurationDiff, configurationSummary } from '../../performance/configuration.js';
 import * as goals from '../../performance/goals.js';
 import type { GoalDeps } from '../../performance/goals.js';
 import * as diagnostics from '../../performance/diagnostics.js';
@@ -168,6 +170,65 @@ function isInside(child: string, parent: string): boolean {
   return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
 }
 
+function protectInputs(
+  parsed: Config,
+  software: SoftwareList,
+  secrets: string[],
+  protectedPaths: Set<string>,
+) {
+  const protect = (
+    ssh: {
+      client_keys?: string[];
+      password?: string | null;
+      proxy?: { password?: string | null } | null;
+    } | null,
+  ): void => {
+    if (!ssh) return;
+    for (const key of ssh.client_keys ?? []) protectedPaths.add(key);
+    if (ssh.password) secrets.push(ssh.password);
+    if (ssh.proxy?.password) secrets.push(ssh.proxy.password);
+  };
+  for (const builder of software.builders) protect(builder.ssh);
+  for (const machine of parsed.machines) {
+    protect(machine.ssh);
+    for (const system of machine.systems) {
+      protect({
+        client_keys: system.ssh.client_keys ?? machine.ssh.client_keys,
+        password: system.ssh.password === undefined ? machine.ssh.password : system.ssh.password,
+        proxy: system.ssh.proxy === undefined ? machine.ssh.proxy : system.ssh.proxy,
+      });
+      for (const [name, value] of Object.entries(system.env)) {
+        if (sensitiveEnv(name, value)) secrets.push(value);
+      }
+    }
+  }
+  for (const benchmark of parsed.benchmarks) {
+    for (const [name, value] of Object.entries(benchmark.env)) {
+      if (sensitiveEnv(name, value)) secrets.push(value);
+    }
+  }
+}
+
+/** Old tasks predate the public method snapshot. Use the last formal run when available. */
+function loadHistoricalSettings(db: Journal, task: PerformanceTask, secrets: string[]): void {
+  const runId = task.current?.run_id ?? task.assessment?.run_id;
+  if (typeof runId !== 'string' || !existsSync(path.join(db.state, 'state.sqlite3'))) return;
+  let store: Store | undefined;
+  try {
+    store = new Store(db.state);
+    const frozen = store.config(runId);
+    const method = frozen.benchmarks.find((item) => item.id === task.spec.benchmark);
+    if (!method || method.source_sha256 !== task.digest) return;
+    frozen.benchmarks = [method];
+    protectInputs(frozen, { software: [], builders: [] }, secrets, new Set());
+    task.configuration ??= configurationSummary(frozen, undefined, secrets);
+  } catch {
+    // A retired run must not prevent access to the journal, scores or existing report.
+  } finally {
+    store?.close();
+  }
+}
+
 interface EnvironmentHelpers {
   saved(
     body: { path: string; revision: string },
@@ -180,7 +241,7 @@ interface EnvironmentHelpers {
     revision?: string | null,
   ): Promise<{ software: SoftwareList; revision: string | null }>;
   projectRuns(stateDir: string): Promise<Array<Record<string, unknown>>>;
-  environment(spec: goals.TaskSpec): Promise<Environment>;
+  environment(spec: goals.TaskSpec, expectedState?: string): Promise<Environment>;
 }
 
 /** Build the environment helpers bound to one application context. */
@@ -266,13 +327,19 @@ export function createEnvironmentHelpers(context: AppContext): EnvironmentHelper
    * the project, model settings or software configuration is added to the secret
    * set so it can never reach a journal or a prompt.
    */
-  const environment = async (spec: goals.TaskSpec): Promise<Environment> => {
+  const environment = async (
+    spec: goals.TaskSpec,
+    expectedState?: string,
+  ): Promise<Environment> => {
     const parsed = await saved(spec, { checkSources: false });
     let config = goals.subset(parsed, spec.systems, spec.benchmark);
     await inspectArchive(config.benchmarks[0]!);
     config = validateConfig(config);
     const project = context.files.path(spec.path);
     spec.path = project;
+    if (expectedState && config.policy.state_dir !== expectedState) {
+      throw new HttpError(409, '任务状态目录已变化，请恢复原状态目录后再继续优化。');
+    }
     const db = new Journal(config.policy.state_dir);
     const model = preferences().settings();
     const secrets: string[] = [model.api_key];
@@ -306,37 +373,7 @@ export function createEnvironmentHelpers(context: AppContext): EnvironmentHelper
         resolveSshPaths(builder.ssh, path.dirname(project));
       }
     }
-    const protect = (
-      ssh: {
-        client_keys?: string[];
-        password?: string | null;
-        proxy?: { password?: string | null } | null;
-      } | null,
-    ): void => {
-      if (!ssh) return;
-      for (const key of ssh.client_keys ?? []) protectedPaths.add(key);
-      if (ssh.password) secrets.push(ssh.password);
-      if (ssh.proxy?.password) secrets.push(ssh.proxy.password);
-    };
-    for (const builder of software.builders) protect(builder.ssh);
-    for (const machine of parsed.machines) {
-      protect(machine.ssh);
-      for (const system of machine.systems) {
-        protect({
-          client_keys: system.ssh.client_keys ?? machine.ssh.client_keys,
-          password: system.ssh.password === undefined ? machine.ssh.password : system.ssh.password,
-          proxy: system.ssh.proxy === undefined ? machine.ssh.proxy : system.ssh.proxy,
-        });
-        for (const [name, value] of Object.entries(system.env)) {
-          if (sensitiveEnv(name, value)) secrets.push(value);
-        }
-      }
-    }
-    for (const benchmark of parsed.benchmarks) {
-      for (const [name, value] of Object.entries(benchmark.env)) {
-        if (sensitiveEnv(name, value)) secrets.push(value);
-      }
-    }
+    protectInputs(parsed, software, secrets, protectedPaths);
     if (!model.api_key) throw new Error('请先在模型设置中保存 API Key');
     const runtime = currentRuntime();
     if (!runtime.available()) throw new Error(harness.DEPENDENCY_ERROR);
@@ -579,7 +616,9 @@ function publicTask(
   for (const key of ['name', 'target', 'benchmark', 'goal', 'systems', 'software']) {
     item[key] = spec[key];
   }
-  item.can_delete = DELETABLE.has(task.status);
+  item.session_live =
+    controllers.has(task.id) && (ACTIVE.has(task.status) || task.status === 'succeeded');
+  item.can_delete = DELETABLE.has(task.status) && !item.session_live;
   if (!detail) return item;
   const op = task.operation;
   const controller = controllers.get(task.id);
@@ -600,6 +639,8 @@ function publicTask(
   item.pending_assessment = task.pending_assessment;
   item.pending_diagnostics = diagnostics.pending(task);
   item.assessment = task.assessment;
+  item.final_report = task.final_report ?? null;
+  item.report_revision = task.report_revision ?? 0;
   item.proposal = task.proposal;
   item.changes = task.changes;
   item.context = spec.context;
@@ -714,7 +755,11 @@ export function registerPerformanceRoutes(
     spec.name = spec.name.trim() || `${spec.target} · ${spec.benchmark}`;
     if (spec.name.split(/\r\n|\r|\n/).length !== 1) throw new Error('任务名称必须为单行');
     const digest = environment.config.benchmarks[0]!.source_sha256 ?? '';
-    const task = environment.db.new(spec, digest);
+    const task = environment.db.new(
+      spec,
+      digest,
+      configurationSummary(environment.config, environment.software, environment.secrets),
+    );
     await sendJson(reply, publicTask(controllers, task as PerformanceTask), 201);
   });
 
@@ -762,6 +807,17 @@ export function registerPerformanceRoutes(
     if (controllers.has(key)) throw new HttpError(409, '任务仍在执行，请暂停或停止后再删除');
     const db = helpers.journal(query.state_dir);
     await sendJson(reply, await db.delete(key, context.files.path(body.path), body.updated));
+  });
+
+  server.get('/api/performance/tasks/:key/report', async (request, reply) => {
+    const { key } = request.params as { key: string };
+    const query = parseQuery(stateQuery, request);
+    const task = helpers.journal(query.state_dir).load(key);
+    if (!task.final_report) throw new NotFoundError('暂无最终报告');
+    await reply
+      .type('text/markdown; charset=utf-8')
+      .header('content-disposition', `attachment; filename="autobench-${key}.md"`)
+      .send(task.final_report);
   });
 
   server.get('/api/performance/tasks/:key/artifacts/:name', async (request, reply) => {
@@ -838,20 +894,142 @@ export function registerPerformanceRoutes(
     );
   });
 
+  function executionActions(db: Journal, key: string, environment: Environment) {
+    return use().createActions({
+      root: taskRoot(db, key),
+      config: environment.config,
+      software: environment.software,
+      protected: environment.protected,
+    });
+  }
+
+  /** Resolve disk revisions only when the user requests execution, including on a live session. */
+  function prepareOptimization(db: Journal, task: PerformanceTask): PrepareOptimization {
+    return async (confirm) => {
+      const spec = goals.validateTaskSpec(task.spec);
+      const revision = (await context.files.load(spec.path)).revision;
+      const softwareRevision = spec.software.length
+        ? (await context.files.load(softwareFile(spec.path))).revision
+        : spec.software_revision;
+      const candidate = { ...spec, revision, software_revision: softwareRevision };
+      let environment = await helpers.environment(candidate, db.state);
+      const digest = environment.config.benchmarks[0]!.source_sha256 ?? '';
+      const changes: string[] = [];
+      const compare = (label: string, old: string | null, current: string | null) => {
+        if (old !== current)
+          changes.push(label + '　' + old?.slice(0, 12) + ' → ' + current?.slice(0, 12));
+      };
+      compare('主配置', spec.revision, revision);
+      compare('构建部署配置', spec.software_revision, softwareRevision);
+      compare('测试源码摘要', task.digest, digest);
+      const configuration = configurationSummary(
+        environment.config,
+        environment.software,
+        environment.secrets,
+      );
+      if (changes.length) {
+        const detail = [
+          ...changes,
+          ...configurationDiff(task.configuration, configuration),
+          '请核对 ' +
+            spec.path +
+            (spec.software.length ? ' 及其 .build-deploy.yaml 文件' : '') +
+            '。这里只列出主要设置，不展示凭据、环境变量值和部署命令。',
+          '接受后将按新配置执行测试和相关构建部署，旧报告与评估仅保留在历史记录中。拒绝后可继续对话和修改报告。',
+        ].join('\n');
+        if (!(await confirm(scrub(detail, environment.secrets)))) return null;
+        // Pin both documents and the inspected archive to the exact version shown.
+        try {
+          environment = await helpers.environment(candidate, db.state);
+        } catch (error) {
+          if (error instanceof ConfigFileConflict)
+            throw new HttpError(409, '确认期间配置再次变化，未启动优化。请重新核对最新差异。');
+          throw error;
+        }
+        if (environment.config.benchmarks[0]!.source_sha256 !== digest) {
+          throw new HttpError(409, '确认期间测试源码再次变化，请重新核对后继续。');
+        }
+      }
+      return {
+        actions: await executionActions(db, task.id, environment),
+        configuration,
+        spec: candidate,
+        digest,
+        secrets: environment.secrets,
+        changed: changes.length > 0,
+      };
+    };
+  }
+
+  async function startController(db: Journal, task: PerformanceTask): Promise<Controller> {
+    const key = task.id;
+    const spec = goals.validateTaskSpec(task.spec);
+    const conversation =
+      task.status === 'succeeded' || task.phase === 'review' || task.phase === 'reporting';
+    let actions: ControllerActions | null = null;
+    let model: Settings;
+    let secrets: string[];
+    if (conversation) {
+      model = helpers.preferences().settings();
+      if (!model.api_key) throw new Error('请先在模型设置中保存 API Key');
+      if (!use().available()) throw new Error(harness.DEPENDENCY_ERROR);
+      secrets = [model.api_key];
+      loadHistoricalSettings(db, task, secrets);
+    } else {
+      const environment = await helpers.environment(spec, db.state);
+      if (environment.config.benchmarks[0]!.source_sha256 !== task.digest) {
+        throw new HttpError(409, '任务状态目录或测试源码已变化');
+      }
+      actions = await executionActions(db, key, environment);
+      model = environment.model;
+      secrets = environment.secrets;
+    }
+    if (controllers.has(key)) throw new HttpError(409, '任务已启动');
+    if ((db.load(key).updated ?? 0) !== (task.updated ?? 0)) {
+      throw new HttpError(409, '任务已更新，请刷新后重试');
+    }
+    const created = new Controller(
+      db,
+      task,
+      actions,
+      asModelSettings(model),
+      secrets,
+      use().controllerDeps,
+      prepareOptimization(db, task),
+    );
+    await created.begin();
+    controllers.set(key, created);
+    const job = created.job;
+    if (job)
+      void job.then(
+        () => controllers.delete(key),
+        () => controllers.delete(key),
+      );
+    return created;
+  }
+
   server.post('/api/performance/tasks/:key/messages', async (request, reply) => {
     const { key } = request.params as { key: string };
     const query = parseQuery(stateQuery, request);
     const body = parseBody(messageBody, request);
     const db = helpers.journal(query.state_dir);
     const task = db.load(key) as PerformanceTask;
-    if (CLOSED.has(task.status) || !body.text.trim()) {
+    if ((CLOSED.has(task.status) && task.status !== 'succeeded') || !body.text.trim()) {
       throw new HttpError(409, '任务已结束或消息为空');
     }
-    const controller = controllers.get(key);
+    let controller = controllers.get(key);
+    if (controller && controller.db.state !== db.state)
+      throw new HttpError(409, '任务状态目录不匹配');
+    // The live controller normally owns this conversation. After a restart,
+    // resume the original Harness key using only the task journal and model settings.
+    if (task.status === 'succeeded' && !controller) {
+      controller = await startController(db, task);
+    }
     const secrets = controller ? controller.secrets : [helpers.preferences().settings().api_key];
     const text = scrub(context.clean(body.text.trim()) as string, secrets) as string;
     const seq = db.record(task, 'message', text);
     db.record(task, 'memory', { category: '人工指导', text });
+    controller?.notifyGuidance();
     await sendJson(reply, { seq });
   });
 
@@ -886,7 +1064,11 @@ export function registerPerformanceRoutes(
     const task = await reconcile(controllers, db, db.load(key) as PerformanceTask);
     const controller = controllers.get(key);
     if (action === 'pause' || action === 'stop') {
-      if (controller && controller.db.state === db.state && task.status === 'running') {
+      if (
+        controller &&
+        controller.db.state === db.state &&
+        ['running', 'succeeded'].includes(task.status)
+      ) {
         controller.request(action as 'pause' | 'stop');
         await sendJson(reply, publicTask(controllers, controller.t));
         return;
@@ -904,40 +1086,7 @@ export function registerPerformanceRoutes(
       throw new HttpError(409, '任务状态已更改');
     }
     if (!body.authorized) throw new Error('请核对优化目标并授权执行');
-    const spec = goals.validateTaskSpec(task.spec);
-    const environment = await helpers.environment(spec);
-    if (controllers.has(key)) throw new HttpError(409, '任务已启动');
-    if ((db.load(key).updated ?? 0) !== (task.updated ?? 0)) {
-      throw new HttpError(409, '任务已更新，请刷新后重试');
-    }
-    if (
-      db.state !== environment.db.state ||
-      environment.config.benchmarks[0]!.source_sha256 !== task.digest
-    ) {
-      throw new HttpError(409, '任务状态目录或测试源码已变化');
-    }
-    const actions = await use().createActions({
-      root: taskRoot(environment.db, task.id),
-      config: environment.config,
-      software: environment.software,
-      protected: environment.protected,
-    });
-    const created = new Controller(
-      environment.db,
-      task,
-      actions,
-      asModelSettings(environment.model),
-      environment.secrets,
-      use().controllerDeps,
-    );
-    await created.begin();
-    controllers.set(key, created);
-    const job = created.job;
-    if (job)
-      void job.then(
-        () => controllers.delete(key),
-        () => controllers.delete(key),
-      );
+    const created = await startController(db, task);
     await sendJson(reply, publicTask(controllers, created.t));
   });
 

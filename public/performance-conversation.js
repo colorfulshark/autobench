@@ -43,6 +43,7 @@ const queries = {
   get_operation_status: "查询操作状态",
   get_benchmark_method: "查询测试方法",
   read_memory: "读取任务记忆",
+  read_task_history: "查阅优化记录",
 };
 
 export function queryInfo({ kind, body }) {

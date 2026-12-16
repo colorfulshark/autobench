@@ -113,7 +113,7 @@ function handler(declaration: ToolDeclaration, socketPath: string) {
   };
 }
 
-/** Build the MCP server with all 17 AutoBench tools registered. */
+/** Build the MCP server with all AutoBench tools registered. */
 export function buildServer(socketPath: string): McpServer {
   const server = new McpServer({ name: 'AutoBench', version: '1.0.0' });
   for (const declaration of TOOL_DECLARATIONS) {

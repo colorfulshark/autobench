@@ -5524,7 +5524,16 @@ details[open] .perf-memory-preview {
 .perf-steps li + li {
   margin-block-start: var(--ui-space-1);
 }
-.perf-chat pre, .perf-progress pre {
+.perf-report .perf-prose > strong {
+  color: var(--text-interactive);
+  font-size: var(--text-base);
+  margin-block-start: var(--ui-space-3);
+}
+.perf-report .perf-prose > strong:first-child {
+  font-size: var(--text-lg);
+  margin-block-start: 0;
+}
+.perf-chat pre, .perf-progress pre, .perf-report pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   max-block-size: 18rem;

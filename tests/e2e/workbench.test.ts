@@ -15,6 +15,8 @@ import { existsSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from 'no
 import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Journal, Settings } from '../../src/performance/store.js';
+import { startFakeModel } from '../helpers/performance-fixtures.js';
 import { makeTarArchive } from '../helpers/config-fixtures.js';
 
 import { machineFor, policyFor, startSshFixture } from '../helpers/ssh-fixture.js';
@@ -138,6 +140,90 @@ test('opens the fixture configuration and switches pages', async ({ page }) => {
   await expect(page.locator('#page-build-deploy')).toBeVisible();
   await page.getByRole('tab', { name: '测试配置' }).click();
   await expect(page.locator('#page-config')).toBeVisible();
+});
+
+test('shows the final performance report, preserves the trace and downloads Markdown', async ({
+  page,
+}) => {
+  await openWorkbench(page);
+  const journal = new Journal(path.join(workspace, 'state'));
+  const original = readFileSync(configPath, 'utf8');
+  const model = await startFakeModel('report');
+  try {
+    journal.settings(new Settings({ api_key: 'local-test-key', base_url: model.url }), {
+      save: true,
+    });
+    const loaded = await page.request.post(`${baseUrl}/api/config/load`, {
+      data: { path: configPath },
+    });
+    const { revision } = (await loaded.json()) as { revision: string };
+    const created = await page.request.post(`${baseUrl}/api/performance/tasks`, {
+      data: {
+        name: '报告验收',
+        path: configPath,
+        revision,
+        systems: ['server01/linux', 'server01/rt'],
+        target: 'server01/rt',
+        benchmark: 'unixbench',
+        goal: '提升 5%',
+      },
+    });
+    expect(created.status()).toBe(201);
+    const task = journal.load(((await created.json()) as { id: string }).id);
+    task.phase = 'review';
+    task.status = 'succeeded';
+    task.assessment = { iteration: 1, run_id: 'official-1', achieved: true, reason: '提升 6%' };
+    task.final_report = '# 性能优化最终报告\n\n## 关键修改\n\n优化 cache.c <img src="x">';
+    journal.save(task);
+    // The browser and the completed task both reference the old project revision.
+    writeFileSync(configPath, original.replace('warmup: true', 'warmup: false'));
+    await page.getByRole('tab', { name: '性能工程' }).click();
+    await page.getByRole('button', { name: '报告验收', exact: true }).click();
+    const report = page.getByRole('region', { name: '性能优化最终报告' });
+    await expect(report).toContainText('优化 cache.c');
+    await expect(report.locator('img')).toHaveCount(0);
+    await page.getByRole('button', { name: '执行轨迹', exact: true }).click();
+    await expect(report).toBeHidden();
+    await page.getByRole('button', { name: '最终报告', exact: true }).click();
+    const pending = page.waitForEvent('download');
+    await page.getByRole('link', { name: '下载 Markdown' }).click();
+    const download = await pending;
+    expect(readFileSync(await download.path(), 'utf8')).toBe(task.final_report);
+    const input = page.getByRole('textbox', { name: '向 Agent 反馈' });
+    await expect(input).toBeVisible();
+    await expect(page.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
+    await input.fill('请重新生成报告，补充修改原理');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    await expect(report).toContainText('优化查找路径', { timeout: 30000 });
+    await expect(report).not.toContainText('优化 cache.c');
+    const revised = page.waitForEvent('download');
+    await page.getByRole('link', { name: '下载 Markdown' }).click();
+    expect(readFileSync(await (await revised).path(), 'utf8')).toContain('优化查找路径');
+    await input.fill('为什么这样修改？');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    const chat = page.getByRole('region', { name: '工作记录会话' });
+    await expect(chat).toContainText('为什么这样修改？');
+    await expect.poll(() => model.requests.length, { timeout: 20000 }).toBe(3);
+    expect(JSON.stringify(model.requests[2]!.body.messages)).toContain('请重新生成报告');
+    await expect(page.getByRole('button', { name: '结束会话' })).toBeVisible({ timeout: 10000 });
+    expect(journal.load(task.id).status).toBe('succeeded');
+    expect(journal.load(task.id).report_revision).toBe(2);
+    await input.fill('请按新配置继续优化');
+    await page.getByRole('button', { name: '发送消息' }).click();
+    await expect(page.getByText('继续优化前请核对配置')).toBeVisible({ timeout: 20000 });
+    await expect(page.getByText(/预热.*开启 → 关闭/)).toBeVisible();
+    await page.getByLabel('选择回答').selectOption({ label: '暂不优化，保留当前结果' });
+    await page.getByRole('button', { name: '提交回答' }).click();
+    await expect(page.getByRole('button', { name: '结束会话' })).toBeVisible({ timeout: 10000 });
+    expect(journal.load(task.id).spec.revision).toBe(revision);
+    expect(journal.load(task.id).final_report).toContain('优化查找路径');
+    page.once('dialog', (dialog) => void dialog.accept());
+    await page.getByRole('button', { name: '结束会话' }).click();
+    await expect.poll(() => journal.load(task.id).status, { timeout: 15000 }).toBe('stopped');
+  } finally {
+    writeFileSync(configPath, original);
+    await model.close();
+  }
 });
 
 test('renders the configuration plan from the YAML source', async ({ page }) => {

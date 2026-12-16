@@ -23,7 +23,9 @@ export type FakeModelMode =
   /** Reply with an empty assistant message. */
   | 'empty'
   /** Reply with a complete assistant message carrying `text`. */
-  | 'success';
+  | 'success'
+  /** Request one final report tool call, then acknowledge the result. */
+  | 'report';
 
 export interface CapturedModelRequest {
   url: string;
@@ -81,7 +83,56 @@ export async function startFakeModel(mode: FakeModelMode = 'auth'): Promise<Fake
       response.end(sse(emptyMessage()));
       return;
     }
-    if (mode === 'success') {
+    const continued =
+      mode === 'report' &&
+      requests.length === 4 &&
+      JSON.stringify(body.messages).includes('请按新配置继续优化');
+    if (mode === 'report' && (requests.length === 1 || continued)) {
+      const input = continued
+        ? { reason: '按新配置继续优化' }
+        : {
+            run_id: 'official-1',
+            summary: '达标',
+            changes: '优化查找路径',
+            performance: '提高 6%',
+            bottleneck: '重复查找',
+            iterations: '第一轮达标',
+            deliverables: '已部署',
+            rollback: '恢复旧版本',
+          };
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(
+        sse([
+          messageStart(),
+          {
+            type: 'content_block_start',
+            index: 0,
+            content_block: {
+              type: 'tool_use',
+              id: continued ? 'call_continue' : 'call_report',
+              name: continued
+                ? 'mcp__autobench__continue_optimization'
+                : 'mcp__autobench__submit_final_report',
+              input: {},
+            },
+          },
+          {
+            type: 'content_block_delta',
+            index: 0,
+            delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
+          },
+          { type: 'content_block_stop', index: 0 },
+          {
+            type: 'message_delta',
+            delta: { stop_reason: 'tool_use' },
+            usage: { output_tokens: 80 },
+          },
+          { type: 'message_stop' },
+        ]),
+      );
+      return;
+    }
+    if (mode === 'success' || mode === 'report') {
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end(sse(successMessage('OK')));
       return;

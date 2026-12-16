@@ -1,4 +1,5 @@
-import { api, savedBody, show } from "./state.js";
+import { configStateDir } from "./model.js";
+import { api, savedBody, show, state } from "./state.js";
 import { $, button, heading, hint, icon, node, perform, pill } from "./ui.js";
 import { playNavigationMotion } from "./navigation-motion.js";
 import { conversation, operationPhases, queryInfo, replyText } from "./performance-conversation.js";
@@ -16,9 +17,10 @@ const statuses = {
   succeeded: "已达标",
   failed: "失败",
 };
-const phases = { collection: "性能数据采集", analysis: "性能分析", validation: "性能优化验证" };
+const phases = { collection: "性能数据采集", analysis: "性能分析", validation: "性能优化验证", reporting: "最终报告", review: "用户反馈" };
 const promptReasons = {
   initial: "初始上下文",
+  reporting: "生成最终报告",
   restore: "记忆恢复",
   state: "状态变化",
   resume: "任务继续",
@@ -29,7 +31,7 @@ const kinds = {
   state: "任务状态",
   prompt: "注入提示词",
   agent: "Agent",
-  message: "人工指导",
+  message: "用户消息",
   tool: "工具调用",
   query: "查询记录",
   result: "执行结果",
@@ -262,9 +264,12 @@ export async function setPerformanceVisible(value) {
     reference = saved;
     toolbar().replaceChildren();
     notice("正在读取项目…");
-    const data = await Promise.all([api(base + "/project", saved), api(base + "/settings")]);
+    // Historical tasks need only the saved project path and its journal directory.
+    const stateDir = configStateDir(state.document, saved.path, state.info.base_dir);
+    const model = await api(base + "/settings");
     if (token !== version) return;
-    [project, settings] = data;
+    project = { state_dir: stateDir };
+    settings = model;
     const id = selected || savedSelection();
     if (id) await detail(id);
     else await list();
@@ -601,7 +606,7 @@ async function createForm(tasks) {
 
 function authorization(t, submit, resume = false) {
   const grant = check("我已核对优化目标，授权 Harness 使用服务账号的完整权限并直接修改原始源码。");
-  const start = primary(resume ? "继续优化" : "开始优化", submit, "play");
+  const start = primary(resume ? "恢复会话" : "开始优化", submit, "play");
   start.disabled = true;
   grant.onchange = () => {
     start.disabled = !grant.firstChild.checked;
@@ -631,7 +636,10 @@ function authorization(t, submit, resume = false) {
 }
 
 function questionPanel(request, submit) {
-  const card = panel(heading("Agent 正在等待回答", "提交后将继续当前操作。"));
+  const change = request.questions[0]?.id === "adopt_configuration" && request.id.startsWith("config-");
+  const card = panel(change
+    ? heading("继续优化前请核对配置", "确认后会按新配置重新采集基线。")
+    : heading("Agent 正在等待回答", "提交后将继续当前操作。"));
   const readers = request.questions.map((q) => {
     const section = node("fieldset", "perf-options");
     section.append(node("legend", "field-label perf-text", q.question));
@@ -652,7 +660,7 @@ function questionPanel(request, submit) {
         selection = () => picker.value ? [picker.value] : [];
       }
     }
-    section.append(field(options.length ? "其他回答或补充" : "填写回答", custom));
+    if (!change) section.append(field(options.length ? "其他回答或补充" : "填写回答", custom));
     card.append(section);
     return () => ({ id: q.id, selected: selection(), custom: custom.value.trim() });
   });
@@ -829,7 +837,7 @@ async function detail(id) {
   const title = node("h2");
   const review = group("perf-review");
   const questions = group("perf-review");
-  let questionId;
+  let questionId, baselineKey;
   const phase = group("perf-phases");
   const progress = node("section", "perf-progress");
   progress.setAttribute("aria-label", "Agent 最新进展");
@@ -883,11 +891,16 @@ async function detail(id) {
       const text = guidance.value;
       if (!text.trim()) return;
       await api(taskUrl("/messages"), { text });
+      if (token !== version) return;
       if (guidance.value === text) {
         guidance.value = "";
         drafts.delete(id);
       }
-      pending.textContent = "消息已保存，等待 Agent 接收。";
+      if (!report.hidden || lastStatus === "succeeded") {
+        switchView("chat");
+        chat.scrollTop = chat.scrollHeight;
+        pending.textContent = "Agent 正在处理反馈…";
+      } else pending.textContent = "消息已保存，等待 Agent 接收。";
       refresh();
     },
     "arrowUp",
@@ -915,7 +928,7 @@ async function detail(id) {
     ["result", "执行结果"],
     ["progress", "操作进度"],
     ["log", "测试日志"],
-    ["message", "人工指导"],
+    ["message", "用户消息"],
     ["agent", "Agent 回复"],
   ]);
   filter.setAttribute("aria-label", "筛选工作记录");
@@ -959,31 +972,47 @@ async function detail(id) {
   const follow = secondary("回到底部", () => {
     stream().scrollTop = stream().scrollHeight;
   }, "arrowDown");
-  const showChat = button("会话", () => switchView(true), "button secondary");
-  const showTrace = button("执行轨迹", () => switchView(false), "button secondary");
-  const views = group("perf-views", showChat, showTrace);
+  const report = node("section", "perf-stream perf-report");
+  report.setAttribute("aria-label", "性能优化最终报告");
+  report.tabIndex = 0;
+  const download = node("a", "button secondary", "下载 Markdown");
+  download.href = taskUrl("/report");
+  download.download = "autobench-" + id + ".md";
+  const showReport = button("最终报告", () => switchView("report"), "button secondary");
+  showReport.hidden = true;
+  const showChat = button("会话", () => switchView("chat"), "button secondary");
+  const showTrace = button("执行轨迹", () => switchView("trace"), "button secondary");
+  const views = group("perf-views", showReport, showChat, showTrace);
   views.setAttribute("role", "group");
   views.setAttribute("aria-label", "工作记录视图");
   let chatOffset;
-  function switchView(useChat) {
+  function switchView(mode) {
+    const useChat = mode === "chat";
+    const useReport = mode === "report";
     if (!chat.hidden && !useChat) {
       const remaining = chat.scrollHeight - chat.scrollTop - chat.clientHeight;
       chatOffset = remaining > 24 ? chat.scrollTop : undefined;
     }
     showChat.setAttribute("aria-pressed", String(useChat));
-    showTrace.setAttribute("aria-pressed", String(!useChat));
+    showTrace.setAttribute("aria-pressed", String(mode === "trace"));
+    showReport.setAttribute("aria-pressed", String(useReport));
+    report.hidden = download.hidden = !useReport;
+    follow.hidden = useReport;
     chat.hidden = !useChat;
-    messages.hidden = filter.hidden = useChat;
-    if (useChat && filter.value) {
+    messages.hidden = filter.hidden = mode !== "trace";
+    if (mode !== "trace" && filter.value) {
       filter.value = "";
       filter.onchange();
     }
+    earlier.hidden = useReport || !hasEarlier;
+    if (useReport) return;
     stream().scrollTop = useChat ? (chatOffset ?? chat.scrollHeight) : messages.scrollHeight;
   }
-  switchView(true);
+  switchView("chat");
   const log = panel(
-    heading("工作记录", null, row(views, filter, earlier, follow), "timer"),
+    heading("工作记录", null, row(views, download, filter, earlier, follow), "timer"),
     promptNote,
+    report,
     chat,
     messages,
     composer,
@@ -1004,6 +1033,8 @@ async function detail(id) {
   view().replaceChildren(group("perf-work", overview, log, side));
   let cursor = 0,
     lastStatus,
+    lastSessionLive,
+    displayedRevision,
     lastUpdate,
     busy = false,
     queued = false,
@@ -1081,7 +1112,7 @@ async function detail(id) {
     }
     const op = t.operation;
     const running = t.status === "running" && op.status === "running";
-    progress.hidden = !latest && !latestSeq && !running;
+    progress.hidden = !!t.final_report || (!latest && !latestSeq && !running);
     reply.hidden = !latest && !latestSeq;
     if (latest && latest.seq > latestSeq) {
       latestSeq = latest.seq;
@@ -1117,13 +1148,16 @@ async function detail(id) {
       " 分 " +
       (seconds % 60) +
       " 秒";
-    pending.textContent =
-      messageSeq > t.handled
-        ? "消息已保存，等待 Agent 接收。"
-        : messageSeq
-          ? "Agent 已接收消息。"
-          : "";
-    if (lastUpdate === t.updated) return;
+    const completed = t.status === "succeeded";
+    const feedback = completed || t.phase === "review" || t.phase === "reporting";
+    guidanceLabel.textContent = feedback ? "向 Agent 反馈" : "向 Agent 补充信息";
+    guidance.placeholder = feedback
+      ? "可以提问、要求修改报告，或补充验收条件让 Agent 继续优化"
+      : "补充要求、资料或需要解释的问题";
+    pending.textContent = messageSeq > t.handled
+      ? "消息已保存，等待 Agent 接收。"
+      : completed ? "等待反馈" : messageSeq ? "Agent 已接收消息。" : "";
+    if (lastUpdate === t.updated && lastSessionLive === t.session_live) return;
     lastUpdate = t.updated;
     const items = t.pending_diagnostics || [];
     diagnostics.hidden = !items.length;
@@ -1152,6 +1186,18 @@ async function detail(id) {
     }
     goal.textContent = t.goal;
     status.replaceChildren(badge(t.status));
+    if (t.final_report && (showReport.hidden || displayedRevision !== t.report_revision)) {
+      displayedRevision = t.report_revision;
+      download.title = "第 " + displayedRevision + " 版";
+      report.replaceChildren(replyText(t.final_report));
+      showReport.hidden = false;
+      switchView(t.phase === "review" && active(t.status) && lastStatus === undefined ? "chat" : "report");
+      report.scrollTop = 0;
+    } else if (!t.final_report && !showReport.hidden) {
+      report.replaceChildren();
+      showReport.hidden = true;
+      if (!report.hidden) switchView("chat");
+    }
     phase.replaceChildren(
       ...Object.entries(phases).map(([key, label], i) => {
         const e = node("span", "", i + 1 + " · " + label);
@@ -1169,7 +1215,7 @@ async function detail(id) {
         row(hint("正式复测已完成，Agent 尚未提交评估。"), runLink(t.pending_assessment)),
       );
     } else if (t.assessment) {
-      const { iteration, achieved, reason } = t.assessment;
+      const { iteration, achieved, reason, change_summary } = t.assessment;
       assessment.replaceChildren(
         row(
           node("strong", "", "第 " + iteration + " 轮"),
@@ -1177,12 +1223,17 @@ async function detail(id) {
           runLink(featuredRun),
         ),
         node("p", "perf-text", reason),
+        ...(change_summary && !t.final_report ? [disclosure("关键修改摘要", change_summary)] : []),
+        ...(t.phase === "reporting" && !t.final_report
+          ? [hint(t.status === "running" ? "正在整理关键修改和验证结果，生成最终报告。" : "最终报告尚未完成。")]
+          : []),
       );
     } else {
       assessment.replaceChildren(hint("暂无 Agent 评估结果。"));
     }
-    if (lastStatus === t.status) return;
+    if (lastStatus === t.status && lastSessionLive === t.session_live) return;
     lastStatus = t.status;
+    lastSessionLive = t.session_live;
     review.replaceChildren();
     controls.replaceChildren();
     if (t.status === "running") controls.append(secondary("暂停", () => command("pause"), "pause"));
@@ -1192,13 +1243,14 @@ async function detail(id) {
         authorization(t, () => command(resume ? "resume" : "start"), resume),
       );
     }
-    composer.hidden = ["stopped", "failed", "succeeded", "stopping"].includes(t.status);
-    if (!composer.hidden && t.status !== "pausing")
+    composer.hidden = ["stopped", "failed", "stopping"].includes(t.status);
+    if ((!completed || t.session_live) && !composer.hidden && t.status !== "pausing")
       controls.append(
-        secondary("停止", () => {
+        secondary(completed ? "结束会话" : "停止", () => {
           if (
             confirm(
-              "停止优化任务「" + t.name + "」？已提交的操作可能继续执行，保留测试机最后状态。",
+              completed ? "结束会话后将无法再发送消息。保留报告和历史记录，确认结束？"
+                : "停止优化任务「" + t.name + "」？已提交的操作可能继续执行，保留测试机最后状态。",
             )
           )
             return command("stop");
@@ -1234,7 +1286,8 @@ async function detail(id) {
         add(e);
         cursor = e.seq;
       }
-      if (Object.keys(t.baseline).length !== baselines.childElementCount) {
+      if (JSON.stringify(t.baseline) !== baselineKey) {
+        baselineKey = JSON.stringify(t.baseline);
         baselines.replaceChildren(
           ...Object.entries(t.baseline).map(([system, run]) =>
             row(hint(system + " 初始值"), runLink(run)),
@@ -1250,7 +1303,7 @@ async function detail(id) {
       notice(t.error || (waiting || trackingPaused ? operationNotice(t) : ""), !!t.error);
       if (bottom && events.length) box.scrollTop = box.scrollHeight;
       again =
-        active(t.status) ||
+        active(t.status) || t.latest_agent?.seq > cursor ||
         events.length === 100 ||
         ["paused", "blocked", "pending"].includes(t.status);
       delay = events.length === 100 ? 50 : active(t.status) ? 2000 : 5000;

@@ -10,6 +10,9 @@ start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id
 修复后另用新 request_id 发起新作业。unknown 表示结果未知，先按 instruction 核实，不盲目重放。
 resume_required 表示原作业可能仍在运行，只能用原请求恢复跟踪。其他命令中断时先只读核实现场。
 仅在确实无法继续时才请求人工干预。
+每轮复测前用 write_memory 记录实际修改的文件、函数、配置、作用和恢复方法，注明已撤销的实验。
+达标时在 submit_assessment 的 change_summary 中汇总最终生效的修改，无修改时明确说明。
+达标后在本会话用 submit_final_report 提交完整报告，结束本轮等待反馈。根据用户要求回答、修订报告或用 continue_optimization 返回分析阶段。
 memory_summary 是从任务记忆摘录的阶段摘要，memory 按类别选取重点，occurrences 是相同失败摘要
 出现的次数，不能据此认定根因相同。切换分析方向、系统或验证阶段前，主动用 write_memory
 保存实测发现和当前进度（已完成、下一步、未决问题）。环境事实用 system 区分系统。修订已有记忆

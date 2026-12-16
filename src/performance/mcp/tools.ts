@@ -1,5 +1,5 @@
 /**
- * The 17 AutoBench MCP tool declarations.
+ * The AutoBench MCP tool declarations.
  *
  * Tool descriptions include request idempotency and recovery rules. Each tool
  * forwards a single `[tool, params]` line to the private controller socket,
@@ -7,6 +7,7 @@
  */
 
 import z from 'zod';
+import { HISTORY_KINDS, REPORT_SECTIONS } from '../report.js';
 
 /** Schema description of one tool, kept separate from its handler. */
 export interface ToolDeclaration {
@@ -120,11 +121,13 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   ),
   tool(
     'submit_assessment',
-    "Judge the pending official retest against the user's goal. Cite scores and explain the decision.",
+    "Judge the pending official retest against the user's goal. Cite scores and explain the decision. " +
+      'When achieved, change_summary is required. Describe retained code and configuration changes across all iterations, or explicitly state none. When achieved, submit the report in this same session.',
     {
       run_id: z.string().meta({ title: 'Run Id' }),
       achieved: z.boolean().meta({ title: 'Achieved' }),
       reason: z.string().meta({ title: 'Reason' }),
+      change_summary: nullableString('Retained changes'),
     },
   ),
   tool(
@@ -257,6 +260,26 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
     risks: z.string().meta({ title: 'Risks' }),
     verification: z.string().meta({ title: 'Verification' }),
   }),
+  tool(
+    'read_task_history',
+    'Read up to 12 task records by kind. Use the last seq as after. Iterations include assessed changes, tool records include source edit paths. Long bodies are abbreviated.',
+    { kind: z.enum(HISTORY_KINDS), after: integer('After', 0) },
+  ),
+  tool(
+    'submit_final_report',
+    'Submit or revise all seven sections in Chinese for the achieved official run. Explain retained changes and their mechanism. State any evidence gaps explicitly.',
+    {
+      run_id: z.string(),
+      ...Object.fromEntries(
+        Object.entries(REPORT_SECTIONS).map(([key, title]) => [key, z.string().describe(title)]),
+      ),
+    },
+  ),
+  tool(
+    'continue_optimization',
+    'Return to analysis when new user feedback calls for further optimization or retesting. Do not call for questions or report edits. Explain the updated target or unresolved issue.',
+    { reason: z.string().min(1) },
+  ),
 ];
 
 /** Lookup by tool name (the MCP SDK already guarantees registration uniqueness). */
@@ -264,5 +287,5 @@ export function declarationFor(name: string): ToolDeclaration | undefined {
   return TOOL_DECLARATIONS.find((entry) => entry.name === name);
 }
 
-/** All 17 tool names in declaration order, for parity assertions. */
+/** All tool names in declaration order, for parity assertions. */
 export const TOOL_NAMES: readonly string[] = TOOL_DECLARATIONS.map((entry) => entry.name);

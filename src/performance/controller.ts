@@ -1,6 +1,5 @@
 /**
- * Performance task controller: one Agent session that judges official results
- * against the user goal.
+ * Performance task controller: one session for optimization, reports and feedback.
  *
  * The controller coordinates the task state machine, operation journal, MCP
  * dispatch and harness handoff. It enforces the following recovery rules.
@@ -52,6 +51,9 @@ import type {
 import type { ModelSettings } from './harness/types.js';
 import type { Journal, RecordRow, TaskRecord } from './store.js';
 import { ACTIVE, scrub } from './store.js';
+import { EVIDENCE_TOOLS, REPORT_TOOLS, renderReport } from './report.js';
+import type { ConfigurationSummary } from './configuration.js';
+import { readEvidence, taskHistory } from './evidence.js';
 import * as toolPolicy from './tool-policy.js';
 
 /* --------------------------------------------------------------- constants */
@@ -66,6 +68,7 @@ export const QUERY_PARAMS: Record<string, readonly string[]> = {
   get_performance_data: ['system', 'current', 'offset'],
   get_benchmark_method: ['system'],
   read_memory: ['after'],
+  read_task_history: ['kind', 'after'],
 };
 
 /** Tools whose submission creates a durable remote job. */
@@ -282,10 +285,6 @@ function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : {};
 }
 
-function numberOr(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
-}
-
 /**
  * True when the error is a user-facing validation/`ValueError`-class failure.
  *
@@ -421,11 +420,27 @@ class Deferred<T> {
 
 /* --------------------------------------------------------------- controller */
 
+/** Revalidate the project at the transition from conversation to execution. */
+export type PrepareOptimization = (confirm: (detail: string) => Promise<boolean>) => Promise<{
+  actions: ControllerActions;
+  spec: goals.TaskSpec;
+  secrets: string[];
+  digest: string;
+  configuration: ConfigurationSummary;
+  changed: boolean;
+} | null>;
+
 export class Controller {
   readonly db: ControllerJournal;
   readonly t: PerformanceTask;
   readonly spec: goals.TaskSpec;
-  readonly actions: ControllerActions;
+  private execution: ControllerActions | null;
+  private readonly root: string;
+  private readonly prepareOptimization?: PrepareOptimization;
+  get actions(): ControllerActions {
+    if (!this.execution) throw new Error('请先确认执行配置，才能继续优化。');
+    return this.execution;
+  }
   readonly settings: ModelSettings | null;
   readonly secrets: string[];
   readonly deps: ControllerDeps;
@@ -435,6 +450,7 @@ export class Controller {
   job: Promise<void> | null = null;
 
   private readonly wake = new Deferred<void>();
+  private waiting: Deferred<void> | null = null;
   private readonly cancellation = new Deferred<never>();
   private readonly gate = new AsyncLock();
   private readonly questionLock = new AsyncLock();
@@ -452,22 +468,26 @@ export class Controller {
   constructor(
     db: ControllerJournal,
     task: TaskRecord,
-    actions: ControllerActions,
+    actions: ControllerActions | null,
     settings: ModelSettings | null,
     secrets: Iterable<string>,
     deps: ControllerDeps,
+    prepareOptimization?: PrepareOptimization,
   ) {
     this.db = db;
     const t = task as PerformanceTask;
     this.t = t;
     this.spec = goals.validateTaskSpec(task.spec);
-    this.actions = actions;
+    this.execution = actions;
+    this.root = actions?.root ?? path.join(db.root, t.id);
+    this.prepareOptimization = prepareOptimization;
     this.settings = settings;
     this.secrets = [...secrets];
     this.deps = deps;
     this.inbox = task.handled;
-    this.resuming = task.status === 'paused' || task.status === 'blocked';
-    if (task.grub) this.entryFor(this.spec.target).system.grub_entry = asText(task.grub);
+    this.resuming =
+      task.status === 'paused' || task.status === 'blocked' || task.status === 'succeeded';
+    if (actions && task.grub) this.entryFor(this.spec.target).system.grub_entry = asText(task.grub);
   }
 
   private entryFor(system: string): { machine: MachineConfig; system: SystemConfig } {
@@ -666,6 +686,28 @@ export class Controller {
       latest: true,
       before: t.handled + 1,
     });
+    if (t.phase === 'reporting' || t.phase === 'review') {
+      return this.clean({
+        ...toolPolicy.phaseContext(t.phase),
+        method: t.configuration?.method,
+        configuration_from_iteration: t.configuration_from_iteration,
+        final_report: t.final_report,
+        report_revision: t.report_revision,
+        goal: spec.goal,
+        context: spec.context,
+        target: spec.target,
+        benchmark: spec.benchmark,
+        systems: spec.systems,
+        baseline: this.baselineIds(),
+        assessment: t.assessment,
+        iteration: t.iteration,
+        software: spec.software,
+        pending_diagnostics: diagnostics.pending(t),
+        recent_iterations: taskHistory(this.db, t.id, 'iteration', 0, true),
+        ...recovery,
+        guidance: messages.map((row) => row.body),
+      });
+    }
     return this.clean({
       goal: spec.goal,
       systems: spec.systems,
@@ -674,6 +716,7 @@ export class Controller {
       sources: this.actions.sources(),
       connections: this.actions.connections(),
       method: methodInfo(this.actions.method),
+      configuration_from_iteration: t.configuration_from_iteration,
       context: spec.context,
       ...toolPolicy.phaseContext(t.phase as toolPolicy.Phase, Boolean(t.pending_assessment)),
       iteration: t.iteration,
@@ -702,7 +745,7 @@ export class Controller {
     const t = this.t;
     const op = t.operation;
     return {
-      mcp_rules_version: 10,
+      mcp_rules_version: 12,
       progress_rules_version: 1,
       phase: t.phase,
       iteration: t.iteration,
@@ -736,7 +779,20 @@ export class Controller {
     this.sentState = state;
     let text: string;
     let data: Record<string, unknown>;
-    if (previous === null) {
+    if (t.phase === 'review') {
+      text = '请在当前会话处理用户反馈。';
+      data =
+        previous === null || this.resuming
+          ? this.context()
+          : {
+              ...toolPolicy.phaseContext('review'),
+              assessment: t.assessment,
+              report_revision: t.report_revision,
+            };
+    } else if (t.phase === 'reporting') {
+      text = '请根据以下记录完成最终报告，按 phase_guidance 调用 submit_final_report。';
+      data = this.context();
+    } else if (previous === null) {
       data = this.context();
       if (this.fullPromptReason() === 'restore') {
         text = '已从任务记忆恢复，请根据以下完整上下文继续执行，无需重复读取任务上下文。';
@@ -796,9 +852,20 @@ export class Controller {
       data = this.clean(data) as Record<string, unknown>;
     }
     const operation = t.operation;
-    if (this.resuming && operation?.resume_required) {
+    if (
+      this.resuming &&
+      t.phase !== 'reporting' &&
+      t.phase !== 'review' &&
+      operation?.resume_required
+    ) {
       text += asText(operation.instruction);
-    } else if (this.resuming && t.phase !== 'collection' && !t.pending_assessment) {
+    } else if (
+      this.resuming &&
+      t.phase !== 'collection' &&
+      t.phase !== 'reporting' &&
+      t.phase !== 'review' &&
+      !t.pending_assessment
+    ) {
       if (state.system_recovery) {
         data.system_recovery = this.clean(state.system_recovery);
       } else {
@@ -835,7 +902,9 @@ export class Controller {
     const previous = (t.prompt_state ?? null) as Record<string, unknown> | null;
     const text = this.prompt(pending);
     const reasons: string[] = [];
-    if (previous === null) {
+    if (t.phase === 'reporting') {
+      reasons.push('reporting');
+    } else if (previous === null) {
       reasons.push(this.fullPromptReason());
     } else {
       const sent = this.sentState ?? {};
@@ -918,17 +987,18 @@ export class Controller {
     this.progress(update as Record<string, unknown>);
 
   finish(status: string, error = ''): void {
-    const t = this.t;
+    const t = { ...this.t };
     if (t.started) t.elapsed += Date.now() / 1000 - t.started;
     t.status = status;
     t.started = null;
     t.error = this.clean(error);
     this.db.save(t, 'state', { status, error: t.error });
+    Object.assign(this.t, t);
   }
 
   /** Acquire the task lock and start the controller task. */
   async begin(): Promise<void> {
-    this.lock = await acquireFileLock(path.join(this.actions.root, 'controller.lock'));
+    this.lock = await acquireFileLock(path.join(this.root, 'controller.lock'));
     try {
       if (this.t.harness_profile !== 'sdk' && this.t.harness_profile !== 'sdk-preset') {
         // Older JSONL sessions need a fresh start. Existing sdk sessions can
@@ -938,6 +1008,10 @@ export class Controller {
         delete this.t.fix_attempts;
         delete this.t.pending_builds;
         this.memory('当前进度', '已升级到完整 Harness。请先核对旧副本与原始源码，再按需迁移修改。');
+      }
+      if (this.t.status === 'succeeded') {
+        this.t.phase = 'review';
+        this.t.review_after ??= this.t.handled;
       }
       this.t.harness_profile = 'sdk-preset';
       this.t.status = 'running';
@@ -955,6 +1029,16 @@ export class Controller {
     const lock = this.lock;
     this.lock = null;
     if (lock) await lock.release();
+  }
+
+  /** Wake the parked conversation only. Mid-turn messages stay queued until the next handoff. */
+  notifyGuidance(): void {
+    if (!this.waiting || this.t.status !== 'succeeded') return;
+    this.t.status = 'running';
+    this.t.started = Date.now() / 1000;
+    this.t.error = '';
+    this.db.save(this.t, 'state', '处理用户反馈');
+    this.waiting.resolve();
   }
 
   /** Request a pause or stop; the job keeps its lock until it winds down. */
@@ -983,7 +1067,7 @@ export class Controller {
   async initialize(): Promise<void> {
     const t = this.t;
     let op = t.operation;
-    if (t.status !== 'running') return;
+    if (t.status !== 'running' || t.phase === 'reporting' || t.phase === 'review') return;
     // Earlier versions required a switch for method queries and builds. Do not
     // turn an old query into an unsolicited remote preparation.
     const recovery = t.system_recovery as SystemRecovery | undefined;
@@ -1116,23 +1200,7 @@ export class Controller {
     let failure = '';
     try {
       await this.initialize();
-      if (t.status === 'running') {
-        const session = await this.deps.openSession(this.settings, this.actions.root, t.id, {
-          dispatch: (name, params) => this.dispatch(name, params),
-          resume: Boolean(t.session),
-          onCompact: () => this.compacted(),
-          onTool: (sessionId, event) => this.nativeTool(sessionId, event),
-          onMessage: (text) => this.agentMessage(text),
-          onQuestion: (request, signal) => this.askUser(request, signal),
-        });
-        try {
-          const conversation = this.loop((prompt) => session.run(prompt));
-          conversation.catch(() => undefined);
-          await Promise.race([conversation, this.cancellation.promise]);
-        } finally {
-          await session.close().catch(() => undefined);
-        }
-      }
+      if (t.status === 'running') await this.runSession();
     } catch (error) {
       if (error instanceof Cancelled) {
         if (this.work) {
@@ -1157,47 +1225,82 @@ export class Controller {
     }
   }
 
+  private async runSession(): Promise<void> {
+    const t = this.t;
+    const session = await this.deps.openSession(this.settings, this.root, t.id, {
+      resume: Boolean(t.session),
+      dispatch: (name, params) => this.dispatch(name, params),
+      onCompact: () => this.compacted(),
+      onMessage: (text) => this.agentMessage(text),
+      onTool: (id, event) => this.nativeTool(id, event),
+      onQuestion: (request, signal) => this.askUser(request, signal),
+    });
+    try {
+      await Promise.race([this.loop((prompt) => session.run(prompt)), this.cancellation.promise]);
+    } finally {
+      await session.close().catch(() => undefined);
+    }
+  }
+
   /** Map an internal exception to the task error line (bounded, no stack). */
   static error(error: unknown): string {
     if (isUserError(error)) return truncate(errorText(error), 2048);
     return `操作失败（${errorName(error)}），请检查任务配置及操作记录。`;
   }
 
-  /**
-   * Prompt/dispatch loop: one turn at a time.
-   *
-   * `wake` is only signalled by a pause/stop request, a successful assessment
-   * or a controller fault, so the race ends the loop rather than preempting a
-   * healthy turn with a second prompt.
-   */
+  /** Wait for new guidance without closing the session or issuing idle model calls. */
+  private async waitForGuidance(error: string): Promise<void> {
+    this.t.review_after = this.t.handled;
+    this.finish('succeeded', error);
+    this.waiting = new Deferred<void>();
+    try {
+      await Promise.race([this.waiting.promise, this.wake.promise]);
+    } finally {
+      this.waiting = null;
+    }
+  }
+
+  /** Only pause, stop or controller failure may interrupt an in-flight turn. */
   async loop(run: (prompt: string) => Promise<string>): Promise<void> {
     const t = this.t;
-    while (t.status === 'running') {
+    let reminders = 0;
+    while (t.status === 'running' && !this.wake.done) {
       const pending = this.db.records(t.id, { kind: 'message', after: t.handled, limit: 10 });
-      this.lastReply = null;
-      const reply = this.sendPrompt(run, pending);
-      reply.catch(() => undefined);
-      const signal = this.wake.promise;
-      let answer = '';
-      const winner = await Promise.race([
-        reply.then((value) => ({ kind: 'reply' as const, value })),
-        signal.then(() => ({ kind: 'wake' as const })),
-      ]);
-      if (winner.kind === 'reply') {
-        answer = winner.value;
-        this.received();
-        // Harness normally emits the final text as a message before returning.
-        if (answer.trim() && this.clean(answer) !== this.lastReply) this.agentMessage(answer);
+      const phase = t.phase;
+      if (phase === 'review' && !pending.length && t.handled <= (t.review_after ?? 0)) {
+        await this.waitForGuidance('');
+        continue;
       }
-      // A disconnected MCP client can leave a real job behind. Never issue a
-      // new prompt or release the task lock while it is running.
+      this.lastReply = null;
+      let answer = '';
+      let error = '';
+      try {
+        const reply = await Promise.race([this.sendPrompt(run, pending), this.wake.promise]);
+        if (reply !== undefined) {
+          answer = reply;
+          this.received();
+          if (answer.trim() && this.clean(answer) !== this.lastReply) this.agentMessage(answer);
+        }
+      } catch (cause) {
+        // A failed follow-up must not end the original conversation or lose its report.
+        if (t.phase !== 'review' || cause instanceof Cancelled) throw cause;
+        this.received();
+        error = '本轮回复未完成，请重新发送。' + Controller.error(cause);
+      }
       if (this.work) await this.work.promise.catch(() => undefined);
       if (this.failure || t.status !== 'running') break;
-      if (this.db.records(t.id, { kind: 'message', after: t.handled, limit: 1 }).length > 0) {
+      if (this.db.records(t.id, { kind: 'message', after: t.handled, limit: 1 }).length) continue;
+      if (t.phase === 'review') {
+        reminders = 0;
+        await this.waitForGuidance(error);
         continue;
       }
       if (answer.trim().startsWith('BLOCKED:')) {
         throw new Error(answer.replace(/^BLOCKED:/, '').trim() || '等待人工处理');
+      }
+      if (t.phase !== 'reporting' || phase !== 'reporting') reminders = 0;
+      else if (++reminders >= 2) {
+        throw new Error('已达标，但 Agent 未提交完整的最终报告。继续后将在原会话重试。');
       }
     }
   }
@@ -1230,7 +1333,8 @@ export class Controller {
     }
     if (name === 'get_operation_status') return { tool: value.tool, status: value.status };
     if (name === 'get_benchmark_method') return { system: value.system, benchmark: value.id };
-    if (name === 'read_memory') return { count: Array.isArray(reply) ? reply.length : 0 };
+    if (name === 'read_memory' || name === 'read_task_history')
+      return { count: Array.isArray(reply) ? reply.length : 0 };
     if (name === 'get_task_context') return { phase: value.phase };
     return undefined;
   }
@@ -1331,6 +1435,92 @@ export class Controller {
     }
   }
 
+  private async confirmConfiguration(detail: string): Promise<boolean> {
+    const accept = '采用新配置并重新采集基线';
+    const response = await this.askUser(
+      {
+        request_id: 'config-' + randomUUID(),
+        session_id: this.t.id,
+        questions: [
+          {
+            id: 'adopt_configuration',
+            question: '执行配置已变化，是否采用新版继续优化？',
+            detail,
+            options: [{ label: accept }, { label: '暂不优化，保留当前结果' }],
+          },
+        ],
+      },
+      new AbortController().signal,
+    );
+    return response.answers[0]?.selected[0] === accept;
+  }
+
+  private async continueOptimization(reason: string): Promise<Record<string, unknown>> {
+    const t = this.t;
+    const prepared = await this.prepareOptimization?.((detail) =>
+      this.confirmConfiguration(detail),
+    );
+    if (t.status !== 'running') throw new Error('任务已暂停或结束');
+    if (prepared === null) {
+      t.review_after = t.handled;
+      this.db.save(t, 'state', '未采用新配置，保留当前结果。');
+      return { phase: t.phase, instruction: '用户暂不继续优化。保留当前结果，等待新消息。' };
+    }
+    if (this.db.records(t.id, { kind: 'message', after: t.handled, limit: 1 }).length) {
+      throw new Error('请先用 get_task_context 查看新增人工指导。');
+    }
+    if (!prepared && !this.execution) throw new Error('请先核对执行配置。');
+    const changed = prepared?.changed ?? false;
+    const next: PerformanceTask = {
+      ...t,
+      phase: changed ? 'collection' : 'analysis',
+      assessment: null,
+    };
+    delete next.final_report;
+    delete next.review_after;
+    if (prepared) {
+      next.configuration = prepared.configuration;
+      if (changed) {
+        next.spec = { ...prepared.spec, initial: null };
+        next.digest = prepared.digest;
+        next.configuration_from_iteration = t.iteration + 1;
+        next.baseline = {};
+        next.current = null;
+        next.pending_assessment = null;
+        next.operation = null;
+        next.proposal = null;
+        next.changes = [];
+        next.deployed = [];
+        delete next.grub;
+        delete next.imported;
+        delete next.tested_changes;
+        delete next.system_recovery;
+        delete next.kernel_candidates;
+      } else if (t.grub) {
+        const target = prepared.actions.systems.get(this.spec.target);
+        if (!target) throw new TargetMismatch();
+        target.system.grub_entry = asText(t.grub);
+      }
+    }
+    const note = changed
+      ? '已确认配置变更。先重新采集所有系统的基线，再正式复测。旧数据仅供查阅，不得用于新版达标评估。'
+      : '根据用户反馈继续优化。';
+    const message = scrub(this.clean(note + reason), prepared?.secrets);
+    this.db.save(next, 'state', message);
+    if (prepared) {
+      this.execution = prepared.actions;
+      for (const secret of prepared.secrets)
+        if (!this.secrets.includes(secret)) this.secrets.push(secret);
+      Object.assign(this.spec, next.spec);
+    }
+    for (const key of Object.keys(t)) if (!(key in next)) delete t[key];
+    Object.assign(t, next);
+    this.readRunId = null;
+    t.prompt_state = this.promptState();
+    this.memory('当前进度', message);
+    return { ...this.context(), instruction: note };
+  }
+
   /** Execute one MCP tool; throws for policy violations (recorded as rejected). */
   async tool(name: string, p: Record<string, unknown>): Promise<unknown> {
     const t = this.t;
@@ -1341,7 +1531,10 @@ export class Controller {
     }
     this.received();
     const pending = t.pending_assessment;
-    if (!(toolPolicy.TOOLS as readonly string[]).includes(name)) {
+    if (t.phase === 'reporting' || t.phase === 'review') {
+      if (!REPORT_TOOLS.some((tool) => tool === name))
+        throw new Error('报告阶段请先根据用户新要求调用 continue_optimization，再执行优化操作。');
+    } else if (!(toolPolicy.TOOLS as readonly string[]).includes(name)) {
       throw new Error('未知的 AutoBench MCP 工具');
     }
     if (name === 'get_task_context') {
@@ -1361,37 +1554,64 @@ export class Controller {
     if (!('prompt_state' in t) && t.session) {
       throw new Error('上下文已压缩，请先用 get_task_context 恢复任务记忆。');
     }
+    if (EVIDENCE_TOOLS.some((tool) => tool === name)) {
+      const result = readEvidence(this.db, t, name, p);
+      if (name === 'get_performance_data' && p.current) {
+        const { scores, run_id } = record(result);
+        if (Array.isArray(scores) && scores.length > 0) this.readRunId = asText(run_id);
+      }
+      return result;
+    }
+    if (name === 'continue_optimization' || name === 'submit_final_report') {
+      if (this.db.records(t.id, { kind: 'message', after: t.handled, limit: 1 }).length) {
+        throw new Error('请先用 get_task_context 查看新增人工指导。');
+      }
+      if (
+        (name === 'continue_optimization' || t.phase === 'review') &&
+        t.handled <= (t.review_after ?? 0)
+      ) {
+        throw new Error('请等待用户提出新的优化要求或报告修改意见。');
+      }
+      if (name === 'continue_optimization') {
+        if (typeof p.reason !== 'string' || !p.reason.trim())
+          throw new Error('请说明需要继续优化的原因');
+        return this.continueOptimization(p.reason.trim());
+      }
+      const report = renderReport(this.clean(p), t.assessment);
+      const next = {
+        ...t,
+        phase: 'review',
+        final_report: report,
+        review_after: t.handled,
+        report_revision: (t.report_revision ?? 0) + 1,
+      };
+      this.db.save(next, 'agent', report);
+      Object.assign(t, next);
+      return {
+        phase: 'review',
+        report_revision: t.report_revision,
+        instruction: '报告已保存。结束本轮并等待用户反馈。',
+      };
+    }
     if (name === 'get_benchmark_method') {
       const system = p.system === null || p.system === undefined ? spec.target : asText(p.system);
       if (!spec.systems.includes(system)) throw new Error('系统未获授权');
+      if (!this.execution) {
+        return {
+          system,
+          id: spec.benchmark,
+          source_sha256: t.digest,
+          historical: true,
+          method: t.configuration?.method ?? '历史任务未保存测试参数，请以正式运行记录为准。',
+        };
+      }
       return this.actions.benchmarkMethod(system);
     }
-    if (name === 'get_operation_status') {
-      const operationId = asText(p.operation_id);
-      if (!op || op.id !== operationId) {
-        op = this.db.operation(t.id, { operation_id: operationId }) as Operation | null;
-      }
-      if (!op) throw new Error('未知操作');
-      return op;
-    }
-    if (name === 'read_memory' || name === 'write_memory') {
+    if (name === 'write_memory') {
       if (p.system !== null && p.system !== undefined && !spec.systems.includes(asText(p.system))) {
         throw new Error('系统未获授权');
       }
       const notes = this.db.memory(t.id);
-      if (name === 'read_memory') {
-        const rows = notes.search({
-          after: numberOr(p.after, 0),
-          category: (p.category ?? null) as string | null,
-          keyword: (p.keyword ?? null) as string | null,
-          system: (p.system ?? null) as string | null,
-          status: (p.status ?? null) as string | null,
-          hypothesis_id: (p.hypothesis_id ?? null) as number | null,
-          include_history: Boolean(p.include_history),
-          view: null,
-        });
-        return rows.slice(0, 12);
-      }
       const cleaned = this.clean(p) as Record<string, unknown>;
       const note = notes.prepare(asText(cleaned.category), asText(cleaned.text), {
         system: (cleaned.system ?? null) as string | null,
@@ -1405,29 +1625,6 @@ export class Controller {
         this.db.save(t);
       }
       return { saved: true, seq, memory_id: note.memory_id ?? seq };
-    }
-    if (name === 'get_performance_data') {
-      const system = asText(p.system);
-      if (!spec.systems.includes(system)) {
-        throw new Error('系统未获授权，请使用 get_task_context 中的完整机器/系统标识。');
-      }
-      const current = Boolean(p.current);
-      if (current && system !== spec.target) {
-        throw new Error('仅目标系统有复测数据。请使用 current=false 读取对照系统基线。');
-      }
-      const data = (current ? t.current : t.baseline[system]) as BaselineGroup | undefined | null;
-      if (!data) {
-        if (current && system in t.baseline) {
-          throw new Error('尚无已完成的正式复测，请使用 current=false 读取已有基线数据。');
-        }
-        throw new Error('此系统尚无基线数据，请先用 start_benchmark 采集缺失的基线。');
-      }
-      const start = numberOr(p.offset, 0);
-      if (start < 0) throw new Error('数据偏移量不能为负数');
-      const all = Array.isArray(data.scores) ? data.scores : [];
-      const scores = all.slice(start, start + 30);
-      if (current && scores.length > 0) this.readRunId = asText(data.run_id);
-      return { run_id: data.run_id, scores, total: all.length };
     }
     if ('system' in p && !spec.systems.includes(asText(p.system))) {
       throw new Error('系统未获授权');
@@ -1522,7 +1719,12 @@ export class Controller {
       if (typeof p.achieved !== 'boolean' || !asText(p.reason).trim()) {
         throw new Error('请说明是否达标，并提供实测数据和判断依据');
       }
+      const summary = typeof p.change_summary === 'string' ? p.change_summary.trim() : '';
+      if (p.achieved && !summary) {
+        throw new Error('请用 change_summary 说明最终保留的关键修改及作用，无修改时明确说明。');
+      }
       const result = {
+        ...(summary ? { change_summary: this.clean(summary) } : {}),
         run_id: pending,
         iteration: t.iteration,
         achieved: p.achieved,
@@ -1535,17 +1737,18 @@ export class Controller {
         changes: t.changes,
       };
       delete t.tested_changes;
-      this.record('iteration', { ...result, ...snapshot });
+      t.phase = result.achieved ? 'reporting' : 'analysis';
+      if (result.achieved) t.review_after = t.handled;
+      t.prompt_state = this.promptState();
+      this.db.save(t, 'iteration', this.clean({ ...result, ...snapshot }));
       this.memory('目标评估', result);
       if (result.achieved) {
-        this.finish('succeeded');
-        this.wake.resolve();
-        return { status: 'succeeded' };
+        return {
+          status: 'running',
+          ...toolPolicy.phaseContext('reporting'),
+          instruction: '请在当前会话直接调用 submit_final_report 提交报告。',
+        };
       }
-      t.phase = 'analysis';
-      // The tool reply itself supplies the phase transition.
-      t.prompt_state = this.promptState();
-      this.db.save(t);
       return {
         ...toolPolicy.phaseContext(t.phase as toolPolicy.Phase),
         memory_summary: this.db.memory(t.id).summary(),
