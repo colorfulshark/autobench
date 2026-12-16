@@ -63,6 +63,7 @@ export class FakeActions implements ControllerActions {
         system: string,
         params: Record<string, unknown>,
         progress: Progress,
+        signal?: AbortSignal,
       ) => Promise<Record<string, unknown>>)
     | null = null;
   buildHandler:
@@ -132,9 +133,10 @@ export class FakeActions implements ControllerActions {
     system: string,
     params: Record<string, unknown>,
     progress: Progress,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     this.remoteCalls.push({ tool, system, params });
-    if (this.remoteHandler) return await this.remoteHandler(tool, system, params, progress);
+    if (this.remoteHandler) return await this.remoteHandler(tool, system, params, progress, signal);
     return { exit_code: 0, output: '', truncated: false };
   }
 }

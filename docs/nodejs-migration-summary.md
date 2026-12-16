@@ -2,10 +2,10 @@
 
 ## 1. 结论
 
-本地控制端已完整迁移到 Node.js + TypeScript：CLI、HTTP API、YAML 配置、SQLite 状态库、
-结果目录与 Excel 报告、原生 ES Modules 前端全部保持兼容；远端 Python 执行器
-（`remote/remote_runner.py`、`remote/build_worker.py`）原样复用，被测系统不需要 Node.js。
-本地控制端不再依赖 Python 业务代码。
+本地控制端已迁移到 Node.js 和 TypeScript。CLI、HTTP API、YAML 配置、SQLite 状态库、
+结果目录与 Excel 报告已通过下列本地检查。原生 ES Modules 前端和远端 Python 执行器
+（`remote/remote_runner.py`、`remote/build_worker.py`）沿用原版。被测系统无需安装 Node.js。
+真实系统切换和远端托管任务仍需在专用环境验收。
 
 ## 2. 架构变化
 
@@ -42,17 +42,34 @@
 
 | 套件 | 命令 | 结果 |
 | --- | --- | --- |
-| 单元 + 集成（Vitest） | `npm test` | 23 文件 / **573 passed, 1 skipped** |
-| 浏览器验收（Playwright） | `npm run test:e2e` | **8 passed** |
-| 远端执行器（pytest） | `python3 -m pytest tests/python -q` | **227 passed** |
+| 单元 + 集成（Vitest） | `npm test` | 25 文件 / **620 passed, 1 skipped** |
+| 浏览器验收（Playwright） | `npm run test:e2e` | **11 passed** |
+| 远端执行器（pytest） | `python3 -m pytest tests/python -q` | umask 002、022 下各 **227 passed** |
 | 类型检查 | `npm run typecheck` | 通过（含 e2e DOM tsconfig） |
 | Lint | `npm run lint` | 通过 |
 | 格式 | `npm run format:check` | 通过 |
 | 构建 | `npm run build` | 通过 |
 | 打包安装 | `npm pack` + 干净目录 `npm install` | `autobench version`/`--help` 正常 |
 
-差分测试（本机存在参考仓库时运行，否则自动跳过）覆盖：配置指纹、SQLite 共享读写、
+本次复测使用 Node.js 26.13.1、Python 3.13、原 Python 仓库和本地 DSH 运行时。
+唯一跳过的用例仅在缺少参考仓库时运行。报告差分测试已实际执行。
+差分测试覆盖配置指纹、SQLite 共享读写、
 `scrub`/`sensitive_env`/`base_url`、报告 JSON、Excel 单元格、Python 读回无损 JSON。
+
+### 2026-12-16 审查后复测
+
+- 独立 CLI 进程验证 UnixBench 注册、退出码、暂停、取消和监听地址校验。
+- 35 项调度测试覆盖机器锁冲突、停止、启动回执丢失、历史配置、分阶段上传、
+  产物确认和共享 GRUB 菜单。已保存提交意图但缺少远端证据时，控制器保持暂停，禁止自动重放。
+- Chromium 通过实际 Web 服务启动任务、在服务重启后恢复控制，并验证远端只启动一次。
+  另有独立的取消用例。SSH/SFTP 使用本机 AsyncSSH 服务，任务状态由模拟程序维护。
+- 验证主机别名、否定规则、端口、哈希、吊销条目和多把私钥。传输中途断线时，
+  未完成的 SFTP 读写和后续请求会报告连接丢失。
+- 使用接受 TCP 连接但不回复 SSH 握手的本地服务复现 Web 崩溃。修复后由 `ssh2`
+  统一控制握手超时，连接检查会显示“SSH 握手超时”，同一 Web 进程可继续响应请求。
+- 文件预览最多读取 256 KiB 加一个字节。源码包和结果 ZIP 采用流式处理。
+  已在 V8 老生代上限为 64 MiB 的进程中验证 128 MiB 测试文件，Python `zipfile`
+  能独立读取中文路径并通过 CRC 检查。源码包保留 `tar` 默认的 1000 倍解压比例上限。
 
 ## 5. 需要真实环境验证的项目
 
@@ -70,7 +87,7 @@
 
 1. **取消语义**：Python 的 `asyncio.Task.cancel` 可在任意 `await` 点中断；Node 侧用
    `AbortSignal` + 协作式检查，取消后动作可能运行到下一个检查点才结束。所有可恢复
-   操作都有持久 ID，不会重复提交。
+   操作都有持久 ID，恢复时先核对已有任务。
 2. **Excel 表示层差异**：exceljs 的批注作者固定为 `Author`、字符串走 `sharedStrings`、
    不为每个明细页写 `_xlnm._FilterDatabase` 定义名。可见内容与语义样式已逐项验证一致。
 3. **SFTP 读取窗口**：为兼容 AsyncSSH fixture 与 ssh2，输出读取用 128 KiB 分片

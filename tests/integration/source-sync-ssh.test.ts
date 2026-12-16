@@ -13,7 +13,7 @@
  * unchanged files keep their mtime, deleted paths are removed).
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from 'vitest';
 import {
   existsSync,
   lstatSync,
@@ -77,13 +77,21 @@ beforeAll(async () => {
     },
     readFileSync(path.join(process.cwd(), 'remote', 'remote_runner.py'), 'utf8'),
   );
-  connection = await client.connection();
-  sftp = await connection.sftp();
 }, 90_000);
 
-afterAll(async () => {
+// Deliberately breaking a remote process can close the whole transport.
+// Reuse one authenticated connection within a test, never across failures.
+beforeEach(async () => {
+  connection = await client.connection();
+  sftp = await connection.sftp();
+});
+
+afterEach(async () => {
   await sftp?.close().catch(() => undefined);
   connection?.close();
+});
+
+afterAll(async () => {
   await server?.stop();
   if (scratchRoot !== undefined) rmSync(scratchRoot, { recursive: true, force: true });
 });

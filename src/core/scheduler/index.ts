@@ -10,17 +10,18 @@
  *  - the next system's jobs only start when the current jobs are archived.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { posix } from 'node:path';
 import {
-  AutoBenchError,
   AuthenticationFailed,
+  Cancelled,
   ConnectionLost,
   Paused,
   RemoteError,
   UncertainSubmission,
 } from '../../shared/errors.js';
-import { sleep } from '../../shared/async.js';
+import { sleep, throwIfAborted } from '../../shared/async.js';
 import { mergedEnv, type Config, type MachineConfig, type SystemConfig } from '../config/index.js';
 import type { Job, JobDetails, Store } from '../storage/store.js';
 import { TERMINAL } from '../storage/store.js';
@@ -52,14 +53,12 @@ export class Scheduler extends SystemSwitcher {
   private readonly store: Store;
   private readonly runId: string;
   private readonly report: ProgressReporter;
-  private readonly signal?: AbortSignal;
 
   constructor(options: SchedulerOptions) {
-    super(options.store.config(options.runId), options.clientFactory);
+    super(options.store.config(options.runId), options.clientFactory, options.signal);
     this.store = options.store;
     this.runId = options.runId;
     this.report = options.report ?? (() => undefined);
-    this.signal = options.signal;
   }
 
   private event(job: Job | null, message: string): void {
@@ -102,9 +101,20 @@ export class Scheduler extends SystemSwitcher {
     } else if (options.grub) {
       destination += ` / GRUB ${String(options.grub.id)}`;
     }
+    throwIfAborted(this.signal);
+    if (this.cancelled()) throw new Cancelled('cancelled before switching');
     this.store.update(job.id, 'switching', { reason: null, [key]: target });
     this.event(job, destination);
-    if (!(await SystemSwitcher.submitSwitch(current, probe, system, token, options.grub ?? null))) {
+    if (
+      !(await SystemSwitcher.submitSwitch(
+        current,
+        probe,
+        system,
+        token,
+        options.grub ?? null,
+        this.signal,
+      ))
+    ) {
       this.event(job, 'reboot acknowledgement lost; checking the original reboot');
     }
     return target;
@@ -122,7 +132,7 @@ export class Scheduler extends SystemSwitcher {
   }> {
     let current = await this.retry(() => this.findCurrent(machine, system));
     checkProbe(current.probe);
-    let details: JobDetails = this.store.job(job.id).details;
+    const details: JobDetails = this.store.job(job.id).details;
     const switchIntent = details.switch as Record<string, unknown> | undefined;
     let grub: Record<string, unknown> | null = null;
     if (!switchIntent && system.grub_entry) {
@@ -162,7 +172,7 @@ export class Scheduler extends SystemSwitcher {
           const evidence = { boot_id: current.probe.boot_id, target: grub };
           alreadyBooted = this.store
             .jobs(this.runId, machine.id)
-            .some((item) => JSON.stringify(item.details.grub_boot) === JSON.stringify(evidence));
+            .some((item) => isDeepStrictEqual(item.details.grub_boot, evidence));
         }
       }
     }
@@ -181,8 +191,7 @@ export class Scheduler extends SystemSwitcher {
       throw new RemoteError('system boot changed during preparation');
     }
     checkProbe(targetProbe, requirements);
-    details = this.store.job(job.id).details;
-    void details;
+
     return { client: target, probe: targetProbe, grub };
   }
 
@@ -314,7 +323,9 @@ export class Scheduler extends SystemSwitcher {
       });
       details = this.store.job(job.id).details;
     }
-    let status = await this.retry(() => jobStatus(client, job.id, directory!));
+    let status = await this.retry(() =>
+      jobStatus(client, job.id, directory!, { signal: this.signal }),
+    );
     if (this.cancelled() && !options.fetchOnly) {
       if (status.phase === 'absent') {
         this.store.update(job.id, 'cancelled', {
@@ -333,46 +344,46 @@ export class Scheduler extends SystemSwitcher {
             'is missing; automatic replay is disabled',
         );
       }
-      if (status.phase !== 'staged') {
-        const probe = await this.retry(() =>
-          this.probeSystem(this.client(machine, system), system),
+      // A staged manifest can precede either upload. Complete both before recording intent.
+      const probe = await this.retry(() => this.probeSystem(this.client(machine, system), system));
+      const expectedBoot = (details.manifest as Record<string, unknown>).boot_id;
+      if (probe.boot_id !== expectedBoot) {
+        throw new RemoteError('boot ID changed before submission; job will not be replayed');
+      }
+      this.store.update(job.id, 'preparing', { reason: null });
+      let manifest = details.manifest as Record<string, unknown>;
+      if (details.initialize) {
+        // Only the private remote manifest needs the frozen script.
+        manifest = { ...manifest, init_command: system.init_command };
+      }
+      await this.retry(() =>
+        stageJob(this.client(machine, system), {
+          sourcePath: benchmark.source_archive,
+          runnerSource: remoteRunnerSource(),
+          sourceSha256: String(benchmark.source_sha256),
+          jobId: job.id,
+          directory: directory!,
+          manifest,
+          signal: this.signal,
+        }),
+      );
+      if (this.cancelled() && !options.fetchOnly) {
+        status = await this.retry(() => cancelJob(client, job.id, directory!));
+      } else {
+        throwIfAborted(this.signal);
+        this.store.update(job.id, 'submitting', { submission_intent: true });
+        this.event(job, 'submitting detached benchmark job');
+        try {
+          // Do not retry this RPC. An absent response is not an absent service.
+          await startJob(this.client(machine, system), job.id, directory!, this.signal);
+        } catch (error) {
+          if (error instanceof ConnectionLost) {
+            this.event(job, 'submission response lost; reconciling the original job');
+          } else throw error;
+        }
+        status = await this.retry(() =>
+          jobStatus(client, job.id, directory!, { signal: this.signal }),
         );
-        const expectedBoot = (details.manifest as Record<string, unknown>).boot_id;
-        if (probe.boot_id !== expectedBoot) {
-          throw new RemoteError('boot ID changed before submission; job will not be replayed');
-        }
-        this.store.update(job.id, 'preparing', { reason: null });
-        let manifest = details.manifest as Record<string, unknown>;
-        if (details.initialize) {
-          // Only the private remote manifest needs the frozen script.
-          manifest = { ...manifest, init_command: system.init_command };
-        }
-        await this.retry(() =>
-          stageJob(this.client(machine, system), {
-            sourcePath: benchmark.source_archive,
-            runnerSource: remoteRunnerSource(),
-            sourceSha256: String(benchmark.source_sha256),
-            jobId: job.id,
-            directory: directory!,
-            manifest,
-            signal: this.signal,
-          }),
-        );
-        if (this.cancelled() && !options.fetchOnly) {
-          status = await this.retry(() => cancelJob(client, job.id, directory!));
-        } else {
-          this.store.update(job.id, 'submitting', { submission_intent: true });
-          this.event(job, 'submitting detached benchmark job');
-          try {
-            // Do not retry this RPC. An absent response is not an absent service.
-            await startJob(this.client(machine, system), job.id, directory!);
-          } catch (error) {
-            if (error instanceof ConnectionLost) {
-              this.event(job, 'submission response lost; reconciling the original job');
-            } else throw error;
-          }
-          status = await this.retry(() => jobStatus(client, job.id, directory!));
-        }
       }
     }
     while (status.phase !== 'terminal') {
@@ -399,7 +410,9 @@ export class Scheduler extends SystemSwitcher {
           this.event(job, (phase === 'warming_up' ? '预热中' : phase) + remaining);
         }
         await sleep(this.config.policy.poll_interval * 1000, this.signal);
-        status = await this.retry(() => jobStatus(client, job.id, directory!));
+        status = await this.retry(() =>
+          jobStatus(client, job.id, directory!, { signal: this.signal }),
+        );
       }
     }
     const finalJob = this.store.job(job.id);
@@ -412,62 +425,77 @@ export class Scheduler extends SystemSwitcher {
     fetchOnly: boolean,
   ): Promise<void> {
     await semaphore.acquire();
-    const lock = await this.store.machineLock(machine.id);
     try {
-      let stopped = false;
-      for (const job of this.store.jobs(this.runId, machine.id)) {
-        if (job.status === 'succeeded' || job.details.archived) {
-          if (job.status !== 'succeeded') stopped = true;
-          continue;
-        }
-        if (stopped && !fetchOnly && !this.cancelled()) {
-          if (job.status === 'pending') {
-            this.store.update(job.id, 'blocked', {
-              reason: 'earlier job on this machine failed',
-            });
+      throwIfAborted(this.signal);
+      const lock = await this.store.machineLock(machine.id);
+      try {
+        let stopped = false;
+        for (const job of this.store.jobs(this.runId, machine.id)) {
+          throwIfAborted(this.signal);
+          if (job.status === 'succeeded' || job.details.archived) {
+            if (job.status !== 'succeeded') stopped = true;
+            continue;
           }
-          continue;
-        }
-        if (TERMINAL.has(job.status)) {
-          stopped = true;
-          continue;
-        }
-        const system = machine.systems.find((item) => item.id === job.system);
-        if (!system) throw new RemoteError(`unknown system: ${job.system}`);
-        try {
-          await this.drive(machine, system, job, { fetchOnly });
-        } catch (error) {
-          if (
-            error instanceof Paused ||
-            error instanceof ConnectionLost ||
-            error instanceof AuthenticationFailed ||
-            error instanceof UncertainSubmission
-          ) {
-            const status = this.cancelled() ? 'cancel_pending' : 'paused';
-            this.store.update(job.id, status, { reason: (error as Error).message });
-            this.event(job, (error as Error).message);
-            // A temporarily paused job must not advance to the next OS.
-            if (!this.cancelled()) break;
-          } else if (
-            error instanceof AutoBenchError ||
-            error instanceof OSError ||
-            error instanceof Error
-          ) {
-            // Preserve jobs with a remote reference for recovery/collection.
-            const hasRemote = Boolean(this.store.job(job.id).details.remote_dir);
-            this.store.update(job.id, hasRemote ? 'paused' : 'failed', {
-              reason: (error as Error).message,
-            });
-            this.event(job, (error as Error).message);
+          if (stopped && !fetchOnly && !this.cancelled()) {
+            if (job.status === 'pending') {
+              this.store.update(job.id, 'blocked', {
+                reason: 'earlier job on this machine failed',
+              });
+            }
+            continue;
+          }
+          if (TERMINAL.has(job.status)) {
             stopped = true;
-            if (hasRemote) break;
-          } else throw error;
+            continue;
+          }
+          const system = machine.systems.find((item) => item.id === job.system);
+          if (!system) throw new RemoteError(`unknown system: ${job.system}`);
+          try {
+            await this.drive(machine, system, job, { fetchOnly });
+          } catch (error) {
+            if (this.signal?.aborted) {
+              this.store.update(job.id, 'paused', {
+                reason: 'Controller stopped; resume to reconcile the job.',
+              });
+              break;
+            }
+            if (
+              error instanceof Cancelled &&
+              this.cancelled() &&
+              !this.store.job(job.id).details.remote_dir
+            ) {
+              this.store.update(job.id, 'cancelled', { reason: error.message });
+              continue;
+            }
+            if (
+              error instanceof Paused ||
+              error instanceof ConnectionLost ||
+              error instanceof AuthenticationFailed ||
+              error instanceof UncertainSubmission
+            ) {
+              const status = this.cancelled() ? 'cancel_pending' : 'paused';
+              this.store.update(job.id, status, { reason: (error as Error).message });
+              this.event(job, (error as Error).message);
+              // A temporarily paused job must not advance to the next OS.
+              if (!this.cancelled()) break;
+            } else if (error instanceof Error) {
+              // Preserve jobs with a remote reference for recovery/collection.
+              const hasRemote = Boolean(this.store.job(job.id).details.remote_dir);
+              this.store.update(job.id, hasRemote ? 'paused' : 'failed', {
+                reason: (error as Error).message,
+              });
+              this.event(job, (error as Error).message);
+              stopped = true;
+              if (hasRemote) break;
+            } else throw error;
+          }
+          const final = this.store.job(job.id);
+          if (TERMINAL.has(final.status) && final.status !== 'succeeded') stopped = true;
         }
-        const final = this.store.job(job.id);
-        if (TERMINAL.has(final.status) && final.status !== 'succeeded') stopped = true;
+      } finally {
+        await lock.release();
       }
     } finally {
-      await lock.release();
       semaphore.release();
     }
   }
@@ -476,7 +504,9 @@ export class Scheduler extends SystemSwitcher {
     const root = path.join(this.config.policy.output_dir, this.runId);
     const lock = await this.store.runLock(this.runId);
     try {
+      throwIfAborted(this.signal);
       this.store.requireExecutable(this.runId);
+      requirementsFor(this.config);
       this.store.setRunStatus(this.runId, 'running');
       this.store.snapshot(this.runId, root);
       const semaphore = new Semaphore(this.config.policy.parallel_machines);
@@ -503,8 +533,6 @@ export class Scheduler extends SystemSwitcher {
     }
   }
 }
-
-class OSError extends Error {}
 
 class Semaphore {
   private available: number;

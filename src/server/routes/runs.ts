@@ -6,7 +6,7 @@
  */
 
 import { createReadStream, existsSync, mkdtempSync, rmSync, statSync, lstatSync } from 'node:fs';
-import { readdir } from 'node:fs/promises';
+import { readdir, open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -208,7 +208,7 @@ export function registerRunRoutes(server: FastifyInstance, context: AppContext):
       kind: 'run',
       runId,
       key: `${directory}:${runId}`,
-      factory: async () => executeRun(runId, directory, { report: () => undefined }),
+      factory: (signal) => executeRun(runId, directory, { signal }),
     });
     await sendJson(reply, { run_id: runId, state_dir: directory, operation }, 202);
   });
@@ -337,8 +337,9 @@ export function registerRunRoutes(server: FastifyInstance, context: AppContext):
       kind: action,
       runId,
       key: `${directory}:${runId}`,
-      factory: () =>
+      factory: (signal) =>
         executeRun(runId, directory, {
+          signal,
           fetchOnly: action === 'fetch',
           cancel: action === 'cancel',
           report: () => undefined,
@@ -411,12 +412,22 @@ export function registerRunRoutes(server: FastifyInstance, context: AppContext):
       if (/\.(html?|svg)$/i.test(selected)) {
         throw new HttpError(415, '此类报告请下载查看');
       }
-      const handle = await import('node:fs/promises');
-      const value = await handle.readFile(selected);
       const limit = 256 * 1024;
-      const truncated = value.length > limit;
+      const file = await open(selected, 'r');
+      const value = Buffer.alloc(limit + 1);
+      let size = 0;
+      try {
+        while (size < value.length) {
+          const { bytesRead } = await file.read(value, size, value.length - size);
+          if (!bytesRead) break;
+          size += bytesRead;
+        }
+      } finally {
+        await file.close();
+      }
+      const truncated = size > limit;
       await sendJson(reply, {
-        text: value.subarray(0, limit).toString('utf8'),
+        text: value.subarray(0, Math.min(size, limit)).toString('utf8'),
         truncated,
       });
       return;
@@ -430,22 +441,22 @@ export function registerRunRoutes(server: FastifyInstance, context: AppContext):
     const root = await resultRoot(runId, query.state_dir);
     const directory = mkdtempSync(path.join(tmpdir(), 'autobench-'));
     const target = path.join(directory, 'archive.zip');
-    const { createZipSync } = await import('../services/zip.js');
-    createZipSync(
-      target,
-      (await listArtifacts(root)).map((item) => ({
-        source: artifact(root, item.path),
-        name: `${runId}/${item.path}`,
-      })),
-    );
-    await reply
-      .header('content-type', 'application/zip')
-      .header('content-disposition', `attachment; filename="autobench-${runId}.zip"`)
-      .send(
-        createReadStream(target).on('close', () =>
-          rmSync(directory, { recursive: true, force: true }),
-        ),
+    try {
+      const { createZip } = await import('../services/zip.js');
+      await createZip(
+        target,
+        (await listArtifacts(root)).map((item) => ({
+          source: artifact(root, item.path),
+          name: `${runId}/${item.path}`,
+        })),
       );
+      await reply
+        .header('content-type', 'application/zip')
+        .header('content-disposition', `attachment; filename="autobench-${runId}.zip"`)
+        .send(createReadStream(target));
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   async function buildRunReport(

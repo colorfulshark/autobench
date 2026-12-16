@@ -11,6 +11,7 @@ import {
   AuthenticationFailed,
   ConfigurationFieldError,
   ConnectionLost,
+  SshHandshakeTimeout,
 } from '../../shared/errors.js';
 import {
   connectionFor,
@@ -106,6 +107,9 @@ async function probeSsh(
   } catch (error) {
     if (error instanceof AuthenticationFailed) {
       throw new AutoBenchError('SSH 认证失败，请检查用户名和所选认证方式。');
+    }
+    if (error instanceof SshHandshakeTimeout) {
+      throw new AutoBenchError('SSH 握手超时，请检查目标主机的 SSH 服务、端口和网络连接。');
     }
     if (error instanceof ConnectionLost) {
       throw new AutoBenchError('连接失败，请检查主机地址、端口、网络和代理设置。');

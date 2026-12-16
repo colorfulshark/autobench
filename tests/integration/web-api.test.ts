@@ -7,6 +7,8 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { pythonWithAsyncSsh } from '../helpers/ssh-fixture.js';
 import { createHash } from 'node:crypto';
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -390,6 +392,14 @@ describe('run history', () => {
     });
     expect(missing.statusCode).toBe(404);
 
+    const name = '中文日志.txt';
+    await writeFile(path.join(outputDir, runId, name), 'x'.repeat(2 ** 21));
+    const large = await inject({
+      method: 'GET',
+      url: `/api/runs/${runId}/artifact?state_dir=${stateDir}&path=${encodeURIComponent(name)}&preview=true`,
+    });
+    expect(large.statusCode).toBe(200);
+    expect(large.json()).toEqual({ text: 'x'.repeat(256 * 1024), truncated: true });
     const archive = await inject({
       method: 'GET',
       url: `/api/runs/${runId}/archive?state_dir=${stateDir}`,
@@ -397,6 +407,20 @@ describe('run history', () => {
     expect(archive.statusCode).toBe(200);
     expect(archive.headers['content-type']).toBe('application/zip');
     expect(archive.rawPayload.subarray(0, 2).toString('utf8')).toBe('PK');
-    void config;
+    execFileSync(
+      pythonWithAsyncSsh(),
+      [
+        '-c',
+        `
+import io, sys, zipfile
+with zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())) as archive:
+    assert archive.testzip() is None
+    assert archive.read('${runId}/${name}') == b'x' * (2**21)
+    assert archive.read('${runId}/report.txt') == b'hello artifact'
+    assert '${runId}/.hidden' not in archive.namelist()
+`,
+      ],
+      { input: archive.rawPayload },
+    );
   });
 });

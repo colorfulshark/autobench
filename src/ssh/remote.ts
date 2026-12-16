@@ -12,7 +12,7 @@ import {
   fsyncSync,
   lstatSync,
   openSync,
-  readFileSync,
+  createReadStream,
   readdirSync,
   renameSync,
   rmSync,
@@ -20,6 +20,7 @@ import {
   writeSync,
 } from 'node:fs';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { posix } from 'node:path';
 import type { ClientChannel } from 'ssh2';
@@ -29,6 +30,7 @@ import {
   RemoteError,
   UncertainSubmission,
 } from '../shared/errors.js';
+import { throwIfAborted } from '../shared/async.js';
 import { privateDir } from '../core/storage/locks.js';
 import { fileSha256 } from '../core/config/index.js';
 import {
@@ -127,29 +129,30 @@ export async function streamingSha256(file: string): Promise<string> {
   return fileSha256(file);
 }
 
-/** Upload a local file atomically: temp name, chmod, then POSIX rename. */
-export async function atomicUpload(
+/** Publish only completed transfers. A retry may replace an existing staged file. */
+async function publish(
   connection: SshConnection,
-  localPath: string,
   remotePath: string,
+  write: (sftp: SftpSession, temp: string) => Promise<void>,
 ): Promise<void> {
   const sftp = await connection.sftp();
   try {
     const parent = posix.dirname(remotePath);
-    await sftp.mkdir(parent);
+    const pending: string[] = [];
+    let dir = parent;
+    while (dir !== posix.dirname(dir) && !(await sftp.exists(dir))) {
+      pending.push(dir);
+      dir = posix.dirname(dir);
+    }
+    for (const name of pending.reverse()) await sftp.mkdir(name);
     await sftp.chmod(parent, 0o700);
-    const temp = `${remotePath}.upload-${randomUUID().replace(/-/g, '')}`;
+    const temp = `${remotePath}.upload-${randomUUID()}`;
     try {
-      const data = readFileSync(localPath);
-      await sftp.writeFile(temp, data, 0o600);
+      await write(sftp, temp);
       await sftp.chmod(temp, 0o600);
       await sftp.rename(temp, remotePath);
     } catch (error) {
-      try {
-        await sftp.remove(temp);
-      } catch {
-        // The temp file may never have been created.
-      }
+      await sftp.remove(temp).catch(() => undefined);
       throw error;
     }
   } finally {
@@ -157,24 +160,28 @@ export async function atomicUpload(
   }
 }
 
-/** Upload in-memory content atomically. */
+export async function atomicUpload(
+  connection: SshConnection,
+  localPath: string,
+  remotePath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await publish(connection, remotePath, async (sftp, temp) => {
+    throwIfAborted(signal);
+    await pipeline(
+      createReadStream(localPath),
+      sftp.wrapper.createWriteStream(temp, { mode: 0o600 }),
+      { signal },
+    );
+  });
+}
+
 export async function atomicUploadBytes(
   connection: SshConnection,
   data: Buffer,
   remotePath: string,
 ): Promise<void> {
-  const sftp = await connection.sftp();
-  try {
-    const parent = posix.dirname(remotePath);
-    await sftp.mkdir(parent);
-    await sftp.chmod(parent, 0o700);
-    const temp = `${remotePath}.upload-${randomUUID().replace(/-/g, '')}`;
-    await sftp.writeFile(temp, data, 0o600);
-    await sftp.chmod(temp, 0o600);
-    await sftp.rename(temp, remotePath);
-  } finally {
-    await sftp.close();
-  }
+  await publish(connection, remotePath, (sftp, temp) => sftp.writeFile(temp, data, 0o600));
 }
 
 export interface StageOptions {
@@ -196,14 +203,22 @@ export async function stageJob(client: RemoteClient, options: StageOptions): Pro
     throw new RemoteError('local source no longer matches the frozen source checksum');
   }
   const payload = { job_id: options.jobId, job_dir: options.directory, manifest: options.manifest };
+  throwIfAborted(options.signal);
   const staged = (await client.call('stage', payload, { signal: options.signal })) as {
     source_valid?: boolean;
   };
   const connection = await client.connection();
   try {
+    throwIfAborted(options.signal);
     if (staged.source_valid !== true) {
-      await atomicUpload(connection, options.sourcePath, String(options.manifest.source_path));
+      await atomicUpload(
+        connection,
+        options.sourcePath,
+        String(options.manifest.source_path),
+        options.signal,
+      );
     }
+    throwIfAborted(options.signal);
     await atomicUploadBytes(
       connection,
       Buffer.from(options.runnerSource, 'utf8'),
@@ -219,8 +234,9 @@ export async function startJob(
   client: RemoteClient,
   jobId: string,
   directory: string,
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
-  return client.call('start', { job_id: jobId, job_dir: directory });
+  return client.call('start', { job_id: jobId, job_dir: directory }, { signal });
 }
 
 export async function jobStatus(
@@ -283,6 +299,7 @@ export async function submitSwitch(
     token: string;
     grub?: Record<string, unknown>;
   },
+  signal?: AbortSignal,
 ): Promise<Record<string, unknown>> {
   const request: Record<string, unknown> = {
     root: payload.root,
@@ -291,7 +308,7 @@ export async function submitSwitch(
     token: payload.token,
   };
   if (payload.grub !== undefined) request.grub = payload.grub;
-  return client.call('switch', request);
+  return client.call('switch', request, { signal });
 }
 
 /**
@@ -370,7 +387,6 @@ export async function downloadArtifacts(
       closeSync(fd);
     }
   }
-  rmSync(destination, { recursive: true, force: true });
   renameSync(partial, destination);
   const parentFd = openSync(path.dirname(destination), 'r');
   try {

@@ -54,14 +54,20 @@ export function pythonWithAsyncSsh(): string {
   return 'python3';
 }
 
-export async function startSshFixture(): Promise<FixtureServer> {
+export async function startSshFixture(
+  options: { simulateJobs?: boolean } = {},
+): Promise<FixtureServer> {
   const workspace = mkdtempSync(path.join(tmpdir(), 'ab-ssh-'));
   const configPath = path.join(workspace, 'config.json');
   const python = pythonWithAsyncSsh();
-  const child: ChildProcess = spawn(python, [SERVER, configPath], {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    cwd: process.cwd(),
-  });
+  const child: ChildProcess = spawn(
+    python,
+    [SERVER, configPath, ...(options.simulateJobs ? ['--simulate-jobs'] : [])],
+    {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: process.cwd(),
+    },
+  );
   let stderr = '';
   child.stderr?.on('data', (chunk: Buffer) => {
     stderr += chunk.toString('utf8');

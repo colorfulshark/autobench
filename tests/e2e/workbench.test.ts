@@ -6,16 +6,18 @@
  * acceptance covered: navigation, configuration loading/validation, YAML
  * round-tripping, connection probing, report preview and the mobile layout.
  *
- * Remote work is not simulated here: only read-only pages are exercised so the
- * tests never touch real machines.
+ * Run controls use a loopback SSH server which only simulates job RPCs.
  */
 
 import { expect, test, type Page } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { createServer, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { makeTarArchive } from '../helpers/config-fixtures.js';
+
+import { machineFor, policyFor, startSshFixture } from '../helpers/ssh-fixture.js';
 
 let serverProcess: ChildProcess | null = null;
 let baseUrl = '';
@@ -48,8 +50,7 @@ function configDocument(): string {
   ].join('\n');
 }
 
-/** Start the built server on an ephemeral port and wait for its banner. */
-async function startServer(): Promise<void> {
+async function initialize(): Promise<void> {
   workspace = mkdtempSync(path.join(tmpdir(), 'ab-e2e-'));
   await makeTarArchive(path.join(workspace, 'source.tar.gz'), [
     { name: 'UnixBench/Run', content: '#!/bin/sh\n', mode: 0o755 },
@@ -58,6 +59,10 @@ async function startServer(): Promise<void> {
   writeFileSync(path.join(workspace, 'known_hosts'), '');
   configPath = path.join(workspace, 'bench.yaml');
   writeFileSync(configPath, configDocument());
+}
+
+/** Restarting the web server must preserve the workspace and its run history. */
+async function startServer(): Promise<void> {
   const port = 18000 + Math.floor(Math.random() * 2000);
   baseUrl = `http://127.0.0.1:${port}`;
   const child = spawn(
@@ -112,11 +117,13 @@ async function openWorkbench(page: Page): Promise<void> {
 }
 
 test.beforeAll(async () => {
+  await initialize();
   await startServer();
 });
 
-test.afterAll(() => {
-  serverProcess?.kill('SIGTERM');
+test.afterAll(async () => {
+  if (serverProcess && serverProcess.exitCode === null && !serverProcess.killed) await stopServer();
+  if (workspace) rmSync(workspace, { recursive: true, force: true });
 });
 
 test('opens the fixture configuration and switches pages', async ({ page }) => {
@@ -209,3 +216,130 @@ test('keeps the page responsive at a mobile width', async ({ page }) => {
   );
   expect(overflow).toBeLessThanOrEqual(2);
 });
+
+test('keeps the web process alive after an SSH handshake timeout', async ({ request }) => {
+  // Accept TCP but never send an SSH identification line. Keep our side
+  // open even if the client ends its write side before ssh2 times out.
+  const peers = new Set<Socket>();
+  const silent = createServer({ allowHalfOpen: true }, (socket) => {
+    peers.add(socket);
+    socket.resume();
+  });
+  await new Promise<void>((resolve, reject) => {
+    silent.once('error', reject);
+    silent.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = silent.address();
+    if (!address || typeof address === 'string') throw new Error('missing test port');
+    const started = await request.post(`${baseUrl}/api/connections/probe`, {
+      data: {
+        ssh: {
+          host: '127.0.0.1',
+          port: address.port,
+          username: 'bench',
+          agent: false,
+          known_hosts: path.join(workspace, 'known_hosts'),
+        },
+        connect_timeout: 1,
+      },
+    });
+    expect(started.status()).toBe(202);
+    const { id } = (await started.json()) as { id: string };
+    await expect
+      .poll(async () => {
+        const result = await request.get(`${baseUrl}/api/operations/${id}`);
+        return (await result.json()) as unknown;
+      })
+      .toMatchObject({
+        status: 'completed',
+        result: {
+          checks: [
+            {
+              id: 'connection',
+              status: 'failed',
+              message: expect.stringContaining('SSH 握手超时'),
+            },
+          ],
+        },
+      });
+    expect(peers.size).toBe(1);
+    expect((await request.get(baseUrl)).status()).toBe(200);
+  } finally {
+    silent.close();
+    for (const socket of peers) socket.destroy();
+  }
+});
+
+async function stopServer(): Promise<void> {
+  const child = serverProcess!;
+  child.kill('SIGTERM');
+  await expect.poll(() => child.exitCode, { timeout: 8000 }).toBe(0);
+}
+
+for (const action of ['resume', 'cancel']) {
+  test(`starts a job and handles ${action} through the workbench`, async ({ page }) => {
+    const ssh = await startSshFixture({ simulateJobs: true });
+    const starts = path.join(ssh.root, 'starts');
+    try {
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          version: 1,
+          policy: { ...policyFor(path.join(workspace, 'state')), poll_interval: 0.2 },
+          machines: [machineFor(ssh)],
+          benchmarks: [
+            {
+              id: 'ub',
+              type: 'unixbench',
+              source_archive: path.join(workspace, 'source.tar.gz'),
+              warmup: false,
+              repetitions: 1,
+            },
+          ],
+        }),
+      );
+      await openWorkbench(page);
+      const primary = page.locator('#primary-action');
+      for (let i = 0; i < 4; i++) {
+        await expect(primary).toHaveText('下一步');
+        await primary.click();
+      }
+      await expect(primary).toHaveText(/检查配置|保存并检查/);
+      await primary.click();
+      await expect(primary).toHaveText('开始测试');
+      const created = page.waitForResponse(
+        (r) => r.url().endsWith('/api/runs') && r.request().method() === 'POST',
+      );
+      await primary.click();
+      const { run_id } = (await (await created).json()) as { run_id: string };
+      const status = async () => {
+        const response = await page.request.get(`${baseUrl}/api/runs/${run_id}`);
+        return (await response.json()) as { status: string; controller_active: boolean };
+      };
+      await expect.poll(() => existsSync(starts), { timeout: 10000 }).toBe(true);
+      if (action === 'resume') {
+        await stopServer();
+        await startServer();
+        await openWorkbench(page);
+        await expect.poll(status).toMatchObject({ status: 'paused', controller_active: false });
+        await page.getByRole('tab', { name: '运行记录' }).click();
+        await page.locator(`[data-history-control="open"][data-run="${run_id}"]`).click();
+        await page.getByRole('button', { name: '恢复控制' }).click();
+        await expect.poll(status).toMatchObject({ controller_active: true });
+        writeFileSync(path.join(ssh.root, 'finish'), '');
+      } else {
+        await page.getByRole('button', { name: '取消运行' }).click();
+      }
+      await expect.poll(status, { timeout: 10000 }).toMatchObject({
+        status: action === 'resume' ? 'succeeded' : 'cancelled',
+        controller_active: false,
+      });
+      expect(readFileSync(starts, 'utf8').trim().split('\n')).toHaveLength(1);
+    } finally {
+      writeFileSync(configPath, configDocument());
+      await ssh.stop();
+      rmSync(ssh.workspace, { recursive: true, force: true });
+    }
+  });
+}

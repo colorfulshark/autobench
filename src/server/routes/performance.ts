@@ -388,7 +388,7 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
         options.system,
         options.autoSwitch,
         options.progress,
-        options.forceReboot === true ? { forceReboot: true } : {},
+        { forceReboot: options.forceReboot, signal: options.signal },
       );
       return { client: prepared.client, probe: prepared.probe };
     },
@@ -399,6 +399,7 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
         options.probe,
         options.operation,
         options.progress,
+        { signal: options.signal },
       );
     },
     executeBuildDeploy: async (options) => {
@@ -414,6 +415,7 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
           protected: options.protected ?? new Set<string>(),
           resume: options.resume,
           retryConnections: options.retryConnections,
+          signal: options.signal,
         },
       );
     },
@@ -443,7 +445,7 @@ async function productionActions(input: ActionsInput): Promise<ControllerActions
           if (Buffer.isBuffer(update.chunk)) options.onChunk(update.chunk);
         },
         options.timeout,
-        { strict: options.strict },
+        { strict: options.strict, signal: options.signal },
       ),
     upload: async (client, localPath, remotePath) => {
       const connection = await client.connection();

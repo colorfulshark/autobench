@@ -120,7 +120,7 @@ export async function buildApp(options: AppOptions): Promise<AppContext> {
     clean: scrub,
     remember,
     close: async () => {
-      await operations.stop();
+      await Promise.all([operations.stop(), stopPerformance()]);
       await server.close();
     },
   };
@@ -139,11 +139,6 @@ export async function buildApp(options: AppOptions): Promise<AppContext> {
   const stopPerformance = registerPerformanceRoutes(server, context, {
     ...(options.performanceRuntime !== undefined ? { runtime: options.performanceRuntime } : {}),
   });
-  const baseClose = (): Promise<void> => context.operations.stop().then(() => server.close());
-  context.close = async () => {
-    await stopPerformance();
-    await baseClose();
-  };
   registerConfigRoutes(server, context, runtime);
   registerOperationsRoutes(server, context);
   registerInspectionRoutes(server, context);
@@ -156,10 +151,10 @@ export async function buildApp(options: AppOptions): Promise<AppContext> {
 export async function startServer(
   options: AppOptions & { port: number; openBrowser: boolean },
 ): Promise<void> {
-  const address = options.host;
+  const address = normalizeListenAddress(options.host);
   const browserHost = address === '0.0.0.0' ? '127.0.0.1' : address === '::' ? '::1' : address;
   const authority = (value: string): string => (value.includes(':') ? `[${value}]` : value);
-  const app = await buildApp(options);
+  const app = await buildApp({ ...options, host: address });
   await app.server.listen({ host: address, port: options.port });
   process.stdout.write(`AutoBench Web: http://${authority(address)}:${options.port}\n`);
   if (address === '0.0.0.0' || address === '::') {

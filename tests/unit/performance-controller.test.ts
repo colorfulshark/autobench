@@ -132,6 +132,8 @@ describe('operation detach rules', () => {
 
   it('detects operations that have not started their command yet', () => {
     expect(beforeCommand(op({ tool: 'build_deploy', phase: 'connecting' }))).toBe(true);
+    expect(beforeCommand(op({ phase: 'syncing' }))).toBe(true);
+    expect(beforeCommand(op({ phase: 'syncing', submitted: true }))).toBe(false);
     expect(beforeCommand(op({ tool: 'build_deploy', phase: 'reconnecting', exit_code: 0 }))).toBe(
       true,
     );
@@ -886,6 +888,57 @@ describe('controller construction', () => {
 });
 
 describe('pause and detach semantics', () => {
+  it.each(['pause', 'stop'] as const)(
+    'interrupts switch preflight on %s and waits for cleanup',
+    async (action) => {
+      const fixture = await controllerFixture();
+      let enter!: () => void, release!: () => void;
+      const entered = new Promise<void>((resolve) => {
+        enter = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let signal: AbortSignal | undefined;
+      let switched = false;
+      fixture.actions.remoteHandler = async (_tool, _system, _params, progress, abort) => {
+        signal = abort;
+        progress({ phase: 'checking' });
+        enter();
+        await released;
+        progress({ phase: 'switching' });
+        switched = true;
+        return {};
+      };
+      const pending = fixture.controller.dispatch('switch_system', { system: TARGET });
+      await entered;
+      fixture.controller.request(action);
+      try {
+        await new Promise((resolve) => setImmediate(resolve));
+        expect(signal?.aborted).toBe(true);
+        expect(fixture.task.operation?.status).toBe('running');
+      } finally {
+        release();
+      }
+      await expect(pending).resolves.toMatchObject({ status: 'skipped' });
+      expect(switched).toBe(false);
+    },
+  );
+
+  it('finishes verifying an already requested reboot on pause', async () => {
+    const fixture = await controllerFixture();
+    fixture.actions.remoteHandler = async (_tool, _system, _params, progress, signal) => {
+      progress({ phase: 'switching' });
+      progress({ phase: 'checking' });
+      fixture.controller.request('pause');
+      expect(signal?.aborted).toBe(false);
+      return { boot_id: 'after' };
+    };
+    await expect(
+      fixture.controller.dispatch('switch_system', { system: TARGET }),
+    ).resolves.toMatchObject({ status: 'completed' });
+  });
+
   it('skips a build that has not started its remote command yet', async () => {
     const fixture = await controllerFixture({
       spec: { software: ['lib'], software_revision: 'b'.repeat(64) },

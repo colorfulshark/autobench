@@ -11,7 +11,7 @@ import { createReadStream } from 'node:fs';
 import { open, readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { list as listTar } from 'tar';
 import { ConfigurationFieldError } from '../../shared/errors.js';
 import {
   BENCHMARK_TYPES,
@@ -698,76 +698,6 @@ export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
-interface TarMember {
-  name: string;
-  type: 'file' | 'dir' | 'link' | 'hardlink' | 'other';
-  linkname: string;
-}
-
-/**
- * Minimal tar reader for the safety checks the controller performs before a
- * source archive may be staged: no traversal, no links, no duplicate files.
- * Supports uncompressed, gzip and bzip2/xz-free archives (tar/gz), matching the
- * formats the CLI accepts and refusing anything it cannot inspect.
- */
-export function readTarMembers(buffer: Buffer): TarMember[] {
-  const members: TarMember[] = [];
-  let offset = 0;
-  let longName: string | null = null;
-  let longLink: string | null = null;
-  while (offset + 512 <= buffer.length) {
-    const header = buffer.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const name = readString(header, 0, 100);
-    const mode = readString(header, 100, 8);
-    const sizeField = readString(header, 124, 12);
-    const typeflag = String.fromCharCode(header[156] ?? 0);
-    const linkname = readString(header, 157, 100);
-    const prefix = readString(header, 345, 155);
-    const size = Number.parseInt(sizeField.trim() || '0', 8);
-    if (!Number.isFinite(size) || size < 0) throw new Error('invalid tar member size');
-    if (mode.trim() && !/^[0-7]+$/.test(mode.trim())) throw new Error('invalid tar member mode');
-    const fullName = longName ?? (prefix ? `${prefix}/${name}` : name);
-    const fullLink = longLink ?? linkname;
-    const dataStart = offset + 512;
-    const dataEnd = dataStart + size;
-    if (dataEnd > buffer.length) throw new Error('truncated tar archive');
-    if (typeflag === 'L') {
-      longName = readString(buffer, dataStart, size).replace(/\0+$/, '');
-    } else if (typeflag === 'K') {
-      longLink = readString(buffer, dataStart, size).replace(/\0+$/, '');
-    } else if (typeflag === 'x' || typeflag === 'g') {
-      // PAX headers are metadata only; the following entry carries the payload.
-    } else {
-      const type: TarMember['type'] =
-        typeflag === '0' || typeflag === '\0' || typeflag === '7'
-          ? 'file'
-          : typeflag === '5'
-            ? 'dir'
-            : typeflag === '2'
-              ? 'link'
-              : typeflag === '1'
-                ? 'hardlink'
-                : 'other';
-      members.push({ name: fullName, type, linkname: fullLink });
-      longName = null;
-      longLink = null;
-    }
-    offset = dataStart + Math.ceil(size / 512) * 512;
-  }
-  return members;
-}
-
-function readString(buffer: Buffer, start: number, length: number): string {
-  const slice = buffer.subarray(start, start + length);
-  const end = slice.indexOf(0);
-  return slice.subarray(0, end === -1 ? slice.length : end).toString('utf8');
-}
-
-function isGzip(buffer: Buffer): boolean {
-  return buffer.length > 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
-}
-
 /**
  * Freeze the digest and resolve one unambiguous UnixBench source directory.
  * Mutates the benchmark in place, like the previous Python helper.
@@ -777,25 +707,31 @@ export async function inspectArchive(benchmark: BenchmarkConfig): Promise<void> 
   if (benchmark.source_sha256 && benchmark.source_sha256 !== digest) {
     throw new Error(`source checksum mismatch: ${benchmark.id}`);
   }
-  const raw = await readFile(benchmark.source_archive);
-  const buffer = isGzip(raw) ? gunzipSync(raw) : raw;
-  const members = readTarMembers(buffer);
   const names = new Set<string>();
-  for (const member of members) {
-    const normalized = normalizePosix(member.name);
-    if (normalized === null) throw new Error(`unsafe archive member: ${member.name}`);
-    if (member.type !== 'file' && member.type !== 'dir') {
-      throw new Error(`unsafe archive member: ${member.name}`);
-    }
-    if (member.type === 'file') {
-      if (names.has(normalized)) throw new Error(`duplicate archive member: ${member.name}`);
-      names.add(normalized);
-    }
-  }
+  let invalid: Error | undefined;
+  // The listing drains each body immediately and applies PAX/GNU long paths.
+  // Report validation errors after draining rather than throwing in an event listener.
+  await listTar({
+    file: benchmark.source_archive,
+    strict: true,
+    maxReadSize: 128 * 1024,
+    onReadEntry(entry) {
+      if (invalid) return;
+      const name = normalizePosix(entry.path);
+      const file = entry.type === 'File' || entry.type === 'OldFile';
+      if (name === null || (!file && entry.type !== 'Directory')) {
+        invalid = new Error(`unsafe archive member: ${entry.path}`);
+      } else if (file) {
+        if (names.has(name)) invalid = new Error(`duplicate archive member: ${entry.path}`);
+        names.add(name);
+      }
+    },
+  });
+  if (invalid) throw invalid;
   const candidates = [...names]
     .filter((name) => path.posix.basename(name) === 'Run')
     .map((name) => path.posix.dirname(name))
-    .filter((dir) => names.has(`${dir}/Makefile`))
+    .filter((dir) => names.has(path.posix.join(dir, 'Makefile')))
     .sort();
   let subdir: string | undefined;
   if (benchmark.source_subdir !== null) {

@@ -138,6 +138,9 @@ def test_snapshot_detects_changed_and_removed_files(tmp_path):
     (source / "changed").write_text("old")
     (source / "removed").write_text("gone")
     (source / "dir").mkdir()
+    for name in ("kept", "changed", "removed"):
+        (source / name).chmod(0o644)
+        os.utime(source / name, ns=(1_000_000_000, 1_000_000_000))
     entries = {
         "kept": ["file", 0o644, (source / "kept").stat().st_mtime_ns, sha(b"same")],
         "changed": ["file", 0o644, (source / "changed").stat().st_mtime_ns, sha(b"old")],

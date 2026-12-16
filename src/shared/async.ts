@@ -73,6 +73,7 @@ export async function retryWithBackoff<T>(
   const random = options.random ?? Math.random;
   for (;;) {
     try {
+      throwIfAborted(options.signal);
       return await operation();
     } catch (error) {
       if (options.signal?.aborted) throw new Cancelled();

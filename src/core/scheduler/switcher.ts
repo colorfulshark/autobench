@@ -7,6 +7,7 @@
  * rule that a system may not switch while its jobs are unarchived.
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import path from 'node:path';
@@ -20,7 +21,7 @@ import {
   TargetMismatch,
   UncertainSubmission,
 } from '../../shared/errors.js';
-import { retryWithBackoff, sleep } from '../../shared/async.js';
+import { retryWithBackoff, sleep, throwIfAborted } from '../../shared/async.js';
 import {
   connectionFor,
   mergedEnv,
@@ -115,7 +116,11 @@ export class SystemSwitcher {
   protected readonly config: Config;
   private readonly clientFactory: ClientFactory;
 
-  constructor(config: Config, clientFactory?: ClientFactory) {
+  constructor(
+    config: Config,
+    clientFactory?: ClientFactory,
+    protected readonly signal?: AbortSignal,
+  ) {
     this.config = config;
     this.clientFactory = clientFactory ?? defaultClientFactory;
   }
@@ -130,18 +135,12 @@ export class SystemSwitcher {
     options: { timeoutSeconds?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
     const timeoutMs = (options.timeoutSeconds ?? this.config.policy.reconnect_timeout) * 1000;
-    try {
-      return await retryWithBackoff(operation, {
-        timeoutMs,
-        signal: options.signal,
-        retry: (error: unknown) =>
-          error instanceof ConnectionLost || error instanceof ChecksumError,
-        onTimeout: (error) => new Paused(error instanceof Error ? error.message : String(error)),
-      });
-    } catch (error) {
-      if (error instanceof Paused) throw error;
-      throw error;
-    }
+    return retryWithBackoff(operation, {
+      timeoutMs,
+      signal: options.signal ?? this.signal,
+      retry: (error: unknown) => error instanceof ConnectionLost || error instanceof ChecksumError,
+      onTimeout: (error) => new Paused(error instanceof Error ? error.message : String(error)),
+    });
   }
 
   /**
@@ -155,6 +154,7 @@ export class SystemSwitcher {
     const failures: Error[] = [];
     const seen = new Set<string>();
     for (const system of [preferred, null, ...machine.systems]) {
+      throwIfAborted(this.signal);
       const connection = connectionFor(machine, system);
       const key = JSON.stringify(connection);
       if (seen.has(key)) continue;
@@ -183,13 +183,16 @@ export class SystemSwitcher {
     system: SystemConfig,
     requirements?: string[],
   ): Promise<RemoteProbe> {
-    const probe =
-      requirements === undefined ? await client.probe() : await client.probe(requirements);
+    const probe = await client.probe(requirements ?? [], { signal: this.signal });
+    throwIfAborted(this.signal);
     if (system.grub_entry && probe.efi?.current === system.boot_entry) {
-      return client.probe(requirements ?? [], {
+      const menu = await client.probe(requirements ?? [], {
         grub: true,
         grubBootEntry: system.boot_entry,
+        signal: this.signal,
       });
+      throwIfAborted(this.signal);
+      return menu;
     }
     return probe;
   }
@@ -210,7 +213,7 @@ export class SystemSwitcher {
       return (
         grub.id === entry.id &&
         grub.signature === entry.signature &&
-        grub.identity === menu.identity
+        isDeepStrictEqual(grub.identity, menu.identity)
       );
     }
     return entries.filter((item) => Boolean(item.matches_boot)).length === 1;
@@ -302,15 +305,21 @@ export class SystemSwitcher {
     system: SystemConfig,
     token: string,
     grub: Record<string, unknown> | null,
+    signal?: AbortSignal,
   ): Promise<boolean> {
     try {
-      await submitSwitch(current, {
-        root: current.root(probe),
-        previousBootId: probe.boot_id,
-        bootEntry: system.boot_entry,
-        token,
-        ...(grub !== null ? { grub } : {}),
-      });
+      throwIfAborted(signal);
+      await submitSwitch(
+        current,
+        {
+          root: current.root(probe),
+          previousBootId: probe.boot_id,
+          bootEntry: system.boot_entry,
+          token,
+          ...(grub !== null ? { grub } : {}),
+        },
+        signal,
+      );
       return true;
     } catch (error) {
       if (error instanceof ConnectionLost || error instanceof UncertainSubmission) return false;
@@ -326,6 +335,7 @@ export class SystemSwitcher {
   ): Promise<{ client: RemoteClient; probe: RemoteProbe }> {
     const deadline = target.deadline as number;
     while (Date.now() / 1000 < deadline) {
+      throwIfAborted(signal);
       try {
         const current = await this.findCurrent(machine, system);
         if (current.probe.boot_id !== target.previous_boot_id) {

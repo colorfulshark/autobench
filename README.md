@@ -565,11 +565,11 @@ npm run format:check
 npm test
 ```
 
-单元测试与集成测试使用本地临时 SSH/SFTP 服务器（`tests/python/ssh_test_server.py`，由 AsyncSSH 驱动）与模拟远端，不需要真实机器。后续可用 `AUTOBENCH_TEST_PYTHON` 指定带 `asyncssh` 的解释器，默认使用仓库旁的 `.venv`。
+单元、集成和浏览器测试会启动本地 SSH/SFTP 服务器（`tests/python/ssh_test_server.py`）。请用 `AUTOBENCH_TEST_PYTHON` 指定已安装 `asyncssh` 的 Python 解释器。未设置时依次尝试 `../autobench/.venv/bin/python`、`.venv/bin/python` 和 `python3`。
 
 ### 浏览器端到端验收（Playwright）
 
-使用模拟远端验证五步配置向导、文件选择器、YAML 往返、运行控制、报告预览及移动端布局：
+浏览器测试覆盖配置向导、YAML 往返、页面导航、运行控制及移动端布局。
 
 ```bash
 npm run build
@@ -577,7 +577,7 @@ npx playwright install --with-deps chromium
 npm run test:e2e
 ```
 
-浏览器测试会启动真实的本地 Web 服务与 Chromium，只访问只读页面，不会连接或重启任何目标机器。
+测试会启动本地 Web 服务和 Chromium。运行控制用例通过页面启动任务，关闭并重启 Web 服务后恢复控制，检查同一任务只提交一次，并单独验证取消流程。测试使用本机 SSH 连接和模拟的远端任务，不会执行系统重启。
 
 ### 真实环境验收（需显式配置）
 

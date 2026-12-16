@@ -3,6 +3,7 @@
  * remote worker's execution contract (build argv, run argv, requirements).
  */
 
+import { unixbench } from './unixbench.js';
 import type { BenchmarkConfig } from '../core/config/types.js';
 
 export interface BenchmarkAdapter {
@@ -16,7 +17,7 @@ export interface BenchmarkAdapter {
 
 export type BenchmarkType = BenchmarkConfig['type'];
 
-const registry = new Map<BenchmarkType, BenchmarkAdapter>();
+const registry = new Map<BenchmarkType, BenchmarkAdapter>([['unixbench', unixbench]]);
 
 export function registerAdapter(type: BenchmarkType, adapter: BenchmarkAdapter): void {
   registry.set(type, adapter);

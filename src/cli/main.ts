@@ -27,10 +27,9 @@ function expandState(value: string): string {
 }
 
 /** Map any expected failure to the CLI's single error line and exit code 1. */
-async function guarded(operation: () => Promise<void> | void): Promise<number> {
+async function guarded(operation: () => Promise<void | number> | void): Promise<number> {
   try {
-    await operation();
-    return 0;
+    return (await operation()) ?? 0;
   } catch (error) {
     if (error instanceof AutoBenchError || error instanceof Error) {
       process.stderr.write(`Error: ${error.message}\n`);
@@ -39,13 +38,6 @@ async function guarded(operation: () => Promise<void> | void): Promise<number> {
     process.stderr.write(`Error: ${String(error)}\n`);
     return 1;
   }
-}
-
-function interrupted(): never {
-  process.stderr.write(
-    'Controller stopped. Remote jobs continue; use resume with the printed run ID.\n',
-  );
-  process.exit(130);
 }
 
 export async function main(argv: string[] = process.argv): Promise<void> {
@@ -101,7 +93,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
           const result = await inspections(parsed, options.machine ?? null);
           process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
           if (result.some((item) => Array.isArray(item.errors) && item.errors.length > 0)) {
-            process.exitCode = 1;
+            return 1;
           }
         });
       });
@@ -120,7 +112,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
           report: (message) => process.stdout.write(`${message}\n`),
         });
         process.stdout.write(`Run ${runId}: ${outcome}\n`);
-        if (outcome !== 'succeeded') process.exitCode = 1;
+        return outcome === 'succeeded' ? 0 : 1;
       });
     });
 
@@ -137,7 +129,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
       if (outcome === 'cancel_requested') return;
       process.stdout.write(`Run ${runId}: ${outcome}\n`);
       const cancelled = options.cancel === true && outcome === 'cancelled';
-      if (outcome !== 'succeeded' && !cancelled) process.exitCode = 1;
+      return outcome === 'succeeded' || cancelled ? 0 : 1;
     });
   };
 
@@ -225,6 +217,7 @@ export async function main(argv: string[] = process.argv): Promise<void> {
     await program.parseAsync(argv);
   } catch (error) {
     if ((error as { code?: string }).code === 'commander.helpDisplayed') return;
-    interrupted();
+    if (!(error instanceof Error && 'exitCode' in error)) throw error;
+    process.exitCode = 1;
   }
 }

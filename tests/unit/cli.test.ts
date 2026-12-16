@@ -8,12 +8,14 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { loadConfig } from '../../src/core/config/index.js';
 import { Store } from '../../src/core/storage/store.js';
 import { makeTarArchive } from '../helpers/config-fixtures.js';
+
+import { startSshFixture, machineFor, policyFor } from '../helpers/ssh-fixture.js';
 
 interface CliResult {
   code: number;
@@ -222,5 +224,63 @@ describe('web', () => {
     expect(zero.code).not.toBe(0);
     const large = await cli(['web', '--port', '70000', '--state-dir', stateDir]);
     expect(large.code).not.toBe(0);
+  }, 90_000);
+});
+
+describe('scheduler exit codes in fresh processes', () => {
+  it('loads UnixBench without the web service and reports business failures', async () => {
+    const ssh = await startSshFixture({ simulateJobs: true });
+    try {
+      const machine = machineFor(ssh);
+      const filename = path.join(workspace, 'single.yaml');
+      const config = {
+        version: 1,
+        policy: policyFor(stateDir),
+        machines: [machine],
+        benchmarks: [{ id: 'ub', source_archive: 'source.tar.gz' }],
+      };
+      await writeFile(filename, JSON.stringify(config));
+      const doctor = await cli(['doctor', filename]);
+      expect(doctor.code, doctor.stderr + doctor.stdout).toBe(0);
+      await writeFile(path.join(ssh.root, 'finish'), '');
+      const ok = await cli(['run', filename]);
+      expect(ok.stdout).toMatch(/: succeeded/);
+      expect(ok.code).toBe(0);
+      machine.systems[0]!.boot_entry = '0002';
+      await writeFile(filename, JSON.stringify(config));
+      const failed = await cli(['run', filename]);
+      expect(failed.stdout).toMatch(/: failed/);
+      expect(failed.code).toBe(1);
+      const missing = await cli(['doctor', filename]);
+      expect(missing.code).toBe(1);
+    } finally {
+      await ssh.stop();
+      await rm(ssh.workspace, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it('distinguishes incomplete fetch, queued cancellation and completed cancellation', async () => {
+    const store = new Store(stateDir);
+    try {
+      const id = store.create(await loadConfig(configPath));
+      const args = [id, '--state-dir', stateDir];
+      const fetch = await cli(['fetch', ...args]);
+      expect(fetch.stdout).toContain(': paused');
+      expect(fetch.code).toBe(1);
+      const lock = await store.runLock(id);
+      try {
+        const pending = await cli(['cancel', ...args]);
+        expect(pending.code).toBe(0);
+        expect(pending.stdout).toContain('Cancellation requested');
+        expect(store.run(id).cancel_requested).toBe(1);
+      } finally {
+        await lock.release();
+      }
+      const done = await cli(['cancel', ...args]);
+      expect(done.code).toBe(0);
+      expect(done.stdout).toContain(': cancelled');
+    } finally {
+      store.close();
+    }
   }, 90_000);
 });

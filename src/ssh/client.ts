@@ -6,6 +6,7 @@
  * classification so a lost reply is never mistaken for a failed command.
  */
 
+import { throwIfAborted } from '../shared/async.js';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
@@ -13,6 +14,7 @@ import type { Socket } from 'node:net';
 import type { Readable, Writable } from 'node:stream';
 import {
   Client,
+  type AnyAuthMethod,
   type ClientChannel,
   type ConnectConfig,
   type ParsedKey,
@@ -24,6 +26,7 @@ import {
   AuthenticationFailed,
   ConnectionLost,
   RemoteError,
+  SshHandshakeTimeout,
   UncertainSubmission,
   connectionReason,
 } from '../shared/errors.js';
@@ -93,22 +96,21 @@ export class SshConnection {
       // The SSH config file must never silently override the configured policy.
       agent: ssh.agent ? (process.env.SSH_AUTH_SOCK ?? undefined) : undefined,
     };
-    if (ssh.password !== null) config.password = ssh.password;
-    if (ssh.client_keys.length > 0) {
-      for (const keyPath of ssh.client_keys) {
-        try {
-          config.privateKey = readFileSync(keyPath);
-          break;
-        } catch {
-          // A missing key is reported once every configured path is exhausted.
-        }
-      }
-      if (config.privateKey === undefined) {
-        throw new AuthenticationFailed(
-          `unable to read private key for ${label}; load encrypted keys into an SSH agent`,
-        );
+    const username = ssh.username;
+    const methods: AnyAuthMethod[] = [{ type: 'none', username }];
+    for (const keyPath of ssh.client_keys) {
+      try {
+        methods.push({ type: 'publickey', username, key: readFileSync(keyPath) });
+      } catch {
+        // A missing file should not prevent trying another configured identity.
       }
     }
+    if (ssh.client_keys.length && methods.length === 1) {
+      throw new AuthenticationFailed(`unable to read private key for ${label}`);
+    }
+    if (config.agent) methods.push({ type: 'agent', username, agent: config.agent });
+    if (ssh.password !== null) methods.push({ type: 'password', username, password: ssh.password });
+    config.authHandler = methods;
     if (ssh.verify_host_key) {
       config.hostVerifier = (key: Buffer): boolean => {
         const result = verifyHostKey({
@@ -127,27 +129,31 @@ export class SshConnection {
     if (socket !== null) config.sock = socket;
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => {
-          connection.client.end();
-          reject(new ConnectionLost(`${label} unavailable (超时)`));
-        }, timeout);
-        connection.client.once('ready', () => {
-          clearTimeout(timer);
+        // Let ssh2 own the handshake deadline via readyTimeout. The socket
+        // may emit more errors after a failed handshake or during shutdown.
+        const { client } = connection;
+        let handshaking = true;
+        client.on('error', (error: Error) => {
+          if (handshaking) {
+            handshaking = false;
+            reject(connection.classify(error));
+          }
+          // Keep listening after ready and wake pending channels on failure.
+          client.destroy();
+        });
+        client.once('ready', () => {
+          handshaking = false;
           resolve();
         });
-        const fail = (error: Error): void => {
-          clearTimeout(timer);
-          reject(connection.classify(error));
-        };
-        connection.client.once('error', fail);
-        connection.client.once('close', () => {
-          clearTimeout(timer);
-          reject(new ConnectionLost(`SSH connection closed during handshake for ${label}`));
+        client.once('close', () => {
+          if (handshaking) {
+            handshaking = false;
+            reject(new ConnectionLost(`SSH connection closed during handshake for ${label}`));
+          }
         });
-        connection.client.connect(config);
+        client.connect(config);
       });
     } catch (error) {
-      connection.client.removeAllListeners();
       connection.close();
       if (connection.hostKeyError !== null) {
         throw new AuthenticationFailed(
@@ -161,7 +167,10 @@ export class SshConnection {
 
   private classify(error: Error & { level?: string; code?: string | number }): Error {
     const level = error.level;
-    if (level === 'client-authentication' || level === 'client-timeout') {
+    if (level === 'client-timeout') {
+      return new SshHandshakeTimeout(`SSH 握手超时（${this.label}）`);
+    }
+    if (level === 'client-authentication') {
       return new AuthenticationFailed(`SSH authentication/host-key check failed for ${this.label}`);
     }
     if (
@@ -212,6 +221,7 @@ export class SshConnection {
 
   /** Open an exec channel without consuming its output, for streaming callers. */
   async openChannel(command: string, options: OpenChannelOptions = {}): Promise<ClientChannel> {
+    throwIfAborted(options.signal);
     return new Promise<ClientChannel>((resolve, reject) => {
       const settle = (error: Error): void => {
         options.signal?.removeEventListener('abort', onAbort);
@@ -338,10 +348,40 @@ export class SftpSession {
   constructor(
     private readonly sftp: SFTPWrapper,
     private readonly label: string,
-  ) {}
+  ) {
+    // ssh2 flushes pending callbacks on EOF, but a request *after* EOF
+    // (including cleanup of a partially read file) would wait forever.
+    const disconnected = (): void => this.disconnected.abort();
+    sftp.once('end', disconnected);
+    sftp.once('close', disconnected);
+    sftp.on('error', disconnected);
+  }
+
+  private readonly disconnected = new AbortController();
+
+  private async request<T>(
+    send: (resolve: (value: T) => void, reject: (error: Error) => void) => void,
+  ): Promise<T> {
+    const signal = this.disconnected.signal;
+    const lost = () => new ConnectionLost(`SFTP connection closed for ${this.label}`);
+    if (signal.aborted) throw lost();
+    let onClose!: () => void;
+    try {
+      return await new Promise<T>((resolve, reject) => {
+        onClose = () => reject(lost());
+        signal.addEventListener('abort', onClose, { once: true });
+        send(resolve, reject);
+      });
+    } catch (error) {
+      if (signal.aborted) throw lost();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', onClose);
+    }
+  }
 
   async mkdir(directory: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
+    await this.request<void>((resolve, reject) => {
       this.sftp.mkdir(directory, { mode: 0o700 }, (error) => {
         if (
           error &&
@@ -357,7 +397,7 @@ export class SftpSession {
   }
 
   async chmod(file: string, mode: number): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
+    await this.request<void>((resolve, reject) => {
       this.sftp.chmod(file, mode, (error) => {
         if (error) reject(new RemoteError(`SFTP chmod failed for ${this.label}: ${String(error)}`));
         else resolve();
@@ -366,8 +406,8 @@ export class SftpSession {
   }
 
   async rename(from: string, to: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
-      this.sftp.rename(from, to, (error) => {
+    await this.request<void>((resolve, reject) => {
+      this.sftp.ext_openssh_rename(from, to, (error) => {
         if (error)
           reject(new RemoteError(`SFTP rename failed for ${this.label}: ${String(error)}`));
         else resolve();
@@ -376,7 +416,7 @@ export class SftpSession {
   }
 
   async remove(file: string): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
+    await this.request<void>((resolve, reject) => {
       this.sftp.unlink(file, (error) => {
         if (error)
           reject(new RemoteError(`SFTP remove failed for ${this.label}: ${String(error)}`));
@@ -386,19 +426,19 @@ export class SftpSession {
   }
 
   async exists(file: string): Promise<boolean> {
-    return new Promise<boolean>((resolve) => {
+    return this.request<boolean>((resolve) => {
       this.sftp.stat(file, (error) => resolve(error === undefined || error === null));
     });
   }
 
   async stat(file: string): Promise<Stats | null> {
-    return new Promise<Stats | null>((resolve) => {
+    return this.request<Stats | null>((resolve) => {
       this.sftp.stat(file, (error, stats) => resolve(error ? null : stats));
     });
   }
 
   async readFile(file: string): Promise<Buffer> {
-    return new Promise<Buffer>((resolve, reject) => {
+    return this.request<Buffer>((resolve, reject) => {
       this.sftp.readFile(file, (error, data) => {
         if (error) reject(new RemoteError(`SFTP read failed for ${this.label}: ${String(error)}`));
         else resolve(data);
@@ -407,7 +447,7 @@ export class SftpSession {
   }
 
   async writeFile(file: string, data: Buffer, mode = 0o600): Promise<void> {
-    await new Promise<void>((resolve, reject) => {
+    await this.request<void>((resolve, reject) => {
       this.sftp.writeFile(file, data, { mode }, (error) => {
         if (error) reject(new RemoteError(`SFTP write failed for ${this.label}: ${String(error)}`));
         else resolve();
@@ -423,7 +463,7 @@ export class SftpSession {
     write: (chunk: Buffer) => void,
     signal?: AbortSignal,
   ): Promise<void> {
-    const handle = await new Promise<Buffer>((resolve, reject) => {
+    const handle = await this.request<Buffer>((resolve, reject) => {
       this.sftp.open(remote, 'r', (error, fileHandle) => {
         if (error) reject(new RemoteError(`SFTP open failed for ${this.label}: ${String(error)}`));
         else resolve(fileHandle);
@@ -436,7 +476,7 @@ export class SftpSession {
         if (signal?.aborted) throw new ConnectionLost(`SFTP download cancelled for ${this.label}`);
         const size = Math.min(1024 * 1024, end - position);
         const buffer = Buffer.alloc(size);
-        const read = await new Promise<number>((resolve, reject) => {
+        const read = await this.request<number>((resolve, reject) => {
           this.sftp.read(handle, buffer, 0, size, position, (error, bytesRead) => {
             if (error)
               reject(new RemoteError(`SFTP read failed for ${this.label}: ${String(error)}`));
@@ -448,17 +488,22 @@ export class SftpSession {
         position += read;
       }
     } finally {
-      await new Promise<void>((resolve) => {
-        this.sftp.close(handle, () => resolve());
-      });
+      if (!this.disconnected.signal.aborted) {
+        await this.request<void>((resolve) => {
+          this.sftp.close(handle, () => resolve());
+        });
+      }
     }
   }
 
   async close(): Promise<void> {
-    this.sftp.end();
+    if (!this.disconnected.signal.aborted) this.sftp.end();
+    this.disconnected.abort();
   }
 
   get wrapper(): SFTPWrapper {
+    if (this.disconnected.signal.aborted)
+      throw new ConnectionLost(`SFTP connection closed for ${this.label}`);
     return this.sftp;
   }
 }
@@ -501,11 +546,13 @@ export class RemoteClient {
     payload: Record<string, unknown> = {},
     options: RemoteCallOptions = {},
   ): Promise<Record<string, unknown>> {
+    throwIfAborted(options.signal);
     const encoded = JSON.stringify(payload);
     const argv = ['python3', '-c', this.source, action];
     if (action !== 'stage') argv.push(encoded);
     const connection = await this.connection();
     try {
+      throwIfAborted(options.signal);
       const result = await connection.exec(shellJoin(argv), {
         timeoutMs: (options.timeoutMs ?? 60) * 1000,
         signal: options.signal,

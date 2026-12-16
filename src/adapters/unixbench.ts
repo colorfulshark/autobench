@@ -2,7 +2,7 @@
 
 import { shellSplit } from '../shared/shell.js';
 import type { BenchmarkConfig } from '../core/config/types.js';
-import { registerAdapter, type BenchmarkAdapter } from './index.js';
+import type { BenchmarkAdapter } from './index.js';
 
 /** Compiler from an explicit `CC=` make assignment, never evaluated locally. */
 function compilerArgs(benchmark: BenchmarkConfig): string[] {
@@ -43,7 +43,5 @@ const unixbench: BenchmarkAdapter = {
     };
   },
 };
-
-registerAdapter('unixbench', unixbench);
 
 export { unixbench };

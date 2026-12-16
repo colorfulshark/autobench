@@ -38,7 +38,7 @@ import {
   TargetMismatch,
   UncertainSubmission,
 } from '../shared/errors.js';
-import { AsyncLock, TimeoutError as AsyncTimeoutError } from '../shared/async.js';
+import { throwIfAborted, AsyncLock, TimeoutError as AsyncTimeoutError } from '../shared/async.js';
 import * as diagnostics from './diagnostics.js';
 import { WRITE_ERROR, validateExperiment } from './experiment.js';
 import * as goals from './goals.js';
@@ -191,6 +191,7 @@ export interface ControllerActions {
     op: Record<string, unknown>,
     progress: Progress,
     resume?: boolean,
+    signal?: AbortSignal,
   ): Promise<void>;
   kernels(system: string): Promise<Array<Record<string, unknown>>>;
   remote(
@@ -198,6 +199,7 @@ export interface ControllerActions {
     system: string,
     args: Record<string, unknown>,
     progress: Progress,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>>;
 }
 
@@ -355,10 +357,12 @@ export function configurationError(result: Record<string, unknown>): string {
 export function beforeCommand(op: Operation | null | undefined): boolean {
   if (!op) return false;
   const phase = op.phase;
+  if (op.tool === 'switch_system') return phase === 'checking' && !op.switch_requested;
   if (op.tool === 'build_deploy') {
     return (
       phase === 'connecting' ||
       phase === 'checking' ||
+      (phase === 'syncing' && !op.submitted) ||
       (phase === 'reconnecting' && 'exit_code' in op)
     );
   }
@@ -857,10 +861,21 @@ export class Controller {
    * Python's `asyncio.CancelledError` surfacing inside the action layer.
    */
   progress(update: Record<string, unknown>): void {
+    throwIfAborted(this.work?.signal);
     const op = this.t.operation;
-    if ((this.t.status === 'pausing' || this.t.status === 'stopping') && beforeCommand(op)) {
+    const stopping = this.t.status === 'pausing' || this.t.status === 'stopping';
+    if (stopping && op?.phase === 'switching' && update.phase === 'switching') {
+      // An EFI bootstrap can be followed by a second reboot for GRUB.
+      throw new AutoBenchError('已停止后续系统切换，继续前请核对当前启动项。');
+    }
+    if (stopping && beforeCommand(op)) {
       // A lock callback can already be scheduled when pause is requested.
       throw new Cancelled();
+    }
+    if (op?.tool === 'switch_system' && update.phase === 'switching') {
+      // Once a reboot was requested we must finish verifying it, even if
+      // the user pauses while the machine is coming back up.
+      op.switch_requested = true;
     }
     const chunk = update.chunk;
     if (Buffer.isBuffer(chunk) && chunk.length > 0) {
@@ -1068,34 +1083,14 @@ export class Controller {
     await work.promise;
   }
 
-  /**
-   * Await `promise`, but abandon it when the current work item is cancelled.
-   *
-   * Python cancelled the whole coroutine; the action layer has no cancellation
-   * channel that reaches an in-flight SSH call, so the controller abandons the
-   * awaited operation exactly where Python would have raised `CancelledError`
-   * and lets the detached call die at its next `progress()`/completion.
-   */
+  // The operation owns its file locks. Wait for cleanup before marking the
+  // task paused, so a resumed controller cannot race a detached operation.
   private async cancellable<T>(promise: Promise<T>): Promise<T> {
     const signal = this.work?.signal;
-    if (!signal) return promise;
-    if (signal.aborted) {
-      promise.catch(() => undefined);
-      throw new Cancelled();
-    }
-    let onAbort: (() => void) | undefined;
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        promise.catch(() => undefined);
-        reject(new Cancelled());
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    aborted.catch(() => undefined);
     try {
-      return await Promise.race([promise, aborted]);
+      return await promise;
     } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
+      throwIfAborted(signal);
     }
   }
 
@@ -1675,7 +1670,13 @@ export class Controller {
         result = (await this.benchmark(op)) as Record<string, unknown>;
       } else if (name === 'build_deploy') {
         await this.cancellable(
-          this.actions.build(String(p.software), op, this.progressCallback, recover),
+          this.actions.build(
+            String(p.software),
+            op,
+            this.progressCallback,
+            recover,
+            options.signal,
+          ),
         );
         // Deployment has verified the target EFI and may have rebooted.
         delete t.system_recovery;
@@ -1692,8 +1693,9 @@ export class Controller {
       } else {
         const system =
           p.system === undefined || p.system === null ? this.spec.target : asText(p.system);
+        if (name === 'switch_system') this.progress({ phase: 'checking' });
         result = await this.cancellable(
-          this.actions.remote(name, system, p, this.progressCallback),
+          this.actions.remote(name, system, p, this.progressCallback, options.signal),
         );
         if (name === 'run_configuration_experiment') this.recordExperiment(op, result);
         if (name === 'ssh_exec' && !result.exit_code && WRITE_ERROR.test(asText(result.output))) {

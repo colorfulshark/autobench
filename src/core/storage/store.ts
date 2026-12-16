@@ -22,7 +22,7 @@ import {
 import path from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { AutoBenchError } from '../../shared/errors.js';
-import { forRun, type Config } from '../config/index.js';
+import { configFromFrozen, forRun, type Config } from '../config/index.js';
 import { privateDir, type FileLock, acquireFileLock } from './locks.js';
 
 export const TERMINAL = new Set(['succeeded', 'failed', 'interrupted', 'cancelled']);
@@ -296,7 +296,7 @@ export class Store {
     for (const benchmark of frozen.benchmarks ?? []) {
       if (!('warmup' in benchmark)) benchmark.warmup = false;
     }
-    return frozen as unknown as Config;
+    return configFromFrozen(frozen);
   }
 
   runs(): RunSummaryRow[] {

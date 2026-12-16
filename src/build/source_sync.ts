@@ -944,7 +944,8 @@ function channelExit(
       channel.close();
       finish();
     };
-    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
     // SSH sends `exit-status` after the last stdout byte, but the channel
     // `close` event is not guaranteed for every server implementation (the
     // AsyncSSH test fixture closes without it for some helpers). The exit
@@ -1038,6 +1039,7 @@ export async function rsyncTransfer(
       let pending = '';
       let total = 0;
       local.stdout.on('data', (chunk: Buffer) => {
+        if (signal?.aborted) return;
         pending += chunk.toString('utf8');
         const lines = pending.split('\n');
         pending = lines.pop() ?? '';
@@ -1068,10 +1070,12 @@ export async function rsyncTransfer(
       throw new RemoteError('rsync 未返回有效的远端命令');
     }
     const command = `cd ${shellQuote(posixJoin(job, 'incoming'))} && ${shellJoin(argv)}`;
+    throwIfAborted(signal);
     channel = await connection.openChannel(command);
     const remote = channel;
     const remoteExit = channelExit(remote, collectStream(remote.stderr), signal);
     remote.on('error', () => undefined);
+    throwIfAborted(signal);
 
     let remoteEnded = false;
     const endRemote = (): void => {
@@ -1191,9 +1195,11 @@ export async function gitTransfer(
   relay.pause();
   let channel: Awaited<ReturnType<SshConnection['openChannel']>> | null = null;
   try {
+    throwIfAborted(signal);
     channel = await connection.openChannel(command);
     const remote = channel;
     remote.on('error', () => undefined);
+    throwIfAborted(signal);
     const remoteExit = channelExit(remote, collectStream(remote.stderr), signal);
     relay.pipe(remote);
     const closed = await remoteExit;
@@ -1295,9 +1301,11 @@ export async function scpTransfer(
   const command = shellJoin(['scp', '-t', posixJoin(job, 'incoming')]);
   let channel: Awaited<ReturnType<SshConnection['openChannel']>> | null = null;
   try {
+    throwIfAborted(signal);
     channel = await connection.openChannel(command);
     const remote = channel;
     remote.on('error', () => undefined);
+    throwIfAborted(signal);
     const reader = new ChannelReader(remote.stdout);
     const remoteExit = channelExit(remote, collectStream(remote.stderr), signal);
     const write = async (buffer: Buffer): Promise<void> => {
@@ -1417,6 +1425,7 @@ export async function transfer(
       await scpTransfer(connection, source, job, result.changed, progress, signal);
     }
   }
+  throwIfAborted(signal);
   const next = readFileSync(path.join(directory, 'next.gz'));
   await sftp.writeFile(posixJoin(job, 'next.gz'), next);
 }
@@ -1433,6 +1442,7 @@ export interface SyncTransferArgs {
   info: Record<string, unknown>;
   progress: (update: Record<string, unknown>) => void;
   requireCleanGit: boolean;
+  signal?: AbortSignal;
 }
 
 function prepareInfo(info: Record<string, unknown>): PrepareInfo {
@@ -1465,6 +1475,6 @@ export async function syncTransfer(args: SyncTransferArgs): Promise<void> {
     args.protected,
     prepareInfo(args.info),
     (update) => args.progress(update as Record<string, unknown>),
-    { requireCleanGit: args.requireCleanGit },
+    { requireCleanGit: args.requireCleanGit, signal: args.signal },
   );
 }

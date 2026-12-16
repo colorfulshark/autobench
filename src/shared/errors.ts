@@ -28,6 +28,9 @@ export class ConfigurationFieldError extends AutoBenchError {
 
 export class ConnectionLost extends AutoBenchError {}
 
+/** The SSH transport did not become ready within the connection deadline. */
+export class SshHandshakeTimeout extends ConnectionLost {}
+
 export class AuthenticationFailed extends AutoBenchError {}
 
 export class RemoteError extends AutoBenchError {}

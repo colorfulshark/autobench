@@ -30,9 +30,7 @@ import {
 } from '../core/config/index.js';
 import type { Builder, BuildAction, Software } from '../build/models.js';
 import { getAdapter } from '../adapters/index.js';
-// The registry is populated by importing each adapter, mirroring Python's lazy
-// `get_adapter` import so callers never have to register adapters themselves.
-import '../adapters/unixbench.js';
+import { throwIfAborted } from '../shared/async.js';
 import { acquireFileLock, machineLockPath, privateDir } from '../core/storage/locks.js';
 import { SystemSwitcher } from '../core/scheduler/switcher.js';
 import type { RemoteClient, RemoteProbe, SshConnection } from '../ssh/client.js';
@@ -72,6 +70,7 @@ export interface PreparedTarget {
 }
 
 export interface PrepareTargetOptions {
+  signal?: AbortSignal;
   config: Config;
   machine: MachineConfig;
   system: SystemConfig;
@@ -81,6 +80,7 @@ export interface PrepareTargetOptions {
 }
 
 export interface DeployCommandOptions {
+  signal?: AbortSignal;
   client: RemoteClient;
   connection: SshConnection;
   script: string;
@@ -109,6 +109,7 @@ export interface RemoteBuildOptions {
 }
 
 export interface BuildDeployOptions {
+  signal?: AbortSignal;
   config: Config;
   software: Software;
   source: string;
@@ -129,6 +130,7 @@ export interface ActionDeps {
   prepareTarget(options: PrepareTargetOptions): Promise<PreparedTarget>;
   /** `build_deploy.retry_target_lock`: retry only connection/reservation. */
   retryTargetLock(options: {
+    signal?: AbortSignal;
     config: Config;
     client: RemoteClient;
     probe: RemoteProbe;
@@ -332,6 +334,7 @@ export class Actions {
     op: Record<string, unknown>,
     progress: Progress,
     resume = false,
+    signal?: AbortSignal,
   ): Promise<void> {
     const saved = this.packages.get(name);
     if (!saved) throw new ConfigurationFieldError('找不到已保存的软件', []);
@@ -348,7 +351,7 @@ export class Actions {
         runId: String(op.id),
         progress,
         requireCleanGit: true,
-        retryConnect: (operation) => switcher.retry(operation),
+        retryConnect: (operation) => switcher.retry(operation, { signal }),
       });
       // A resumed build continues inside the existing remote work directory.
       if (resume && typeof op.work_dir === 'string') {
@@ -365,6 +368,7 @@ export class Actions {
       protected: this.protected,
       resume,
       retryConnections: true,
+      signal,
     });
   }
 
@@ -407,6 +411,7 @@ export class Actions {
     system: string,
     args: Record<string, unknown>,
     progress: Progress,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
     const switching = tool === 'switch_system';
     if (!switching && !SYSTEM_OPERATIONS.has(tool)) {
@@ -415,11 +420,12 @@ export class Actions {
     const entry = this.target(system);
     const machine = entry.machine;
     let target = entry.system;
-    const switcher = new SystemSwitcher(this.config);
+    const switcher = new SystemSwitcher(this.config, undefined, signal);
     const machineLock = await acquireFileLock(
       machineLockPath(this.config.policy.state_dir, machine.id),
     );
     try {
+      throwIfAborted(signal);
       const candidate = typeof args.candidate_grub === 'string' ? args.candidate_grub : '';
       if (candidate) {
         // A candidate kernel must resolve to a verified, selectable GRUB entry,
@@ -433,6 +439,7 @@ export class Actions {
         machine,
         system: target,
         autoSwitch: switching,
+        signal,
         progress,
         ...(candidate ? { forceReboot: true } : {}),
       });
@@ -454,6 +461,7 @@ export class Actions {
           env: Record<string, string> = {},
           timeout = 1800,
         ): Promise<CommandOutput> => {
+          throwIfAborted(signal);
           progress({ phase: 'executing' });
           const chunks: Buffer[] = [];
           let total = 0;
@@ -483,6 +491,7 @@ export class Actions {
             env,
             timeout,
             strict: tool !== 'ssh_exec',
+            signal,
             onChunk,
           });
           return {
@@ -589,6 +598,7 @@ export class Actions {
         client,
         probe,
         operation: execute,
+        signal,
         progress,
       });
       return result;

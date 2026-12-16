@@ -27,7 +27,7 @@
 1. `npm run build` 成功，`node dist/cli/entry.js --help` 输出全部 9 个命令。
 2. `npm run typecheck`、`npm run lint`、`npm run format:check` 全部通过。
 3. `npm test` 全部通过（单元 + 集成；含 Python 差分测试，需本机存在参考仓库时才运行）。
-4. `npm run test:e2e` 通过（Playwright 8 项）。
+4. `npm run test:e2e` 通过（Playwright 11 项，含 SSH 握手超时、启动、服务重启后恢复和取消）。
 5. `python3 -m pytest tests/python -q` 通过（远端执行器回归）。
 6. 用一份真实配置执行 `autobench validate` / `discover`（只读探测）确认 CLI 行为。
 7. 检查 `git grep -n "autobench\."` 不再有 TS 代码依赖 Python 模块。

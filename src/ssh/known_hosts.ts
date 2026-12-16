@@ -43,7 +43,7 @@ export function readKnownHosts(file: string): KnownHostEntry[] {
     if (fields.length < 3) continue;
     const [hostField, keyType, ...rest] = fields;
     if (!hostField || !keyType || rest.length === 0) continue;
-    const encoded = rest.join(' ');
+    const encoded = rest[0]!;
     const decoded = decodeKeyBlob(encoded);
     if (decoded === null) continue;
     const hashed = HASHED_PREFIX.test(hostField);
@@ -94,10 +94,12 @@ export interface VerificationResult {
  * negated pattern matches).
  */
 export function verifyHostKey(options: VerificationOptions): VerificationResult {
-  const candidates = candidateNames(options.host, options.alias ?? null, options.port);
-  const relevant = options.entries.filter((entry) =>
-    entry.hosts.some((host) => matchesEntry(host, entry.hashed, candidates)),
-  );
+  // The alias selects one identity even when several OSes share an address.
+  const host = (options.alias || options.host).replace(/^\[(.*)\]$/, '$1');
+  const matching = (name: string) =>
+    options.entries.filter((entry) => matchesEntry(entry.hosts, entry.hashed, name));
+  const scoped = options.port === 22 ? [] : matching(`[${host}]:${options.port}`);
+  const relevant = scoped.length ? scoped : matching(host);
   if (relevant.length === 0) {
     return {
       ok: false,
@@ -115,7 +117,10 @@ export function verifyHostKey(options: VerificationOptions): VerificationResult 
     }
   }
   const matches = relevant.filter(
-    (entry) => entry.keyType === options.keyType && sameKeyMaterial(entry.key, options.key),
+    (entry) =>
+      entry.marker === null &&
+      entry.keyType === options.keyType &&
+      sameKeyMaterial(entry.key, options.key),
   );
   if (matches.length > 0) return { ok: true, reason: 'match', message: 'Host key verified' };
   return {
@@ -129,46 +134,21 @@ function sameKeyMaterial(left: Buffer, right: Buffer): boolean {
   return left.length === right.length && left.equals(right);
 }
 
-function candidateNames(host: string, alias: string | null, port: number): string[] {
-  const names = new Set<string>();
-  for (const base of [alias, host]) {
-    if (!base) continue;
-    const normalized = base.replace(/^\[(.*)\]$/, '$1');
-    names.add(normalized);
-    if (port !== 22) names.add(`[${normalized}]:${port}`);
-    // AsyncSSH also accepted the plain name when the port is non-default.
-    if (port !== 22) names.add(normalized);
-  }
-  return [...names];
-}
-
-function matchesEntry(pattern: string, hashed: boolean, candidates: string[]): boolean {
+function matchesEntry(patterns: string[], hashed: boolean, candidate: string): boolean {
   if (hashed) {
-    const match = HASHED_PREFIX.exec(pattern);
+    const match = HASHED_PREFIX.exec(patterns[0] ?? '');
     if (!match) return false;
     const salt = Buffer.from(match[1] ?? '', 'base64');
-    const expected = match[2] ?? '';
-    for (const candidate of candidates) {
-      const digest = createHmac('sha1', salt).update(candidate).digest('base64');
-      if (digest === expected) return true;
-    }
-    return false;
+    return createHmac('sha1', salt).update(candidate).digest('base64') === match[2];
   }
-  const patterns = splitHostList(pattern);
   let positive = false;
   for (const item of patterns) {
-    if (item.startsWith('!')) {
-      if (matchesGlob(item.slice(1), candidates)) return false;
-      continue;
-    }
-    if (matchesGlob(item, candidates)) positive = true;
+    const negated = item.startsWith('!');
+    if (!globToRegExp(negated ? item.slice(1) : item).test(candidate)) continue;
+    if (negated) return false;
+    positive = true;
   }
   return positive;
-}
-
-function matchesGlob(pattern: string, candidates: string[]): boolean {
-  const regex = globToRegExp(pattern);
-  return candidates.some((candidate) => regex.test(candidate));
 }
 
 function globToRegExp(pattern: string): RegExp {

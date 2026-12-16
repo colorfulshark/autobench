@@ -134,6 +134,25 @@ describe('rpc', () => {
 });
 
 describe('RemoteBuild', () => {
+  it('propagates stop through source sync and discards the unsubmitted build', async () => {
+    const controller = new AbortController();
+    const root = workdir();
+    const remote = remoteFor({
+      root,
+      software: softwareFor({ build_command: 'echo unexpected' }),
+      runId: 'c'.repeat(32),
+      transfer: async (args) => {
+        expect(args.signal).toBe(controller.signal);
+        controller.abort();
+      },
+    });
+    await expect(
+      remote.run(path.join(root, 'unused'), new Set(), false, controller.signal),
+    ).rejects.toMatchObject({ name: 'Cancelled' });
+    expect(remote.submitted).toBe(false);
+    expect(existsSync(remote.job)).toBe(false);
+  });
+
   it('builds, uploads with the fake transfer, emits output and records success', async () => {
     const root = workdir();
     const software = softwareFor({

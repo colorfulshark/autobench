@@ -11,6 +11,7 @@
  *    and never replayed.
  */
 
+import { throwIfAborted } from '../shared/async.js';
 import { spawn } from 'node:child_process';
 import { PassThrough } from 'node:stream';
 import { createHash, randomUUID } from 'node:crypto';
@@ -162,12 +163,13 @@ export async function prepareTarget(
   progress: Progress,
   options: PrepareTargetOptions = {},
 ): Promise<PreparedTarget> {
-  const switcher = new SystemSwitcher(config, options.clientFactory);
+  const switcher = new SystemSwitcher(config, options.clientFactory, options.signal);
   const reboot = async (
     current: RemoteClient,
     probe: import('../ssh/client.js').RemoteProbe,
     flags: { grub?: Record<string, unknown> | null; efiOnly?: boolean } = {},
   ): Promise<{ client: RemoteClient; probe: import('../ssh/client.js').RemoteProbe }> => {
+    throwIfAborted(options.signal);
     progress({ phase: 'switching' });
     const target = switcher.prepareSwitch(probe, system, {
       grub: flags.grub ?? null,
@@ -179,6 +181,7 @@ export async function prepareTarget(
       system,
       randomUUID().replace(/-/g, ''),
       flags.grub ?? null,
+      options.signal,
     );
     try {
       return await switcher.waitBoot(machine, system, target, options.signal);
@@ -244,9 +247,10 @@ export async function retryTargetLock(
   progress: Progress,
   options: RetryTargetLockOptions = {},
 ): Promise<void> {
-  const switcher = new SystemSwitcher(config, options.clientFactory);
+  const switcher = new SystemSwitcher(config, options.clientFactory, options.signal);
   let entered = false;
   const locked = async (connection: import('../ssh/client.js').SshConnection): Promise<void> => {
+    throwIfAborted(options.signal);
     entered = true;
     await operation(connection);
   };
@@ -358,14 +362,21 @@ export async function execute(
       throw new AutoBenchError('AutoBench 主机上不存在此源码目录');
     }
     for (const [phase, command] of commands) {
+      throwIfAborted(options.signal);
       if (phase === 'building') {
         let status: number;
         if (remote !== null) {
-          status = await remote.run(source, protectedPaths, options.resume ?? false);
+          status = await remote.run(
+            source,
+            protectedPaths,
+            options.resume ?? false,
+            options.signal,
+          );
         } else {
           progress({ phase });
           status = await runLocalBuild(source, command, progress, { signal: options.signal });
         }
+        throwIfAborted(options.signal);
         checkStatus(progress, '构建', status);
         continue;
       }
@@ -375,9 +386,12 @@ export async function execute(
         progress({ phase: 'connecting' });
         const expected = remote.runId;
         if (retryConnections) {
-          await new SystemSwitcher(config, options.clientFactory).retry(() => remote.latest(), {
-            signal: options.signal,
-          });
+          await new SystemSwitcher(config, options.clientFactory, options.signal).retry(
+            () => remote.latest(),
+            {
+              signal: options.signal,
+            },
+          );
         } else {
           await remote.latest();
         }
@@ -411,11 +425,13 @@ export async function execute(
         const deploy = async (
           connection: import('../ssh/client.js').SshConnection,
         ): Promise<void> => {
+          throwIfAborted(options.signal);
           if (software.deploy_files.length > 0) {
             await transferFiles(software.deploy_files, source, remote, connection, progress, {
               signal: options.signal,
             });
           }
+          throwIfAborted(options.signal);
           if (command.trim()) {
             progress({ phase: 'deploying' });
             const status = await runDeployScript(

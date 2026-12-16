@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shlex
 import signal
 import stat
 import sys
@@ -64,7 +65,54 @@ async def run(config_path: Path) -> None:
                 raise asyncssh.SFTPFailure("injected disconnect")
             return super().read(file_obj, offset, size)
 
+    # In this mode no client command is ever passed to a shell. Keep the
+    # simulated detached jobs alive across controller process restarts.
+    jobs = {}
+
+    async def simulate(process):
+        argv = shlex.split(process.command)
+        action = argv[3]
+        data = json.loads(await process.stdin.read() if action == "stage" else argv[4])
+        if action == "probe":
+            return dict(boot_id="boot1", home=str(magic), disk_free=10**9,
+                        efi=dict(current="0001", entries={"0001": dict(active=True)}),
+                        commands={name: name for name in data["requirements"]},
+                        python=[3, 11], systemd_version=250, systemd_available=True)
+        job = data["job_id"]
+        if action == "stage":
+            jobs[job] = "staged"
+            return {"source_valid": False}
+        if action == "start":
+            with (magic / "starts").open("a") as log:
+                print(job, file=log)
+            jobs[job] = "running"
+            return {}
+        if action == "ack":
+            return {}
+        if action == "cancel":
+            jobs[job] = "cancelled"
+        elif action != "status":
+            raise ValueError(f"unexpected RPC {action}")
+        status = jobs.get(job, "absent")
+        if status in ("absent", "staged"):
+            return dict(phase=status)
+        if status == "running":
+            if not (magic / "finish").exists():
+                return dict(phase="active", state=dict(status=status))
+            status = "succeeded"
+        inventory = dict(schema_version=1, files=[])
+        return dict(phase="terminal", state=dict(status=status), inventory=inventory,
+                    common=dict(directory=str(magic), inventory=inventory))
+
     async def bridge(process) -> None:
+        if "--simulate-jobs" in sys.argv:
+            try:
+                reply = dict(ok=True, value=await simulate(process))
+            except Exception as exc:
+                reply = dict(ok=False, error=str(exc))
+            process.stdout.write(json.dumps(reply).encode())
+            process.exit(0)
+            return
         fault["commands"].append(process.command)
         child = await asyncio.create_subprocess_shell(
             process.command,

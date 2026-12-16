@@ -305,21 +305,14 @@ function writeChunk(stdin: Writable, data: Buffer, broken: AbortSignal): Promise
     const finish = (error?: Error): void => {
       if (settled) return;
       settled = true;
-      stdin.removeListener('drain', onDrain);
-      stdin.removeListener('error', onError);
       broken.removeEventListener('abort', onBroken);
       if (error) reject(error);
       else resolve();
     };
-    const onDrain = (): void => finish();
-    const onError = (error: Error): void => finish(error);
     const onBroken = (): void => finish(new PipeClosedError());
-    stdin.once('drain', onDrain);
-    stdin.once('error', onError);
     broken.addEventListener('abort', onBroken, { once: true });
-    if (stdin.write(data, (error?: Error | null) => finish(error ?? undefined))) {
-      finish();
-    }
+    // A true return only means more data would fit in the queue.
+    stdin.write(data, (error?: Error | null) => finish(error ?? undefined));
   });
 }
 
@@ -393,6 +386,14 @@ export async function pipeArchive(
     abortListener = () => resolve('abort');
     signal?.addEventListener('abort', abortListener, { once: true });
   });
+  // Writable emits 'error' after invoking the failed write callback. Keep
+  // ownership of that event until the receiver actually closes.
+  let writeError: Error | undefined;
+  const onWriteError = (error: Error): void => {
+    writeError = error;
+  };
+  receiver.stdin.on('error', onWriteError);
+  receiver.stdin.once('close', () => receiver.stdin.off('error', onWriteError));
   const sourceLog = logErrors(sender.stderr, '构建端 tar · ', progress);
   const targetLog = logErrors(receiver.stderr, '目标端 tar · ', progress);
   try {
@@ -438,7 +439,8 @@ export async function pipeArchive(
     if (receiverCode !== 0) {
       throw new RemoteError(`目标端创建目录或解压失败，退出码 ${String(receiverCode)}`);
     }
-    if (sent === null) throw new RemoteError('目标端在传输完成前关闭了连接');
+    if (writeError && !isPipeError(writeError)) throw writeError;
+    if (sent === null || writeError) throw new RemoteError('目标端在传输完成前关闭了连接');
     return sent;
   } finally {
     // Abort listeners on a caller-owned signal must not accumulate.

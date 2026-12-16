@@ -822,28 +822,16 @@ export function registerBuildRoutes(server: FastifyInstance, context: AppContext
     journals.set(runId, journal);
 
     const execute = async (signal: AbortSignal): Promise<unknown> => {
-      const abort = new Promise<never>((_resolve, reject) => {
-        if (signal.aborted) {
-          reject(new Cancelled());
-          return;
-        }
-        signal.addEventListener('abort', () => reject(new Cancelled()), { once: true });
-      });
-      abort.catch(() => undefined);
-      const running = module.execute(
-        parsed,
-        software,
-        source,
-        body.action,
-        (update) => journal.progress(update),
-        { remote, protected: protectedPaths, resume, signal },
-      );
-      // If cancellation wins the race the abandoned promise must not surface as
-      // an unhandled rejection; the signal already stopped the local process.
-      running.catch(() => undefined);
       try {
-        if (journal.current['cancel_requested'] === true) throw new Cancelled();
-        await Promise.race([running, abort]);
+        if (signal.aborted || journal.current['cancel_requested'] === true) throw new Cancelled();
+        await module.execute(
+          parsed,
+          software,
+          source,
+          body.action,
+          (update) => journal.progress(update),
+          { remote, protected: protectedPaths, resume, signal },
+        );
         if (signal.aborted) throw new Cancelled();
         // Python's execute returns None, which serialises as `"result": null`.
         return null;

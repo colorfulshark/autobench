@@ -15,7 +15,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { ConnectionLost, RemoteError } from '../shared/errors.js';
-import { sleep } from '../shared/async.js';
+import { sleep, throwIfAborted } from '../shared/async.js';
 import { posixJoin } from '../shared/paths.js';
 import { shellJoin } from '../shared/shell.js';
 import { SshConnection, type SftpSession, type RemoteCallOptions } from '../ssh/client.js';
@@ -67,6 +67,7 @@ export interface SyncTransferArgs {
   info: Record<string, unknown>;
   progress: Progress;
   requireCleanGit: boolean;
+  signal?: AbortSignal;
 }
 
 export type SyncTransfer = (args: SyncTransferArgs) => Promise<void>;
@@ -302,17 +303,20 @@ export class RemoteBuild {
    * Submission is deliberately not idempotent: once `submitted` is set, a lost
    * reply must be reconciled by watching the original job.
    */
-  async submit(source: string, protectedPaths: Set<string>): Promise<void> {
+  async submit(source: string, protectedPaths: Set<string>, signal?: AbortSignal): Promise<void> {
     this.progress({ phase: 'connecting' });
     const connect = (): Promise<SshConnection> => this.client.connection();
     const connection = this.retryConnect ? await this.retryConnect(connect) : await connect();
     try {
+      throwIfAborted(signal);
       this.progress({ phase: 'syncing' });
       const info = await rpc(connection, 'prepare', this.root, this.runId);
       this.root = String(info.root);
       this.progress({ phase: 'syncing', work_dir: this.sourceDirectory });
       try {
-        await this.upload(connection, source, protectedPaths, info);
+        throwIfAborted(signal);
+        await this.upload(connection, source, protectedPaths, info, signal);
+        throwIfAborted(signal);
       } catch (error) {
         // Only this run's staging directory exists before submission. Discard it
         // so a retry does not inherit a half-uploaded manifest.
@@ -345,6 +349,7 @@ export class RemoteBuild {
     source: string,
     protectedPaths: Set<string>,
     info: Record<string, unknown>,
+    signal?: AbortSignal,
   ): Promise<void> {
     const sftp = await connection.sftp();
     try {
@@ -365,6 +370,7 @@ export class RemoteBuild {
           info,
           progress: this.progress,
           requireCleanGit: this.requireCleanGit,
+          signal,
         });
       } catch (error) {
         if (isFilesystemError(error)) {
@@ -379,6 +385,7 @@ export class RemoteBuild {
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
+      throwIfAborted(signal);
       await sftp.writeFile(posixJoin(this.job, 'worker.py'), Buffer.from(HELPER, 'utf8'), 0o600);
       await sftp.writeFile(
         posixJoin(this.job, 'script'),
@@ -474,12 +481,13 @@ export class RemoteBuild {
    * bounded number of times so a lost submission shows the helper log instead of
    * hanging forever.
    */
-  async watch(connection: SshConnection): Promise<number> {
+  async watch(connection: SshConnection, signal?: AbortSignal): Promise<number> {
     const sftp = await connection.sftp();
     try {
       let lastCheck = performance.now();
       let missing = 0;
       for (;;) {
+        throwIfAborted(signal);
         const statusPath = posixJoin(this.job, 'status.json');
         let state: BuildState | null = null;
         const read = await readStatusFile(sftp, statusPath);
@@ -496,7 +504,7 @@ export class RemoteBuild {
                 (diagnostic || `请检查 ${this.job}/helper.log`),
             );
           }
-          await sleep(300);
+          await sleep(300, signal);
           continue;
         }
         try {
@@ -524,7 +532,7 @@ export class RemoteBuild {
           await rpc(connection, 'check', this.root, this.runId);
           lastCheck = performance.now();
         }
-        await sleep(Math.min(1, Math.max(0.2, this.policy.poll_interval)) * 1000);
+        await sleep(Math.min(1, Math.max(0.2, this.policy.poll_interval)) * 1000, signal);
       }
     } finally {
       await sftp.close();
@@ -535,10 +543,15 @@ export class RemoteBuild {
    * Submit (unless resuming), then watch with connection-level reconnects. The
    * remote job is never cancelled from here; only tracking is re-established.
    */
-  async run(source: string, protectedPaths: Set<string>, resume = false): Promise<number> {
+  async run(
+    source: string,
+    protectedPaths: Set<string>,
+    resume = false,
+    signal?: AbortSignal,
+  ): Promise<number> {
     if (!resume) {
       try {
-        await this.submit(source, protectedPaths);
+        await this.submit(source, protectedPaths, signal);
       } catch (error) {
         if (!(error instanceof ConnectionLost) || !this.submitted) throw error;
       }
@@ -546,8 +559,10 @@ export class RemoteBuild {
     for (;;) {
       let connection: SshConnection | null = null;
       try {
+        throwIfAborted(signal);
         connection = await this.client.connection();
-        return await this.watch(connection);
+        throwIfAborted(signal);
+        return await this.watch(connection, signal);
       } catch (error) {
         if (!(error instanceof ConnectionLost)) throw error;
         this.progress({ phase: 'reconnecting' });
@@ -557,7 +572,7 @@ export class RemoteBuild {
             cause: error,
           });
         }
-        await sleep(Math.min(3, Math.max(0.1, this.policy.poll_interval)) * 1000);
+        await sleep(Math.min(3, Math.max(0.1, this.policy.poll_interval)) * 1000, signal);
       } finally {
         connection?.close();
       }
