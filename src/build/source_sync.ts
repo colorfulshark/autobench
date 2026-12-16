@@ -2,8 +2,7 @@
  * Filtered, incremental source transfers over the builder's authenticated SSH
  * connection.
  *
- * This is the TypeScript port of `src/autobench/source_sync.py`. Two details are
- * especially important and easy to get wrong:
+ * Two details affect incremental transfers.
  *
  *  - The manifest carries `st_mtime_ns` values. Those are larger than
  *    `Number.MAX_SAFE_INTEGER`, so they are kept as `bigint` and written with

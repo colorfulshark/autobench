@@ -1,5 +1,5 @@
 /**
- * Build/deploy orchestration, mirroring `build_deploy.py`.
+ * Build/deploy orchestration.
  *
  * Reliability rules preserved from the Python controller:
  *  - commands are validated before anything runs;

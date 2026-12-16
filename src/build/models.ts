@@ -1,8 +1,7 @@
 /**
  * Build/deploy data models: Builder, DeployFile, Software and SoftwareList.
  *
- * The validators mirror `src/autobench/remote_build.py`, `deploy_files.py` and
- * `build_deploy.py` so saved `.build-deploy.yaml` files keep working and Web
+ * The validators preserve field names so saved `.build-deploy.yaml` files keep working and Web
  * form errors keep their exact field paths.
  */
 

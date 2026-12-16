@@ -1,8 +1,6 @@
 /**
  * Minimal async queue used for runtime notifications and inbound requests.
  *
- * The Python SDK used `queue.Queue` with `get(timeout=...)`; this mirrors that
- * API closely enough that the ported call sites keep their original semantics:
  * `next(undefined)` waits forever, `next(0)` raises immediately when empty, and
  * a stored transport failure is rethrown from every later waiter.
  */
@@ -35,7 +33,7 @@ export class AsyncQueue<T> {
     this.items.push(item);
   }
 
-  /** Permanently fail the queue; buffered items are dropped like Python's `_fail_waiters`. */
+  /** Permanently fail the queue; discard buffered items. */
   fail(error: Error): void {
     this.failure = error;
     this.items = [];

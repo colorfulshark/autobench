@@ -1,0 +1,99 @@
+{
+  "fingerprints": [
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "1efed3c3131c66e079187b6f580af2f12ca0247048aac930d6cb4c8eac6f4027"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "09b521c9b38a579e054ecbdcec973d917bf4366599a978230ac6b8c43ced846a"
+      },
+      {
+        "group": ["host1", "os2", "ub"],
+        "digest": "03fbeffe46f4ab7eae28e56e6dc3c86b276c7e2e42c6a171f59ee5508d13acdf"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "850a4e1f964a2bf813bfb1d20c133ad51955b3e3a3067397d431acc8c06d5bdc"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "f019518725cd619926aef483086bfe6aa02011195a038b15335fa257ea6aee8f"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "42058c99fc16f21b1bf0e488635f06b622594f4b85402d81279f837d1690138d"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "dbd5a051748f8a05091202319bb28fd31e29f9d4b7c6951291930ddece8bc0dc"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "d6393c44dc9f0779e355c378ef8845122b82331d22d5424f84b86a4d2d23a94c"
+      },
+      {
+        "group": ["host1", "os1", "ub2"],
+        "digest": "e20ed0804483b8657c7af773100cac3ffa9f84f0962822382b60355db6350df2"
+      },
+      {
+        "group": ["host2", "os2", "ub"],
+        "digest": "c7d74c34963767f2cde0e57065c60bcdcee9f30b7181953b00792b0772f7aa54"
+      },
+      {
+        "group": ["host2", "os2", "ub2"],
+        "digest": "6939324ceef2625ea718ca16cc3a97276463d6544caa52c447896259a3599c83"
+      }
+    ],
+    [
+      {
+        "group": ["host1", "os1", "ub"],
+        "digest": "9deab025d0fec4e45b9bc151cc2cd67a5d9ace54d6f15cc62ca8ebb50134d58c"
+      }
+    ]
+  ],
+  "floats": [
+    "0.0",
+    "0.5",
+    "0.3333333333333333",
+    "60.0",
+    "0.0001",
+    "1e-05",
+    "2e-07",
+    "123456789.0",
+    "1000000000000000.0",
+    "1e+16",
+    "1.5e+16",
+    "1e+17",
+    "1e+21",
+    "21000000.25",
+    "1.2345678901234568e+16"
+  ],
+  "compact": [
+    "{\"a\": 2, \"b\": 1}",
+    "[60.0, 0.5, 1e-05, 1e+16]",
+    "{\"emoji\": \"🙂\", \"键\": \"值\"}",
+    "[null, true, false, [], {}, \"\"]",
+    "{\"nested\": [{\"x\": [1, 2.5]}, null]}"
+  ],
+  "indented": [
+    "[\n  {\n    \"time\": 1797349021.163,\n    \"message\": \"ok\"\n  }\n]",
+    "{\n  \"run_id\": \"2026-01-01_00-00-00\",\n  \"created\": 1.0,\n  \"folder\": \"x\"\n}",
+    "[]",
+    "{}",
+    "[\n  [],\n  {},\n  0.0\n]"
+  ]
+}

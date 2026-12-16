@@ -1,10 +1,8 @@
 /**
  * Task MCP capabilities and advisory guidance, independent of native tools.
  *
- * Port of `src/autobench/performance/tool_policy.py`. Tool names, guidance text
- * and the assessment instructions are user-visible contract: the agent prompt,
- * the MCP server schema and the Web UI all read them, so they are copied
- * verbatim from the Python implementation.
+ * The agent prompt, MCP server schema and Web UI share these tool names,
+ * guidance and assessment instructions.
  */
 
 export const TOOLS = [

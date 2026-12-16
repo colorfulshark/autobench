@@ -2,9 +2,8 @@
  * Performance engineering routes, mounted under the existing web access
  * middleware.
  *
- * Port of `src/autobench/performance/api.py`. Every endpoint keeps the Python
- * contract: status codes, Chinese error text and the exact public projection of
- * a task. Controllers live in a process-local map so pause/stop/answers can
+ * Preserve status codes, Chinese error messages and the public task fields.
+ * Controllers live in a process-local map so pause/stop/answers can
  * reach the live Agent session; the map entry is dropped when the task job
  * finishes and every controller is paused during service shutdown.
  *

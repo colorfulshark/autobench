@@ -1,8 +1,7 @@
 /**
  * Build/deploy configuration and execution routes (`/api/build-deploy/*`).
  *
- * Ported from the build-related half of `src/autobench/web/app.py`. The rules
- * that matter:
+ * Configuration and credential handling:
  *
  *  - `build_project` accepts a configuration without a benchmark plan and (for
  *    a build-only action) silently drops machines that cannot be resolved to a

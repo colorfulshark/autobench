@@ -1,7 +1,7 @@
 /**
  * Node MCP stdio server bridging AutoBench tools to the controller.
  *
- * Ported from `src/autobench/performance/mcp.py`. The server is started by the
+ * The server is started by the
  * runtime's `mcp-client` row as `node dist/performance/mcp/main.js <socket>` and
  * is bound to exactly one controller through that private unix socket:
  *
@@ -10,8 +10,7 @@
  * 3. the controller dispatches the tool and answers with one JSON line;
  * 4. the reply text becomes the tool result the model sees.
  *
- * A disconnect is reported with the Python server's exact Chinese text: the
- * operation may already be committed, so the model must verify with
+ * After a disconnect the operation may already be committed. Verify with
  * `get_task_context` instead of retrying blindly.
  */
 
@@ -21,7 +20,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { LineReader, encodeJsonLine } from '../harness/line.js';
 import { TOOL_DECLARATIONS, type ToolDeclaration } from './tools.js';
 
-/** Socket read limit; matches the Python MCP client's `limit=4 MiB`. */
+/** Socket read limit. */
 export const SOCKET_LIMIT_BYTES = 4 * 1024 * 1024;
 
 /** Reply text returned when the controller is unreachable or hung up. */
@@ -40,11 +39,10 @@ export class ConnectionInterrupted extends Error {
 /**
  * Send one `[tool, params]` line and return the controller's raw reply text.
  *
- * Each call opens its own connection, exactly like the Python server: the
+ * Each call opens its own connection. The
  * controller treats every connection as one request, so no request ids are
  * needed and a stale reply can never be paired with a later call. The reply
- * keeps the controller's trailing newline, matching `reader.readline()` in
- * Python.
+ * keeps the controller's trailing newline.
  */
 export async function call(
   socketPath: string,

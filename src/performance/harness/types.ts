@@ -1,10 +1,9 @@
 /**
- * Shared wire and API types for the DeepSeek Harness SDK runtime protocol.
+ * Shared wire and API types for the dsh runtime protocol.
  *
  * The runtime is the official `dsh` CLI booted with the `sdk-preset` profile; it
  * speaks newline-delimited JSON-RPC 2.0 over stdio. These shapes mirror the
- * Python SDK (`deepseek_harness.models` / `deepseek_harness.client`) and the
- * runtime's own `@deepseek-ai/dsh-sdk-protocol` package, so both wire ends agree
+ * runtime's `@deepseek-ai/dsh-sdk-protocol` package, so both wire ends agree
  * on field names and optionality.
  */
 
@@ -144,7 +143,7 @@ export interface AgentRunOptions {
 export type ContentBlock = JsonObject;
 
 /**
- * Model settings shared with the controller store (`Settings` in store.py).
+ * Model settings shared with the controller store.
  * Field names stay snake_case to match the persisted JSON.
  */
 export interface ModelSettings {
@@ -152,11 +151,11 @@ export interface ModelSettings {
   model: string;
   reasoning_effort?: 'off' | 'low' | 'high' | 'max' | null;
   api_key?: string;
-  /** Extension over Python: route selection, defaulting to deepseek-official. */
+  /** Route selection, defaulting to deepseek-official. */
   provider?: string;
-  /** Extension over Python: output-token cap for SDK-created agents. */
+  /** Output-token cap for SDK-created agents. */
   max_tokens?: number;
-  /** Extension over Python: enable server-to-client approval requests. */
+  /** Enable server-to-client approval requests. */
   approval_requests?: boolean;
 }
 
@@ -169,7 +168,7 @@ export interface HarnessConfig {
   cwd?: string;
   env?: Record<string, string>;
   initializeTimeoutMs?: number;
-  /** Per-request timeout; `null` waits indefinitely like the Python SDK default. */
+  /** Per-request timeout; `null` waits indefinitely. */
   requestTimeoutMs?: number | null;
   shutdownTimeoutMs?: number | null;
   onUserQuestion?: UserQuestionHandler;

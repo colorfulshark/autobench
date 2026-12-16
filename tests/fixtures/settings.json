@@ -1,0 +1,39 @@
+{
+  "scrub": [
+    "password=[已隐藏]\nBearer [已隐藏]\n[已隐藏]",
+    "PASSWORD: [已隐藏]\nnext",
+    "my_token = [已隐藏]",
+    "api-key: [已隐藏]",
+    "api_key=[已隐藏]\nmore",
+    "Secret : [已隐藏]",
+    "authorization: [已隐藏]",
+    "Bearer\n[已隐藏]",
+    "prefixBearer [已隐藏]",
+    "user-passwording=1",
+    "[已隐藏]\ntail",
+    "-----BEGIN X-----\nno end",
+    "x api-key=[已隐藏]",
+    "TOKEN",
+    "a=1&token=[已隐藏]",
+    "plain text 中文"
+  ],
+  "urls": [
+    "https://api.deepseek.com/anthropic",
+    "http://127.0.0.1:8080",
+    "https://example.invalid",
+    "https://example.invalid",
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    "https://[::1]:8080",
+    "HTTP://EXAMPLE.invalid/Path",
+    "https://example.invalid:abc",
+    null,
+    "https://example.invalid/path"
+  ],
+  "sensitive": [true, true, false, true, true, true, true, true, false, false, true]
+}

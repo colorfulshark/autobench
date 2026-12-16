@@ -49,7 +49,7 @@ interface Fixture {
 
 const clean = secretScrubber(['secret-history-password']);
 
-/** Create a state directory plus store using the pytest-shaped configuration. */
+/** Create a state directory plus store using the shared history configuration. */
 function fixture(options: Omit<HistoryConfigOptions, 'baseDir'> = {}): Fixture {
   const base = mkdtempSync(path.join(tmpdir(), 'history-'));
   writeFileSync(path.join(base, 'known_hosts'), '');

@@ -1,8 +1,7 @@
 /**
  * Fixtures for the history module tests.
  *
- * These mirror the pytest fixtures used by `tests/test_history.py`: one machine
- * with two systems, one benchmark, and a helper that turns a freshly created run
+ * One machine with two systems, one benchmark, and a helper that turns a freshly created run
  * into a sealed run with result artifacts on disk.
  */
 
@@ -29,8 +28,7 @@ export interface HistoryConfigOptions {
 }
 
 /**
- * A configuration document shaped exactly like `tests/conftest.py`'s `config`
- * fixture, so fingerprints produced here are comparable with the Python one.
+ * Shared configuration for deterministic history fingerprints.
  */
 export function historyConfig(options: HistoryConfigOptions): Config {
   const base = options.baseDir;
@@ -95,7 +93,7 @@ export function unixbenchText(value: number, total = value): string {
   );
 }
 
-/** `write_round` from `tests/test_reports.py`, restricted to the history use case. */
+/** Write a single round for history tests. */
 export function writeRound(
   root: string,
   system: string,
@@ -129,7 +127,7 @@ export interface CompletedRunOptions {
 
 /**
  * Turn a freshly created run into a sealed run with one result directory per
- * repetition, mirroring `completed_run` in `tests/test_history.py`.
+ * repetition.
  */
 export function completedRun(
   store: Store,

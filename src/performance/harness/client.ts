@@ -1,7 +1,7 @@
 /**
- * JSON-RPC client for the DeepSeek Harness SDK runtime.
+ * JSON-RPC client for the dsh runtime.
  *
- * Ported from `deepseek_harness/client.py`. The runtime is an external `dsh`
+ * The runtime is an external `dsh`
  * process booted with `--profile sdk-preset`; this class owns its stdin/stdout,
  * correlates request ids, fans notifications out to subscriptions, answers the
  * runtime's own requests (`user-question/ask`, `approval/request`) and shuts the
@@ -12,8 +12,7 @@
  *   order and a slow handler can never reorder or drop a response;
  * - request waiters are keyed by id and removed on timeout, so a late frame is
  *   ignored instead of resolving an unrelated call;
- * - on transport failure every waiter and subscriber receives the same error,
- *   matching the Python SDK's `_fail_waiters`;
+ * - on transport failure every waiter and subscriber receives the same error;
  * - the reader never blocks on a handler: user questions and approvals run in
  *   their own task so cancellation and shutdown still reach the reader.
  */
@@ -53,7 +52,7 @@ const STDERR_TAIL_LINES = 400;
 /** How often a pumping request hands queued notifications to its callback. */
 const PUMP_INTERVAL_MS = 50;
 
-/** Notification filter, mirroring the Python SDK's `NotificationFilter`. */
+/** Notification filter. */
 export type NotificationFilter = (notification: Notification) => boolean;
 
 interface PendingRequest {
@@ -80,7 +79,7 @@ function stringField(object: Record<string, unknown> | undefined, key: string): 
   return typeof value === 'string' ? value : undefined;
 }
 
-/** Validate a user-question payload like the Python SDK's pydantic model. */
+/** Validate a user-question payload. */
 function parseUserQuestion(payload: Record<string, unknown>): UserQuestionRequest {
   const requestId = payload.requestId;
   const sessionId = payload.sessionId;

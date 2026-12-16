@@ -1,11 +1,4 @@
-/**
- * Errors raised by the DeepSeek Harness SDK client.
- *
- * They extend the shared `AutoBenchError` hierarchy so the controller can report
- * them the same way as every other user-facing failure (see
- * `docs/nodejs-porting-conventions.md`). Python raises plain `ValueError`s from
- * `harness.py`; the messages are kept byte-for-byte identical here.
- */
+/** User-facing errors raised by the dsh client. */
 
 import { AutoBenchError } from '../../shared/errors.js';
 

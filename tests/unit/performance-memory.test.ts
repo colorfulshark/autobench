@@ -1,12 +1,5 @@
 /**
- * Memory views, ported from `tests/test_performance.py`
- * (`test_memory_revision_links_and_task_isolation`,
- * `test_memory_recovery_preserves_categories_and_groups_failures`, plus the
- * read_memory pagination assertions).
- *
- * The Python tests drive these through the controller's MCP dispatch; here the
- * same note sequences are applied directly to the `Memory` class, which is the
- * layer that owns every rule being asserted.
+ * Memory revision links, task isolation, failure groups and pagination.
  */
 
 import { describe, expect, it } from 'vitest';

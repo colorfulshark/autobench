@@ -1,14 +1,7 @@
-/**
- * Message constants shared by the performance harness adapter.
- *
- * Ported verbatim from `src/autobench/performance/harness.py`: the model-error
- * mapping, the dependency message and the three rule blocks that the controller
- * embeds in its task context. Keeping these strings byte-identical preserves the
- * Chinese diagnostics users already rely on.
- */
+/** Instructions and diagnostics shared by the controller and dsh. */
 
 export const DEPENDENCY_ERROR =
-  '请安装 performance 可选依赖、Node.js 和支持 sdk-preset 的官方 dsh 运行时';
+  '无法找到 @deepseek-ai/dsh，请重新安装 AutoBench 及其依赖，或设置 AUTOBENCH_DSH_BIN 指向支持 sdk-preset 的可执行文件';
 
 export const MCP_RULES = `AutoBench MCP 同步返回操作结果，冲突操作自动排队。收到结果后可在同一轮继续调用工具。
 start_benchmark 和 build_deploy 每次新作业指定任务内唯一 request_id，超时或断线重试必须

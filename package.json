@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=24.22.3"
+    "node": "^24.22.3 || >=26.13.1"
   },
   "bin": {
     "autobench": "./dist/cli/entry.js"
@@ -18,8 +18,8 @@
     "binaries",
     "examples",
     "README.md",
-    "docs",
-    "tests/python",
+    "docs/nodejs-compatibility.md",
+    "docs/web-ui-design.md",
     "!**/__pycache__",
     "!**/*.pyc"
   ],
@@ -37,6 +37,7 @@
     "test:python-remote": "python3 -m pytest tests/python -q"
   },
   "dependencies": {
+    "@deepseek-ai/dsh": "0.3.0-rc.2",
     "@fastify/static": "^11.0.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "commander": "^15.1.0",

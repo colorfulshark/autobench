@@ -1,7 +1,7 @@
 /**
  * Operations shared by the CLI and the local Web controller.
  *
- * This is the TypeScript counterpart of `src/autobench/services.py`: connection
+ * Connection
  * probes, boot-entry discovery, configuration validation and run execution.
  */
 

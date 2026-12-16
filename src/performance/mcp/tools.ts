@@ -1,15 +1,9 @@
 /**
  * The 17 AutoBench MCP tool declarations.
  *
- * Ported from `src/autobench/performance/mcp.py`. Names, descriptions and
- * parameter sets are byte-identical to the Python server so the model sees the
- * same contract after the migration, including the `request_id` idempotency and
- * `resume_required` guidance embedded in the descriptions.
- *
- * Each tool forwards one JSON line `[tool, params]` to the controller over the
- * private unix socket; `params` carries the *same* keys the Python server got
- * from `locals()` (defaults applied, unset nullable parameters as `null`), so the
- * controller's dispatch logic needs no special cases.
+ * Tool descriptions include request idempotency and recovery rules. Each tool
+ * forwards a single `[tool, params]` line to the private controller socket,
+ * applying defaults and sending unset nullable parameters as `null`.
  */
 
 import z from 'zod';
@@ -20,19 +14,15 @@ export interface ToolDeclaration {
   description: string;
   /** Zod object schema; the MCP SDK renders it as JSON Schema for `tools/list`. */
   schema: z.ZodObject<z.ZodRawShape>;
-  /**
-   * Result schema. FastMCP wraps every `str` return value as `{result: <text>}`,
-   * so the Python server advertises exactly this output schema; matching it keeps
-   * the tool surface identical for clients that validate results.
-   */
+  /** Advertise the structured response as an object with a single string result. */
   outputSchema: z.ZodObject<z.ZodRawShape>;
   /** Turn validated arguments into the controller's `params` object. */
   params: (args: Record<string, unknown>) => Record<string, unknown>;
-  /** Wrap the controller reply the way FastMCP's `str` result conversion does. */
+  /** Wrap the controller reply in the advertised result object. */
   result: (text: string) => { result: string };
 }
 
-/** Categories accepted by `write_memory`, in the Python literal's order. */
+/** Categories accepted by `write_memory`, in schema order. */
 export const MEMORY_CATEGORIES = [
   '环境事实',
   '分析发现',
@@ -52,9 +42,7 @@ const OUTCOME = ['verified', 'deferred', 'abandoned'] as const;
 /**
  * Describe one tool.
  *
- * `parameters` uses zod-v4 classic schemas; `title` metadata reproduces the
- * property titles FastMCP derived from the Python signature, and the integer
- * bounds are cleared because the Python server emitted no such limits.
+ * Preserve the public schema's property titles and omit implicit integer bounds.
  */
 function tool(
   name: string,
@@ -74,7 +62,7 @@ function tool(
   };
 }
 
-/** Integer parameter without JSON-Schema safety bounds (Python emitted none). */
+/** Integer parameter without JSON-Schema safety bounds. */
 function integer(title: string, fallback?: number): z.ZodType<number> {
   const base = z.number().int();
   const withDefault = fallback === undefined ? base : base.default(fallback);
@@ -106,10 +94,7 @@ function nullableEnum<T extends readonly [string, ...string[]]>(
 }
 
 /**
- * Declarations in the Python module's definition order.
- *
- * The order is user-visible in `tools/list`, so it is preserved rather than
- * sorted.
+ * Keep the user-visible order of `tools/list` stable.
  */
 export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   tool(
@@ -194,8 +179,7 @@ export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
         .default(null)
         .meta({ title: 'Profile Prefix' }),
     },
-    // Python sent `profile_prefix or []`, so an omitted/null prefix reaches the
-    // controller as an empty list rather than null.
+    // The controller expects an empty list for a missing or null prefix.
     (args) => ({ ...args, profile_prefix: (args.profile_prefix as unknown[] | null) ?? [] }),
   ),
   tool(

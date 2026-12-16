@@ -1,7 +1,7 @@
 /**
  * Task-local views over the append-only memory journal, including legacy notes.
  *
- * Mirrors `src/autobench/performance/memory.py` exactly: notes are immutable
+ * Notes are immutable
  * records, a later record with the same `memory_id` supersedes an earlier one,
  * and every view (`grouped`/`focus`/`summary`/`recovery`) is derived from the
  * current revision of each note.

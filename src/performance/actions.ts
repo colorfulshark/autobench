@@ -1,19 +1,14 @@
 /**
  * Execution primitives for the task-scoped MCP tools.
  *
- * Port of `src/autobench/performance/actions.py`. The class owns the frozen
+ * The class owns the frozen
  * benchmark method, the associated software packages/builders and the mapping
  * from `machine/system` keys to configuration, and executes the remote
  * operations behind `ssh_exec`, `prepare_benchmark`, `run_quick_check`,
  * `run_configuration_experiment`, `apply_configuration`, `switch_system` and
  * `build_deploy`.
  *
- * The build/deploy orchestration (`build_deploy.py`, `remote_build.py`,
- * `deploy_files.py`) is owned by another porting task. It is injected through
- * `ActionDeps` instead of imported directly so this module stays unit-testable
- * in isolation and a failure in the build pipeline cannot make the MCP data
- * layer unimportable. Every dependency is a thin, named function so wiring is
- * explicit in `src/services.ts`.
+ * Build and deployment functions are injected through `ActionDeps` for isolated tests.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
@@ -122,7 +117,7 @@ export interface BuildDeployOptions {
 }
 
 /**
- * Dependencies that live in modules owned by the build/deploy porting task.
+ * Build and deployment dependencies.
  * `src/services.ts` (or the controller wiring) supplies the real functions.
  */
 export interface ActionDeps {

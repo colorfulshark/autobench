@@ -10,10 +10,9 @@
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { runtimePath } from '../../src/performance/harness/runtime.js';
 
 export type FakeModelMode =
   | 'auth'
@@ -147,15 +146,6 @@ function emptyMessage(): Array<Record<string, unknown>> {
   ];
 }
 
-/** True when a usable `dsh` runtime is present; integration tests skip without it. */
-export function harnessRuntime(): string | undefined {
-  try {
-    return runtimePath();
-  } catch {
-    return undefined;
-  }
-}
-
 /** Create a temporary task root, cleaned up by the caller. */
 export async function taskRoot(
   prefix = 'ab-test-',
@@ -167,28 +157,6 @@ export async function taskRoot(
       await rm(root, { recursive: true, force: true });
     },
   };
-}
-
-/** Run a Python snippet against the reference implementation, returning stdout. */
-export interface PythonRun {
-  python: string;
-  code: string;
-  timeoutMs?: number;
-}
-
-/** Locate the reference Python interpreter (the migration's differential oracle). */
-export function referencePython(): string | undefined {
-  const candidates = [
-    '/home/rwang/upstream/autobench/.venv/bin/python',
-    '/home/rwang/upstream/autobench/.venv/bin/python3',
-  ];
-  return candidates.find((candidate) => existsSync(candidate));
-}
-
-/** Path of the reference Python source tree (`autobench` package root). */
-export function referenceSource(): string | undefined {
-  const candidate = '/home/rwang/upstream/autobench/src';
-  return existsSync(candidate) ? candidate : undefined;
 }
 
 /**

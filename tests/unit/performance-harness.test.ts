@@ -1,16 +1,5 @@
-/**
- * Unit tests for the performance harness adapter.
- *
- * The profile tests are differential: they call the reference Python
- * implementation (`autobench.performance.harness.profile`) and compare the
- * parsed YAML value-for-value, so the Node port cannot drift from the deployment
- * contract. Everything else exercises the pure protocol pieces (framing, tool
- * declarations, error mapping) without spawning `dsh`.
- */
-
+import baseline from '../fixtures/harness.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -40,12 +29,9 @@ import { TOOL_DECLARATIONS, TOOL_NAMES } from '../../src/performance/mcp/tools.j
 import type { JsonObject, RunResult } from '../../src/performance/harness/index.js';
 import { DeepSeekHarness } from '../../src/performance/harness/harness.js';
 import { PrivateSocketServer } from '../../src/performance/harness/socket.js';
-import { fakeRuntime, referencePython, referenceSource } from '../helpers/performance-fixtures.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { fakeRuntime } from '../helpers/performance-fixtures.js';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { connect } from 'node:net';
-
-const PYTHON = referencePython();
-const SOURCE = referenceSource();
 
 /**
  * Drive the real client against the scriptable fake runtime.
@@ -82,57 +68,12 @@ async function withFakeHarness<T>(
   }
 }
 
-/** Generate the reference profile with Python and parse it into plain data. */
-function pythonProfile(socket: string | null): unknown[] | undefined {
-  if (!PYTHON || !SOURCE) return undefined;
-  const directory = mkdtempSync(path.join(tmpdir(), 'ab-profile-'));
-  try {
-    const script = [
-      'import json, pathlib, sys, yaml',
-      'sys.path.insert(0, sys.argv[1])',
-      'from autobench.performance import harness',
-      'target = pathlib.Path(sys.argv[2])',
-      socket === null ? 'harness.profile(target)' : 'harness.profile(target, sys.argv[3])',
-      'print(json.dumps(yaml.safe_load(target.read_text()), ensure_ascii=False))',
-    ].join('\n');
-    const result = spawnSync(
-      PYTHON,
-      [
-        '-c',
-        script,
-        SOURCE,
-        path.join(directory, 'profile.yml'),
-        ...(socket === null ? [] : [socket]),
-      ],
-      { encoding: 'utf8', timeout: 60_000 },
-    );
-    if (result.status !== 0) {
-      throw new Error(`reference profile failed: ${result.stderr}`);
-    }
-    return JSON.parse(result.stdout) as unknown[];
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 describe('profile generation', () => {
-  it('matches the reference Python probe profile', () => {
-    const reference = pythonProfile(null);
-    if (!reference) {
-      expect(profileRows()).toBeDefined();
-      return;
-    }
-    expect(profileRows()).toEqual(reference);
+  it('preserves the probe profile', () => {
+    expect(profileRows()).toEqual(baseline.probe);
   });
 
-  it('matches the reference Python MCP profile', () => {
-    const reference = pythonProfile('/tmp/agent.sock');
-    if (!reference) {
-      expect(profileRows({ socket: '/tmp/agent.sock' })).toBeDefined();
-      return;
-    }
-    // The only intended difference is the launcher: Python used sys.executable
-    // and `-m autobench.performance.mcp`, Node runs `node <dist>/mcp/main.js`.
+  it('preserves the MCP profile and launches the Node entry point', () => {
     const ours = profileRows({ socket: '/tmp/agent.sock' });
     const normalise = (rows: unknown[]): unknown =>
       rows.map((row) => {
@@ -145,7 +86,7 @@ describe('profile generation', () => {
           })),
         };
       });
-    expect(normalise(ours)).toEqual(normalise(reference));
+    expect(normalise(ours)).toEqual(baseline.mcp);
     const mcpRow = (
       ours.find((row) => 'insert' in row) as {
         insert: Array<{ config: { command: string; args: string[] } }>;
@@ -249,34 +190,15 @@ describe('profile generation', () => {
 });
 
 describe('message constants', () => {
-  it('match the reference Python harness byte for byte', () => {
-    if (!PYTHON || !SOURCE) {
-      // Without the reference interpreter only existence can be asserted.
-      expect(RULES.length).toBeGreaterThan(1000);
-      return;
-    }
-    const script = [
-      'import json, sys',
-      'sys.path.insert(0, sys.argv[1])',
-      'from autobench.performance import harness',
-      'print(json.dumps({',
-      "  'MCP_RULES': harness.MCP_RULES,",
-      "  'PROGRESS_RULES': harness.PROGRESS_RULES,",
-      "  'RULES': harness.RULES,",
-      "  'MODEL_ERRORS': harness.MODEL_ERRORS,",
-      "  'RETRY_POLICY': harness.RETRY_POLICY,",
-      "  'DEPENDENCY_ERROR': harness.DEPENDENCY_ERROR,",
-      '}, ensure_ascii=False))',
-    ].join('\n');
-    const result = spawnSync(PYTHON, ['-c', script, SOURCE], { encoding: 'utf8', timeout: 60_000 });
-    expect(result.status).toBe(0);
-    const reference = JSON.parse(result.stdout) as Record<string, unknown>;
+  it('preserves the controller instructions and model error mapping', () => {
+    const reference = baseline.messages;
     expect(MCP_RULES).toBe(reference.MCP_RULES);
     expect(PROGRESS_RULES).toBe(reference.PROGRESS_RULES);
     expect(RULES).toBe(reference.RULES);
     expect(MODEL_ERRORS).toEqual(reference.MODEL_ERRORS);
     expect(RETRY_POLICY).toEqual(reference.RETRY_POLICY);
-    expect(DEPENDENCY_ERROR).toBe(reference.DEPENDENCY_ERROR);
+    expect(DEPENDENCY_ERROR).toContain('@deepseek-ai/dsh');
+    expect(DEPENDENCY_ERROR).toContain('AUTOBENCH_DSH_BIN');
   });
 });
 
@@ -481,7 +403,7 @@ describe('line framing', () => {
 });
 
 describe('MCP tool declarations', () => {
-  it('declares all 17 tools in the Python order', () => {
+  it('declares all 17 tools in the published order', () => {
     expect(TOOL_NAMES).toEqual([
       'get_task_context',
       'get_performance_data',
@@ -503,7 +425,7 @@ describe('MCP tool declarations', () => {
     ]);
   });
 
-  it('applies Python `locals()` defaults in the forwarded params', () => {
+  it('applies schema defaults in the forwarded params', () => {
     const byName = new Map(TOOL_DECLARATIONS.map((entry) => [entry.name, entry]));
     const params = (name: string, args: Record<string, unknown>): Record<string, unknown> => {
       const declaration = byName.get(name);
@@ -539,7 +461,7 @@ describe('MCP tool declarations', () => {
     expect(params('get_benchmark_method', {})).toEqual({ system: null });
   });
 
-  it('requires exactly the Python parameters', () => {
+  it('preserves the required tool parameters', () => {
     const byName = new Map(TOOL_DECLARATIONS.map((entry) => [entry.name, entry]));
     const required = (name: string): string[] => {
       const schema = byName.get(name)?.schema;
@@ -577,15 +499,10 @@ describe('MCP tool descriptions', () => {
   });
 });
 
-describe('reference import sanity', () => {
-  it('reads the reference profile file through PyYAML-independent checks', () => {
-    // Guard against an empty fixture path silently disabling the differential
-    // tests: the constants must always be present.
-    expect(RETRY_POLICY.retryableCodes.length).toBe(7);
-    if (PYTHON && SOURCE) {
-      const text = readFileSync(path.join(SOURCE, 'autobench/performance/harness.py'), 'utf8');
-      expect(text).toContain('MODEL_ERRORS');
-    }
+describe('retry policy', () => {
+  it('lists seven distinct retryable codes', () => {
+    expect(RETRY_POLICY.retryableCodes).toHaveLength(7);
+    expect(new Set(RETRY_POLICY.retryableCodes).size).toBe(7);
   });
 });
 
@@ -885,6 +802,38 @@ describe('private controller socket', () => {
 });
 
 describe('runtime resolution', () => {
+  it('prefers the override, then the installed dependency, then PATH', async () => {
+    const { runtimePath } = await import('../../src/performance/harness/runtime.js');
+    const directory = await mkdtemp(path.join(tmpdir(), 'ab-runtime-'));
+    const projectRoot = path.join(directory, 'lib', 'node_modules', 'linux-autobench');
+    const fallback = path.join(directory, 'bin', 'dsh');
+    const env = { PATH: path.dirname(fallback) };
+    const options = { projectRoot, env };
+    async function install(file: string) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+    try {
+      expect(() => runtimePath(options)).toThrow(DEPENDENCY_ERROR);
+      await install(fallback);
+      expect(runtimePath(options)).toBe(fallback);
+      const app = path.join(directory, 'app');
+      const hoisted = path.join(app, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
+      await install(hoisted);
+      expect(
+        runtimePath({ env, projectRoot: path.join(app, 'node_modules/linux-autobench') }),
+      ).toBe(hoisted);
+      const nested = path.join(projectRoot, 'node_modules/@deepseek-ai/dsh/lib/bin.js');
+      await install(nested);
+      expect(runtimePath(options)).toBe(nested);
+      expect(
+        runtimePath({ projectRoot, env: { ...env, AUTOBENCH_DSH_BIN: process.execPath } }),
+      ).toBe(process.execPath);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('honours AUTOBENCH_DSH_BIN and rejects a missing override', async () => {
     const { available, expandHome, runtimePath } =
       await import('../../src/performance/harness/runtime.js');
@@ -904,12 +853,6 @@ describe('runtime resolution', () => {
         }),
       ).toThrow('AUTOBENCH_DSH_BIN 不可执行');
       expect(available({ env: { PATH: '', HOME: directory }, projectRoot: directory })).toBe(false);
-      // The reference deployment's runtime is found without configuration.
-      const resolved = runtimePath({
-        env: { PATH: '', HOME: directory },
-        projectRoot: process.cwd(),
-      });
-      expect(resolved).toMatch(/dsh$/);
       expect(expandHome('~/x', '/home/u')).toBe('/home/u/x');
       expect(expandHome('/abs', '/home/u')).toBe('/abs');
     } finally {

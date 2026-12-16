@@ -1,4 +1,4 @@
-/** UnixBench adapter, matching `src/autobench/adapters/unixbench.py`. */
+/** UnixBench adapter. */
 
 import { shellSplit } from '../shared/shell.js';
 import type { BenchmarkConfig } from '../core/config/types.js';

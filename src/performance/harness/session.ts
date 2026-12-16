@@ -1,8 +1,7 @@
 /**
  * Session lifecycle for one AutoBench task.
  *
- * Ported from `harness.py:session()` and `harness.py:ask()`. Each controller
- * task gets:
+ * Each controller task gets:
  *
  * - a temporary directory holding the profile patch and the private controller
  *   socket;
@@ -45,7 +44,7 @@ export interface QuestionAnswer {
   answers: Array<{ id: string; selected: string[]; custom?: string }>;
 }
 
-/** Request shape handed to `onQuestion`, mirroring the Python SDK's model fields. */
+/** Request shape handed to `onQuestion`. */
 export interface SessionQuestion {
   request_id: string;
   session_id: string;
@@ -138,7 +137,7 @@ export async function openSession(
       try {
         result = await session.run(prompt, { onNotification: observe });
       } catch {
-        // Mirrors `harness.py:run`: transport, protocol and observer failures all
+        // Transport, protocol and observer failures all
         // collapse into one actionable message, so no wire content leaks.
         throw new HarnessError(MODEL_REQUEST_ERROR);
       }
@@ -196,7 +195,7 @@ async function startOrResume(
   }
 }
 
-/** Build the notification observer equivalent to `harness.py:observe()`. */
+/** Build the notification observer. */
 function observer(key: string, options: SessionOptions): (notification: Notification) => void {
   return (notification) => {
     if (notification.method !== 'session.event') return;
@@ -229,8 +228,6 @@ function isObject(value: unknown): value is JsonObject {
 
 /**
  * Run `body` with a session and always close it.
- *
- * The async-context-manager equivalent of `async with harness.session(...)`.
  */
 export async function withSession<T>(
   settings: ModelSettings,
@@ -250,7 +247,7 @@ export async function withSession<T>(
 /**
  * Probe the model connection with a 90-second budget.
  *
- * Mirrors `harness.py:ask`: an isolated temp directory, the tool-free probe
+ * Use an isolated temp directory, the tool-free probe
  * persona, and no dispatcher, so the probe can never touch the machine.
  */
 export async function ask(settings: ModelSettings, prompt: string): Promise<string> {
@@ -292,12 +289,3 @@ function timeoutAfter(ms: number): Promise<never> {
 export function runText(result: RunResult): string {
   return responseText(result);
 }
-
-/**
- * Alias matching the Python entry point `harness.session(...)`.
- *
- * The caller awaits it and closes the handle in `finally`, which is the direct
- * translation of `async with harness.session(...) as run:`. `withSession` wraps
- * that for call sites that can use a callback.
- */
-export const session = openSession;

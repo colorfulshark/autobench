@@ -1,9 +1,7 @@
 /**
  * Extract a run's outcome from the runtime notification stream.
  *
- * Ported from `deepseek_harness/api.py` (`_RunActivity`, `final_response`,
- * `finish_reason`) plus `harness.py:response_text`. The rules matter because the
- * controller treats an empty or unfinished run as a failure:
+ * The controller treats an empty or unfinished run as a failure:
  *
  * - a prompt run starts at its inbox receipt (`agent/inbox/spliced` containing
  *   the queued message id) and ends at the next whole-agent idle;
@@ -155,7 +153,7 @@ export class RunActivity {
 }
 
 /**
- * Map a completed run to user-facing text, mirroring `harness.py:response_text`.
+ * Map a completed run to user-facing text.
  *
  * Provider messages can embed request data, so error text always comes from the
  * known `MODEL_ERRORS` table; an unrecognized code falls through to the generic

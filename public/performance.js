@@ -346,7 +346,7 @@ async function list(focusIndex) {
   transition("list");
   notice(
     !settings.available
-      ? "请按 README 的「性能工程」说明安装 Python 依赖、Node.js 和支持 sdk-preset 的官方 dsh 运行时。"
+      ? "无法找到 dsh 运行时，请重新安装 AutoBench 及其依赖，或设置 AUTOBENCH_DSH_BIN 指向支持 sdk-preset 的可执行文件。"
       : !settings.configured
         ? "请先打开模型设置，配置 DeepSeek API Key。"
         : "",

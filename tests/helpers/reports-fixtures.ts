@@ -2,8 +2,7 @@
  * Fixtures for the UnixBench report tests.
  *
  * The Excel exporter only consumes a `Report` document, so these helpers build
- * one directly: the shapes mirror `tests/test_reports.py`'s reports (mixed
- * profiles, a partial row, an N/A row, an extra test name that is missing from
+ * one directly (mixed profiles, a partial row, an N/A row, an extra test name that is missing from
  * one profile) without needing a storage database or a result tree on disk.
  */
 

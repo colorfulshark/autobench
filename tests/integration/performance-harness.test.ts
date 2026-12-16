@@ -6,7 +6,7 @@
  * failure (HTTP 401 by default). That exercises the whole chain — child process
  * launch, `initialize`, the `/permission` native command, prompt admission,
  * event streaming, error mapping, `shutdown` and cleanup — without contacting a
- * paid model. Tests skip when no `dsh` runtime is installed.
+ * paid model.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,22 +22,11 @@ import {
   profile,
   responseText,
   runtimePath,
+  runtimeVersion,
 } from '../../src/performance/harness/index.js';
 import type { RunResult } from '../../src/performance/harness/index.js';
+import packageJson from '../../package.json' with { type: 'json' };
 import { startFakeModel, type FakeModelServer } from '../helpers/performance-fixtures.js';
-
-/** `undefined` when the runtime is present, otherwise the skip reason. */
-function skipReason(): string | undefined {
-  try {
-    runtimePath();
-    return undefined;
-  } catch {
-    return 'no dsh runtime installed';
-  }
-}
-
-const SKIP = skipReason();
-const describeRuntime = SKIP ? describe.skip : describe;
 
 /** Render a run through the same mapping the controller uses. */
 function text(run: () => RunResult): { value?: string; error?: string } {
@@ -48,7 +37,7 @@ function text(run: () => RunResult): { value?: string; error?: string } {
   }
 }
 
-describeRuntime('real dsh runtime', () => {
+describe('real dsh runtime', () => {
   let model: FakeModelServer;
   let work: string;
 
@@ -99,6 +88,11 @@ describeRuntime('real dsh runtime', () => {
       shutdownTimeoutMs: 5_000,
     });
   }
+
+  it('resolves the pinned runtime without a dsh on PATH', () => {
+    const bin = runtimePath({ env: { PATH: '' } });
+    expect(runtimeVersion(bin)).toBe(packageJson.dependencies['@deepseek-ai/dsh']);
+  });
 
   it('initializes, maps the model failure and shuts down cleanly', async () => {
     const inputs = await runtimeInputs('auth', null);

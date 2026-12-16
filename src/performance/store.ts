@@ -1,10 +1,8 @@
 /**
  * Project-local task snapshots and append-only work records.
  *
- * This is the TypeScript port of `src/autobench/performance/store.py`. The
- * database file (`<state_dir>/performance/tasks.sqlite3`), its tables, indexes
- * and permissions are byte-for-byte compatible with the Python controller so a
- * state directory written by either implementation keeps working. Every write
+ * Keep the schema, indexes and permissions of existing task databases
+ * (`<state_dir>/performance/tasks.sqlite3`) compatible. Every write
  * runs inside an explicit `BEGIN IMMEDIATE` transaction and the task id is the
  * optimistic-concurrency token (`updated` is a compare-and-set precondition).
  */

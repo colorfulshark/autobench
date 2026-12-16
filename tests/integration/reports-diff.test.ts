@@ -1,15 +1,6 @@
-/**
- * Differential tests against the original Python implementation.
- *
- * A temporary directory is populated with UnixBench reports, then both the
- * Python `autobench.reports.build_report` and the TypeScript port are run on the
- * identical inputs. Everything except `generated_at` must match exactly, which
- * is what the Web client and the Excel exporter rely on.
- */
-
-import { beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import reference from '../fixtures/reports.json' with { type: 'json' };
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
@@ -18,11 +9,8 @@ import {
   meanScore,
   medianScore,
   parseUnixbench,
+  profileName,
 } from '../../src/reports/index.js';
-
-const PYTHON = '/home/rwang/upstream/autobench/.venv/bin/python';
-const PYTHON_SOURCE = '/home/rwang/upstream/autobench/src';
-const available = existsSync(PYTHON) && existsSync(PYTHON_SOURCE);
 
 function table(copies: number, total: number, partial = false): string {
   return [
@@ -48,28 +36,6 @@ function table(copies: number, total: number, partial = false): string {
   ].join('\n');
 }
 
-const script = `
-import json, sys
-sys.path.insert(0, ${JSON.stringify(PYTHON_SOURCE)})
-from pathlib import Path
-from autobench import reports
-
-payload = json.load(sys.stdin)
-root = payload["root"]
-jobs = payload["jobs"]
-config_path = payload["config"]
-config = None
-if config_path:
-    from autobench.config import load_config
-    config = load_config(Path(config_path))
-result = reports.build_report(
-    payload["run_id"], config, jobs, Path(root), payload.get("baseline"),
-    aggregation=payload["aggregation"], metric=payload["metric"],
-)
-result.pop("generated_at", None)
-json.dump(result, sys.stdout, ensure_ascii=False, sort_keys=True)
-`;
-
 /** `generated_at` is the only field that legitimately differs between runs. */
 function withoutTimestamp(value: unknown): Record<string, unknown> {
   const copy = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
@@ -77,15 +43,10 @@ function withoutTimestamp(value: unknown): Record<string, unknown> {
   return copy;
 }
 
-function pythonReport(payload: Record<string, unknown>): Record<string, unknown> {
-  const output = execFileSync(PYTHON, ['-c', script], {
-    input: JSON.stringify(payload),
-    encoding: 'utf8',
+describe('UnixBench report format', () => {
+  afterAll(() => {
+    if (root) rmSync(root, { recursive: true, force: true });
   });
-  return JSON.parse(output) as Record<string, unknown>;
-}
-
-describe.skipIf(!available)('reports parity with Python', () => {
   let root = '';
   beforeAll(() => {
     root = mkdtempSync(path.join(tmpdir(), 'ab-report-diff-'));
@@ -102,8 +63,8 @@ describe.skipIf(!available)('reports parity with Python', () => {
   });
 
   /**
-   * Merged-run jobs: with no saved configuration both implementations discover
-   * groups from `group_fingerprint` and read `result_relative` from the details.
+   * Merged-run jobs: with no saved configuration the report discovers
+   * groups from `group_fingerprint` and reads `result_relative` from the details.
    */
   function jobs(): Array<Record<string, unknown>> {
     const rows: Array<Record<string, unknown>> = [];
@@ -126,55 +87,17 @@ describe.skipIf(!available)('reports parity with Python', () => {
     return rows;
   }
 
-  it('produces an identical report document', () => {
-    const expected = pythonReport({
-      root,
-      jobs: jobs(),
-      config: null,
-      run_id: 'run-diff',
-      baseline: null,
-      aggregation: 'mean',
-      metric: 'index',
-    });
+  it.each([
+    ['mean', 'index'],
+    ['median', 'index'],
+    ['mean', 'result'],
+  ] as const)('preserves the complete %s/%s report', (aggregation, metric) => {
     const actual = buildReport('run-diff', null, jobs() as never, root, null, {
-      aggregation: 'mean',
-      metric: 'index',
+      aggregation,
+      metric,
     });
-    expect(withoutTimestamp(actual)).toEqual(expected);
-  });
-
-  it('matches the median aggregation', () => {
-    const expected = pythonReport({
-      root,
-      jobs: jobs(),
-      config: null,
-      run_id: 'run-diff',
-      baseline: null,
-      aggregation: 'median',
-      metric: 'index',
-    });
-    const actual = buildReport('run-diff', null, jobs() as never, root, null, {
-      aggregation: 'median',
-      metric: 'index',
-    });
-    expect(withoutTimestamp(actual)).toEqual(expected);
-  });
-
-  it('matches the RESULT metric', () => {
-    const expected = pythonReport({
-      root,
-      jobs: jobs(),
-      config: null,
-      run_id: 'run-diff',
-      baseline: null,
-      aggregation: 'mean',
-      metric: 'result',
-    });
-    const actual = buildReport('run-diff', null, jobs() as never, root, null, {
-      aggregation: 'mean',
-      metric: 'result',
-    });
-    expect(withoutTimestamp(actual)).toEqual(expected);
+    const key = `${aggregation}-${metric}` as 'mean-index' | 'median-index' | 'mean-result';
+    expect(withoutTimestamp(actual)).toEqual({ ...reference[key], data_directory: root });
   });
 
   it('matches cell formatting and statistics helpers', () => {
@@ -216,61 +139,18 @@ describe.skipIf(!available)('reports parity with Python', () => {
         display: '',
       },
     ];
-    const output = execFileSync(
-      PYTHON,
-      [
-        '-c',
-        `import json,sys
-sys.path.insert(0, ${JSON.stringify(PYTHON_SOURCE)})
-from autobench import reports
-cells = json.load(sys.stdin)
-print(json.dumps({
-  "cells": [reports.format_cell(c) for c in cells],
-  "mean": reports._mean_score([1.0, 2.0, 3.0]),
-  "median": reports._median_score([1.0, 2.0, 3.0, 4.0]),
-  "copies": [reports.profile_name(1), reports.profile_name(4)],
-}))`,
-      ],
-      { input: JSON.stringify(cells), encoding: 'utf8' },
-    );
-    const parsed = JSON.parse(output) as {
-      cells: string[];
-      mean: number;
-      median: number;
-      copies: string[];
-    };
+    const parsed = reference.helpers;
     expect(cells.map((cell) => formatCell(cell))).toEqual(parsed.cells);
     expect(meanScore([1, 2, 3])).toBe(parsed.mean);
     expect(medianScore([1, 2, 3, 4])).toBe(parsed.median);
-    expect(['1 parallel copy', '4 parallel copies']).toEqual(parsed.copies);
+    expect([profileName(1), profileName(4)]).toEqual(parsed.copies);
   });
 
-  it('parses every table exactly like Python', () => {
+  it('parses every parallel copy count', () => {
     const text = table(1, 1000) + '\n' + table(4, 2000);
-    writeFileSync(path.join(root, 'multi.txt'), text);
-    const output = execFileSync(
-      PYTHON,
-      [
-        '-c',
-        `import json,sys
-sys.path.insert(0, ${JSON.stringify(PYTHON_SOURCE)})
-from pathlib import Path
-from autobench import reports
-text = Path(sys.argv[1]).read_text()
-json.dump({str(k): v for k, v in reports.parse_unixbench(text).items()}, sys.stdout, sort_keys=True)`,
-        path.join(root, 'multi.txt'),
-      ],
-      { encoding: 'utf8' },
-    );
-    const expected = JSON.parse(output) as Record<string, unknown>;
+    const expected = reference.tables;
     const actual: Record<string, unknown> = {};
     for (const [copies, profile] of parseUnixbench(text)) actual[String(copies)] = profile;
     expect(actual).toEqual(expected);
-  });
-});
-
-describe.skipIf(available)('reports parity (skipped)', () => {
-  it('requires the reference checkout', () => {
-    expect(available).toBe(false);
   });
 });

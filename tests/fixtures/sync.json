@@ -1,0 +1,36 @@
+{
+  "changed": {
+    "code/run me": [3, "acba25512100f80b56fc3ccd14c65be55d94800cda77585c5f41a887e398f9be"],
+    "empty": [0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+    "nested/deep/二进制": [4, "3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"]
+  },
+  "stats": {
+    "files": 4,
+    "bytes": 7,
+    "removed": 0
+  },
+  "commit": null,
+  "manifest": {
+    "base": null,
+    "id": "run1",
+    "files": {
+      "code": ["dir", 493, ""],
+      "code/run me": [
+        "file",
+        493,
+        "acba25512100f80b56fc3ccd14c65be55d94800cda77585c5f41a887e398f9be"
+      ],
+      "empty": ["file", 420, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "link": ["link", 511, "code/run me"],
+      "nested": ["dir", 493, ""],
+      "nested/deep": ["dir", 493, ""],
+      "nested/deep/二进制": [
+        "file",
+        420,
+        "3d1f57c984978ef98a18378c8166c1cb8ede02c03eeb6aee7e2f121dfeee3e56"
+      ]
+    },
+    "changed": ["code/run me", "empty", "nested/deep/二进制"],
+    "method": "rsync"
+  }
+}

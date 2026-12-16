@@ -1,0 +1,1012 @@
+{
+  "mean-index": {
+    "aggregation": "mean",
+    "baseline": "host1/os1/ub",
+    "groups": [
+      {
+        "discovered_runs": 2,
+        "id": "host1/os1/ub",
+        "label": "host1 / os1 / ub",
+        "parsed_runs": 2,
+        "planned_runs": 2
+      },
+      {
+        "discovered_runs": 1,
+        "id": "host2/os2/ub",
+        "label": "host2 / os2 / ub",
+        "parsed_runs": 1,
+        "planned_runs": 1
+      }
+    ],
+    "metric": "index",
+    "profiles": [
+      {
+        "copies": 1,
+        "label": "1 parallel copy",
+        "overall": {
+          "host1/os1/ub": {
+            "change_percent": 0.0,
+            "display": "1050.00 (0.00%)",
+            "mean": 1050.0,
+            "partial": false,
+            "planned_runs": 2,
+            "score": 1050.0,
+            "valid_runs": 2
+          },
+          "host2/os2/ub": {
+            "change_percent": null,
+            "display": "N/A",
+            "mean": null,
+            "partial": false,
+            "planned_runs": 1,
+            "score": null,
+            "valid_runs": 0
+          }
+        },
+        "tests": [
+          {
+            "name": "Dhrystone 2 using register variables",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "25706.90 (0.00%)",
+                "mean": 25706.9,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 25706.9,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "25706.90 (0.00%) [Partial]",
+                "mean": 25706.9,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 25706.9,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Double-Precision Whetstone",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "10909.10 (0.00%)",
+                "mean": 10909.1,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 10909.1,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "10909.10 (0.00%) [Partial]",
+                "mean": 10909.1,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 10909.1,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Execl Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "11111.10 (0.00%)",
+                "mean": 11111.1,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 11111.1,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "11111.10 (0.00%) [Partial]",
+                "mean": 11111.1,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 11111.1,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 1024 bufsize 2000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12121.20 (0.00%)",
+                "mean": 12121.2,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12121.2,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12121.20 (0.00%) [Partial]",
+                "mean": 12121.2,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12121.2,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 256 bufsize 500 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "11764.70 (0.00%)",
+                "mean": 11764.7,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 11764.7,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "11764.70 (0.00%) [Partial]",
+                "mean": 11764.7,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 11764.7,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 4096 bufsize 8000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "13333.30 (0.00%)",
+                "mean": 13333.3,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 13333.3,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "13333.30 (0.00%) [Partial]",
+                "mean": 13333.3,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 13333.3,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe-based Context Switching",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Process Creation",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (1 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (8 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "System Call Overhead",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "run_id": "run-diff",
+    "warnings": [
+      "host2 / os2 / ub · 1 parallel copy · Overall Score：有效轮次 0/1，仅纳入有效 INDEX 值。"
+    ]
+  },
+  "median-index": {
+    "aggregation": "median",
+    "baseline": "host1/os1/ub",
+    "groups": [
+      {
+        "discovered_runs": 2,
+        "id": "host1/os1/ub",
+        "label": "host1 / os1 / ub",
+        "parsed_runs": 2,
+        "planned_runs": 2
+      },
+      {
+        "discovered_runs": 1,
+        "id": "host2/os2/ub",
+        "label": "host2 / os2 / ub",
+        "parsed_runs": 1,
+        "planned_runs": 1
+      }
+    ],
+    "metric": "index",
+    "profiles": [
+      {
+        "copies": 1,
+        "label": "1 parallel copy",
+        "overall": {
+          "host1/os1/ub": {
+            "change_percent": 0.0,
+            "display": "1050.00 (0.00%)",
+            "mean": 1050.0,
+            "partial": false,
+            "planned_runs": 2,
+            "score": 1050.0,
+            "valid_runs": 2
+          },
+          "host2/os2/ub": {
+            "change_percent": null,
+            "display": "N/A",
+            "mean": null,
+            "partial": false,
+            "planned_runs": 1,
+            "score": null,
+            "valid_runs": 0
+          }
+        },
+        "tests": [
+          {
+            "name": "Dhrystone 2 using register variables",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "25706.90 (0.00%)",
+                "mean": 25706.9,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 25706.9,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "25706.90 (0.00%) [Partial]",
+                "mean": 25706.9,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 25706.9,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Double-Precision Whetstone",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "10909.10 (0.00%)",
+                "mean": 10909.1,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 10909.1,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "10909.10 (0.00%) [Partial]",
+                "mean": 10909.1,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 10909.1,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Execl Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "11111.10 (0.00%)",
+                "mean": 11111.1,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 11111.1,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "11111.10 (0.00%) [Partial]",
+                "mean": 11111.1,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 11111.1,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 1024 bufsize 2000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12121.20 (0.00%)",
+                "mean": 12121.2,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12121.2,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12121.20 (0.00%) [Partial]",
+                "mean": 12121.2,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12121.2,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 256 bufsize 500 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "11764.70 (0.00%)",
+                "mean": 11764.7,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 11764.7,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "11764.70 (0.00%) [Partial]",
+                "mean": 11764.7,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 11764.7,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 4096 bufsize 8000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "13333.30 (0.00%)",
+                "mean": 13333.3,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 13333.3,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "13333.30 (0.00%) [Partial]",
+                "mean": 13333.3,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 13333.3,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe-based Context Switching",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Process Creation",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (1 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (8 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "System Call Overhead",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%)",
+                "mean": 12000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 12000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "12000.00 (0.00%) [Partial]",
+                "mean": 12000.0,
+                "partial": true,
+                "planned_runs": 1,
+                "score": 12000.0,
+                "valid_runs": 1
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "run_id": "run-diff",
+    "warnings": [
+      "host2 / os2 / ub · 1 parallel copy · Overall Score：有效轮次 0/1，仅纳入有效 INDEX 值。"
+    ]
+  },
+  "mean-result": {
+    "aggregation": "mean",
+    "baseline": "host1/os1/ub",
+    "groups": [
+      {
+        "discovered_runs": 2,
+        "id": "host1/os1/ub",
+        "label": "host1 / os1 / ub",
+        "parsed_runs": 2,
+        "planned_runs": 2
+      },
+      {
+        "discovered_runs": 1,
+        "id": "host2/os2/ub",
+        "label": "host2 / os2 / ub",
+        "parsed_runs": 1,
+        "planned_runs": 1
+      }
+    ],
+    "metric": "result",
+    "profiles": [
+      {
+        "copies": 1,
+        "label": "1 parallel copy",
+        "overall": {},
+        "tests": [
+          {
+            "name": "Dhrystone 2 using register variables",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "30000000.00 (0.00%)",
+                "mean": 30000000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 30000000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "30000000.00 (0.00%)",
+                "mean": 30000000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 30000000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Double-Precision Whetstone",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "6000.00 (0.00%)",
+                "mean": 6000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 6000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "6000.00 (0.00%)",
+                "mean": 6000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 6000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Execl Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "2000.00 (0.00%)",
+                "mean": 2000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 2000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "2000.00 (0.00%)",
+                "mean": 2000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 2000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 1024 bufsize 2000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "400000.00 (0.00%)",
+                "mean": 400000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 400000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "400000.00 (0.00%)",
+                "mean": 400000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 400000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 256 bufsize 500 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "100000.00 (0.00%)",
+                "mean": 100000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 100000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "100000.00 (0.00%)",
+                "mean": 100000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 100000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "File Copy 4096 bufsize 8000 maxblocks",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "1200000.00 (0.00%)",
+                "mean": 1200000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 1200000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "1200000.00 (0.00%)",
+                "mean": 1200000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 1200000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe Throughput",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "1500000.00 (0.00%)",
+                "mean": 1500000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 1500000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "1500000.00 (0.00%)",
+                "mean": 1500000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 1500000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Pipe-based Context Switching",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "300000.00 (0.00%)",
+                "mean": 300000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 300000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "300000.00 (0.00%)",
+                "mean": 300000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 300000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Process Creation",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "6000.00 (0.00%)",
+                "mean": 6000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 6000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "6000.00 (0.00%)",
+                "mean": 6000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 6000.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (1 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "3600.00 (0.00%)",
+                "mean": 3600.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 3600.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "3600.00 (0.00%)",
+                "mean": 3600.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 3600.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "Shell Scripts (8 concurrent)",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "600.00 (0.00%)",
+                "mean": 600.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 600.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "600.00 (0.00%)",
+                "mean": 600.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 600.0,
+                "valid_runs": 1
+              }
+            }
+          },
+          {
+            "name": "System Call Overhead",
+            "values": {
+              "host1/os1/ub": {
+                "change_percent": 0.0,
+                "display": "3000000.00 (0.00%)",
+                "mean": 3000000.0,
+                "partial": false,
+                "planned_runs": 2,
+                "score": 3000000.0,
+                "valid_runs": 2
+              },
+              "host2/os2/ub": {
+                "change_percent": 0.0,
+                "display": "3000000.00 (0.00%)",
+                "mean": 3000000.0,
+                "partial": false,
+                "planned_runs": 1,
+                "score": 3000000.0,
+                "valid_runs": 1
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "run_id": "run-diff",
+    "warnings": []
+  },
+  "tables": {
+    "1": {
+      "partial": false,
+      "tests": {
+        "Dhrystone 2 using register variables": 25706.9,
+        "Double-Precision Whetstone": 10909.1,
+        "Execl Throughput": 11111.1,
+        "File Copy 1024 bufsize 2000 maxblocks": 12121.2,
+        "File Copy 256 bufsize 500 maxblocks": 11764.7,
+        "File Copy 4096 bufsize 8000 maxblocks": 13333.3,
+        "Pipe Throughput": 12000.0,
+        "Pipe-based Context Switching": 12000.0,
+        "Process Creation": 12000.0,
+        "Shell Scripts (1 concurrent)": 12000.0,
+        "Shell Scripts (8 concurrent)": 12000.0,
+        "System Call Overhead": 12000.0
+      },
+      "total": 1000.0
+    },
+    "4": {
+      "partial": false,
+      "tests": {
+        "Dhrystone 2 using register variables": 25706.9,
+        "Double-Precision Whetstone": 10909.1,
+        "Execl Throughput": 11111.1,
+        "File Copy 1024 bufsize 2000 maxblocks": 12121.2,
+        "File Copy 256 bufsize 500 maxblocks": 11764.7,
+        "File Copy 4096 bufsize 8000 maxblocks": 13333.3,
+        "Pipe Throughput": 12000.0,
+        "Pipe-based Context Switching": 12000.0,
+        "Process Creation": 12000.0,
+        "Shell Scripts (1 concurrent)": 12000.0,
+        "Shell Scripts (8 concurrent)": 12000.0,
+        "System Call Overhead": 12000.0
+      },
+      "total": 2000.0
+    }
+  },
+  "helpers": {
+    "cells": ["100.00 (0.00%)", "100.00 (+1.23%) [Partial]", "100.00 (-1.24%)", "N/A"],
+    "mean": 2.0,
+    "median": 2.5,
+    "copies": ["1 parallel copy", "4 parallel copies"]
+  }
+}

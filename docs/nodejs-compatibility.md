@@ -126,6 +126,6 @@ TypeScript: 字段类型错误）。配置的使用场景不受影响。
 
 - `npm ci && npm run build && npm link`（或 `npx autobench`）。
 - `npm pack` 打包内容：`dist/`、`public/`、`remote/`、`templates/`、`binaries/`、`examples/`、
-  `docs/`、`tests/python/`、`README.md`。
+  兼容性说明、Web 界面设计与 `README.md`。测试代码和基准数据仅保留在源码仓库。
 - 已验证在干净目录 `npm install <tarball>` 后 `autobench version` 与 `--help` 正常，
   远端执行器与 Excel 模板可通过包内相对路径解析（与 cwd 无关）。

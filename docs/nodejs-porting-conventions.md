@@ -1,8 +1,7 @@
-# Node.js 迁移编码约定（供实现者参考）
+# Node.js 工程约定
 
-本文件是 TypeScript 迁移的工程约定。Python 控制端已在迁移完成后移除；行为规范来自
-迁移期间的对照实现与已迁移的 Vitest / pytest 用例（`tests/unit`、`tests/integration`、
-`tests/e2e`）。`remote/` 下的两个 Python 脚本保持原样，只在必要时改动。
+控制端使用 TypeScript。兼容性约定见 `nodejs-compatibility.md`，回归样本见
+`tests/fixtures/`。远端执行器位于 `remote/`，对应的独立测试位于 `tests/python/`。
 
 ## 基本约定
 

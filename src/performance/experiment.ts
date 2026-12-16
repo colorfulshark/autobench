@@ -1,7 +1,7 @@
 /**
  * Paired, reversible diagnostics on the already verified and locked target.
  *
- * Port of `src/autobench/performance/experiment.py`: validate the payload, then
+ * Validate the payload, then
  * run a read → control → write → read-back → measure → restore sequence and
  * report whether the result is usable as evidence. Every step is recorded so a
  * failed experiment still shows where it stopped.

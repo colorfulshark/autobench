@@ -1,10 +1,7 @@
 /**
  * Offline tests for the build/deploy orchestration and the archive pipe.
  *
- * Covers the behaviour migrated from `tests/test_ssh.py` that needs no SSH:
- * `Software.commands` validation, `shell_path` expansion, `run_local_build`,
- * `prepare_target`, `retry_target_lock`, and the tar/exit-status rules of
- * `deploy_files.py`.
+ * Covers software commands, path expansion, local builds, target locks and tar exit codes.
  */
 
 import { afterEach, describe, expect, it } from 'vitest';

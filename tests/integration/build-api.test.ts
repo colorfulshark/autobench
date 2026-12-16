@@ -1,8 +1,7 @@
 /**
  * HTTP API acceptance tests for the build/deploy routes.
  *
- * Mirrors the build-deploy half of `tests/test_web.py`: software settings
- * round-trip with revision CAS and password masking, local build execution and
+ * Software settings round-trip with revision CAS and password masking, local build execution and
  * paged/private logs, cancellation, and the `recover` safety checks.
  *
  * Every build here is a *local* build (`bash` on the AutoBench host); no SSH

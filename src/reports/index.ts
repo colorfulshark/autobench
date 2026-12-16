@@ -1,7 +1,7 @@
 /**
  * UnixBench final-table parsing and comparison report building.
  *
- * Mirrors `src/autobench/reports.py`: only the final System Benchmarks tables are
+ * Only the final System Benchmarks tables are
  * read, complementary reports for the same round are merged, and conflicts are
  * rejected instead of silently counting one profile twice.
  */

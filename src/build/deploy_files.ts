@@ -1,7 +1,7 @@
 /**
  * Stream each build artifact to the SSH session holding the target reservation.
  *
- * Mirrors `deploy_files.py`: the artifact is packed with `tar` on the builder
+ * The artifact is packed with `tar` on the builder
  * (remote workspace) or on the controller host (local build) and unpacked by a
  * single command on the target, so the deployment lock channel is the only
  * target-side resource. Both stderr streams are drained concurrently and both

@@ -2,7 +2,7 @@
  * Track SSH analyses by the latest attempt, independent of the rolling memory
  * window.
  *
- * Port of `src/autobench/performance/diagnostics.py`. A failed or truncated
+ * A failed or truncated
  * command lands in `pending_diagnostics` keyed by operation id; a linked retry
  * (`retry_of`) replaces its predecessor instead of appending a second entry.
  */

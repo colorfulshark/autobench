@@ -1,23 +1,6 @@
-/**
- * Locate and describe the official `dsh` runtime the harness client launches.
- *
- * The Python implementation resolved `sys.prefix/share/autobench/node_modules/.bin/dsh`
- * and honoured `AUTOBENCH_DSH_BIN`. A Node installation has no `sys.prefix`, so
- * the resolver searches, in order (see docs/nodejs-migration-plan.md):
- *
- * 1. `AUTOBENCH_DSH_BIN` (explicit override, same variable name as Python);
- * 2. the Python deployment's bundled runtime under `$VIRTUAL_ENV` or a sibling
- *    `autobench` checkout's `.venv` (the legacy controller's location, and the
- *    only layout known to ship a `sdk-preset`-capable runtime);
- * 3. the local project's `node_modules/.bin/dsh`;
- * 4. `dsh` on `PATH`.
- *
- * There is no fallback profile: a runtime without `sdk-preset` support fails the
- * session start instead of silently composing a different agent.
- */
-
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { DEPENDENCY_ERROR } from './messages.js';
 import { HarnessError } from './errors.js';
@@ -25,7 +8,7 @@ import { HarnessError } from './errors.js';
 export interface RuntimeSearchOptions {
   /** Overrides `process.env` for tests. */
   env?: NodeJS.ProcessEnv;
-  /** Project root used for the local `node_modules/.bin/dsh` candidate. */
+  /** Override the AutoBench installation root for dependency resolution in tests. */
   projectRoot?: string;
 }
 
@@ -40,7 +23,7 @@ function executable(candidate: string): boolean {
   }
 }
 
-/** Expand a leading `~` the way the Python resolver's `.expanduser()` does. */
+/** Expand a leading `~` in an explicit runtime path. */
 export function expandHome(value: string, home = process.env.HOME): string {
   if (value === '~') return home ?? value;
   if (value.startsWith('~/')) return path.join(home ?? '', value.slice(2));
@@ -57,47 +40,23 @@ function findOnPath(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return undefined;
 }
 
-function pythonVenvRuntime(env: NodeJS.ProcessEnv, projectRoot: string): string | undefined {
-  const candidates: string[] = [];
-  const virtualEnv = env.VIRTUAL_ENV;
-  if (virtualEnv) {
-    candidates.push(path.join(virtualEnv, 'share', 'autobench', 'node_modules', '.bin', 'dsh'));
-  }
-  // The migration's reference deployment keeps the Python venv next to this
-  // checkout (`<upstream>/autobench/.venv`) while this project lives in a
-  // sibling directory; probe that layout without requiring it to exist.
-  const parent = path.dirname(projectRoot);
-  candidates.push(
-    path.join(parent, 'autobench', '.venv', 'share', 'autobench', 'node_modules', '.bin', 'dsh'),
+/** Resolve the exported CLI from AutoBench's module tree, including hoisted installs. */
+function installedRuntime(projectRoot?: string): string | undefined {
+  const require = createRequire(
+    projectRoot ? path.resolve(projectRoot, 'package.json') : import.meta.url,
   );
-  const home = env.HOME;
-  if (home) {
-    candidates.push(
-      path.join(
-        home,
-        'upstream',
-        'autobench',
-        '.venv',
-        'share',
-        'autobench',
-        'node_modules',
-        '.bin',
-        'dsh',
-      ),
-    );
+  try {
+    const bin = require.resolve('@deepseek-ai/dsh/lib/bin.js');
+    return executable(bin) ? bin : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'MODULE_NOT_FOUND') return undefined;
+    throw error;
   }
-  return candidates.find(executable);
 }
 
-/**
- * Resolve the runtime binary path.
- *
- * Throws a `HarnessError` carrying the Python dependency message when nothing is
- * executable, so the API layer can surface the same text as before.
- */
+/** An explicit override takes precedence over the pinned dependency and PATH. */
 export function runtimePath(options: RuntimeSearchOptions = {}): string {
   const env = options.env ?? process.env;
-  const projectRoot = path.resolve(options.projectRoot ?? process.cwd());
   const configured = env.AUTOBENCH_DSH_BIN?.trim();
   if (configured) {
     const resolved = path.resolve(expandHome(configured, env.HOME));
@@ -106,10 +65,8 @@ export function runtimePath(options: RuntimeSearchOptions = {}): string {
     }
     return resolved;
   }
-  const venv = pythonVenvRuntime(env, projectRoot);
-  if (venv) return path.resolve(venv);
-  const local = path.join(projectRoot, 'node_modules', '.bin', 'dsh');
-  if (executable(local)) return local;
+  const installed = installedRuntime(options.projectRoot);
+  if (installed) return installed;
   const onPath = findOnPath('dsh', env);
   if (onPath) return path.resolve(onPath);
   throw new HarnessError(DEPENDENCY_ERROR);

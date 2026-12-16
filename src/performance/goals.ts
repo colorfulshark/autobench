@@ -1,7 +1,7 @@
 /**
  * Freeze the test method and collect official measurements for the agent.
  *
- * Port of `src/autobench/performance/goals.py`. `subset` narrows an editable
+ * `subset` narrows an editable
  * project to the task's selected systems and benchmark; `collect` snapshots only
  * report values (never raw manifests, SSH credentials or run environments) and
  * rejects groups whose frozen configuration no longer matches the live project.
@@ -216,11 +216,6 @@ export function groupIdentity(machine: string, system: string, benchmark: string
 
 /**
  * External report/history functions needed by `collect`.
- *
- * They live in modules owned by other porting tasks; injecting them keeps this
- * module compilable and testable before those land. The lead wires the real
- * implementations (`history.groupFingerprints`, `reports.reportGroups`,
- * `reports.readRound`, `reports._mean_score/_median_score`) here.
  */
 export interface GoalDeps {
   /** Map from `groupIdentity(...)` to the frozen group fingerprint. */

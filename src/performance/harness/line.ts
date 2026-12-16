@@ -5,8 +5,7 @@
  * stream so the framing rules are unit-testable on their own: chunks may split a
  * line anywhere (including inside a multi-byte UTF-8 sequence), empty lines are
  * ignored, and a line that is not valid JSON is dropped rather than killing the
- * connection — exactly what the Python SDK does when it reads the runtime's
- * stdout (`except json.JSONDecodeError: continue`).
+ * connection.
  */
 
 import { LineTooLongError } from './errors.js';

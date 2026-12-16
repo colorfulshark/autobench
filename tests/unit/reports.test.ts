@@ -1,8 +1,5 @@
 /**
  * UnixBench report parsing and aggregation tests.
- *
- * The fixtures are the same textual reports the Python suite used, so every
- * assertion here can be compared one-to-one with `tests/test_reports.py`.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';

@@ -1,6 +1,6 @@
 /**
  * Behaviour of the performance action layer, diagnostics tracker, experiment
- * runner and tool policy, ported from `tests/test_performance.py`.
+ * runner and tool policy.
  *
  * The heavy controller paths are exercised elsewhere; these tests pin the
  * rules that live in this module: offline method descriptions, secret-free

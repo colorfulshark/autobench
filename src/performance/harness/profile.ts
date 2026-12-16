@@ -1,7 +1,7 @@
 /**
  * Generate the `--patch` overlay the runtime composes over `sdk-preset`.
  *
- * Ported from `harness.py:profile()`. The overlay has two jobs:
+ * The overlay has two jobs:
  *
  * 1. always extend the DeepSeek provider's retry policy at the provider level,
  *    never at the agent level, because replaying `agent.run()` could repeat MCP

@@ -1,10 +1,8 @@
 /**
- * High-level harness facade mirroring `deepseek_harness.DeepSeekHarness` and
- * `deepseek_harness.Session`.
+ * Harness process and session lifecycle.
  *
  * `DeepSeekHarness` owns one runtime process for its lifetime; `HarnessSession`
- * runs one input through the native router and waits for quiescence. The waiting
- * semantics are a line-by-line port of `api.py:Session.run`:
+ * runs one input through the native router and waits for quiescence. Completion rules:
  *
  * - an ordinary prompt begins at its inbox receipt and ends at the next
  *   whole-agent `session.status: idle`;

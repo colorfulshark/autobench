@@ -1,9 +1,7 @@
 /**
  * Local history mutations and self-contained snapshots of completed runs.
  *
- * Port of `src/autobench/history.py`. The database protocol is shared with the
- * Python controller, so every write stays inside the same transactions and the
- * on-disk layout is unchanged:
+ * Preserve the transaction boundaries and layout of existing state directories:
  *
  *   - result roots live at `<output_dir>/<run_id>`
  *   - merged snapshots live at `<state_dir>/merged-results/<run_id>`

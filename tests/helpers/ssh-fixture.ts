@@ -37,21 +37,12 @@ export interface FaultState {
 
 const SERVER = path.join(process.cwd(), 'tests', 'python', 'ssh_test_server.py');
 
-/**
- * Locate a Python interpreter that can import asyncssh. The repository's
- * virtualenv is used when present (that is where the migration baseline lives).
- */
+/** Prefer a configured test interpreter, then this checkout's test environment. */
 export function pythonWithAsyncSsh(): string {
   const explicit = process.env.AUTOBENCH_TEST_PYTHON;
   if (explicit) return explicit;
-  const candidates = [
-    path.join(process.cwd(), '..', 'autobench', '.venv', 'bin', 'python'),
-    path.join(process.cwd(), '.venv', 'bin', 'python'),
-  ];
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return 'python3';
+  const local = path.resolve('.venv', 'bin', 'python');
+  return existsSync(local) ? local : 'python3';
 }
 
 export async function startSshFixture(

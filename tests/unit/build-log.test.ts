@@ -1,7 +1,7 @@
 /**
- * Deterministic behaviour of the build checkpoint writer (`build_log.py`).
+ * Deterministic behaviour of the build checkpoint writer.
  *
- * Mirrors the properties the Python controller relies on: phase filtering,
+ * Covers phase filtering,
  * cross-chunk UTF-8 decoding, cross-chunk password redaction, replay semantics,
  * bounded `outputs`, checkpoint suppression for transfer bookkeeping and the
  * terminal `finish()` state.

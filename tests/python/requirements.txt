@@ -1,4 +1,4 @@
-# Test dependencies for the standalone remote-executor suite.
-# The remote helpers themselves (remote/remote_runner.py, remote/build_worker.py)
-# only need the Python 3.8+ standard library; this file is for the test runner.
+# Developer dependencies only. Both deployed scripts use the standard library.
 pytest>=8,<10
+# Local SSH/SFTP server for Vitest and Playwright.
+asyncssh>=2.14,<3

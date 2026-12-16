@@ -42,7 +42,7 @@ export {
   responseText,
   RunActivity,
 } from './result.js';
-export { ASK_TIMEOUT_MS, ask, openSession, runText, session, withSession } from './session.js';
+export { ASK_TIMEOUT_MS, ask, openSession, runText, withSession } from './session.js';
 export type { QuestionAnswer, SessionHandle, SessionOptions, SessionQuestion } from './session.js';
 export { PrivateSocketServer } from './socket.js';
 export type { ControllerDispatcher } from './socket.js';

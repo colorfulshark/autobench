@@ -1,7 +1,7 @@
 /**
  * Private controller socket for the AutoBench MCP server.
  *
- * Ported from `harness.py:serve`. One unix-socket server binds the MCP child
+ * One unix-socket server binds the MCP child
  * process to exactly one controller task. Each connection carries one request:
  *
  * 1. the MCP server writes `[tool, params]` as a single JSON line;
@@ -19,7 +19,7 @@ import { unlink } from 'node:fs/promises';
 import { LineReader, encodeJsonLine } from './line.js';
 import type { JsonObject, JsonValue } from './types.js';
 
-/** Socket read buffer limit; matches the Python server's `limit=4 MiB`. */
+/** Socket read buffer limit. */
 export const SOCKET_LIMIT_BYTES = 4 * 1024 * 1024;
 
 export type ControllerDispatcher = (name: string, params: JsonObject) => Promise<unknown>;
@@ -122,9 +122,8 @@ export class PrivateSocketServer {
     try {
       reply = await this.dispatch(name, request);
     } catch {
-      // A dispatcher that throws leaves the connection without a reply, exactly
-      // like the Python server: the MCP client then reports the "operation may
-      // already be committed" warning instead of retrying blindly.
+      // Close without a reply so the MCP client warns about a possibly committed
+      // operation and asks the caller to verify it before retrying.
       socket.destroy();
       return;
     }

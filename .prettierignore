@@ -8,3 +8,4 @@ remote/
 examples/
 docs/
 results/
+.venv/

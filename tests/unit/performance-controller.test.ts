@@ -1,5 +1,5 @@
 /**
- * Performance controller semantics, ported from `tests/test_performance.py`.
+ * Performance controller semantics.
  *
  * These tests pin the deterministic state-machine rules without any model, SSH
  * or build activity: context/prompt structure, `request_id` idempotency,

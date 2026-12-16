@@ -1,15 +1,14 @@
 /**
- * Unit tests for the source-sync port.
- *
- * These mirror `tests/test_ssh.py` (inventory behaviour, link rejection, Git
- * rules) plus the manifest precision regression that motivates the lossless JSON
+ * Inventory, link rejection, Git rules and lossless JSON
  * handling: an mtime of 1750000000123456789 must survive a write/read round trip
  * unchanged, otherwise every sync re-uploads every file.
  */
 
+import matches from '../fixtures/fnmatch.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
 import {
   chmodSync,
+  lstatSync,
   copyFileSync,
   existsSync,
   mkdtempSync,
@@ -21,6 +20,8 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import reference from '../fixtures/sync.json' with { type: 'json' };
+import { parseJsonLossless } from '../../src/shared/json.js';
 import { gzipSync } from 'node:zlib';
 import {
   UncommittedChanges,
@@ -71,40 +72,7 @@ function promote(directoryPath: string): void {
 }
 
 describe('fnmatch semantics', () => {
-  it('agrees with Python fnmatch.fnmatchcase for a matrix of patterns', () => {
-    const patterns = [
-      '*.tmp',
-      '*.o',
-      'a/*',
-      'a*',
-      '?',
-      '[!b]',
-      '[!a-z]',
-      '[a-z]',
-      '[-a]',
-      '[a-]',
-      '[.]',
-      '[^a]',
-      '[]a]',
-      '[]]',
-      '[!]]',
-      'x[!]]',
-      '**/x',
-      'a?c',
-      '',
-      '[a-c-e]',
-      '[--0]',
-      '[^]a]',
-      '[[]',
-      '[\\\\]]',
-      '***',
-      'a**b',
-      '[a-',
-      '*[a]*',
-      '[!-]',
-      '[!-a]',
-      '[!a-]',
-    ];
+  it('matches the fnmatchcase pattern matrix', () => {
     const names = [
       'a/b.tmp',
       'a.tmp',
@@ -130,19 +98,12 @@ describe('fnmatch semantics', () => {
       '0',
       'aa',
     ];
-    const script = [
-      'import fnmatch, json, sys',
-      'data = json.load(sys.stdin)',
-      'print(json.dumps([[fnmatch.fnmatchcase(n, p) for p in data["patterns"]] for n in data["names"]]))',
-    ].join('\n');
-    const result = spawnSync('python3', ['-c', script], {
-      input: JSON.stringify({ patterns, names }),
-      encoding: 'utf8',
-    });
-    expect(result.status).toBe(0);
-    const expected = JSON.parse(result.stdout) as boolean[][];
-    const actual = names.map((name) => patterns.map((pattern) => fnmatchCase(name, pattern)));
-    expect(actual).toEqual(expected);
+    for (const [pattern, expected] of Object.entries(matches)) {
+      expect(
+        names.filter((name) => fnmatchCase(name, pattern)),
+        pattern,
+      ).toEqual(expected);
+    }
   });
 
   it('matches Python fnmatchcase including path separators', () => {
@@ -395,8 +356,8 @@ describe('manifest precision', () => {
   });
 });
 
-describe('differential comparison with the Python implementation', () => {
-  it('produces the same manifest and stats as autobench.source_sync.inventory', async () => {
+describe('source manifest compatibility', () => {
+  it('keeps file identities, change sets and statistics stable', async () => {
     const root = directory();
     makeTree(root, {
       '.git/config': 'ignored',
@@ -407,6 +368,8 @@ describe('differential comparison with the Python implementation', () => {
       private: 'secret',
       empty: '',
     });
+    for (const name of ['code', 'nested', 'nested/deep']) chmodSync(path.join(root, name), 0o755);
+    for (const name of ['empty', 'nested/deep/二进制']) chmodSync(path.join(root, name), 0o644);
     link(root, 'link', 'code/run me');
     setMtimeNs(path.join(root, 'code/run me'), 1_750_000_000_123_456_789n);
 
@@ -421,54 +384,26 @@ describe('differential comparison with the Python implementation', () => {
       'rsync',
     );
 
-    const pyWork = directory();
-    const script = [
-      'import json, sys',
-      "sys.path.insert(0, '/home/rwang/upstream/autobench/src')",
-      'from pathlib import Path',
-      'from autobench.source_sync import inventory',
-      'changed, stats, commit = inventory(',
-      '    Path(sys.argv[1]), Path(sys.argv[2]), "run1", ["*.tmp", "*.o"],',
-      '    {Path(sys.argv[1]) / "private"}, False, "rsync",',
-      ')',
-      'print(json.dumps({"changed": changed, "stats": stats, "commit": commit}))',
-    ].join('\n');
-    const result = spawnSync(
-      '/home/rwang/upstream/autobench/.venv/bin/python',
-      ['-c', script, root, pyWork],
-      {
-        encoding: 'utf8',
-      },
-    );
-    if (result.status !== 0) {
-      throw new Error(`python inventory failed: ${result.stderr}`);
-    }
-    const expected = JSON.parse(result.stdout) as {
-      changed: Record<string, [number, string]>;
-      stats: { files: number; bytes: number; removed: number };
-      commit: string | null;
-    };
-    expect(tsResult.stats).toEqual(expected.stats);
-    expect(Object.fromEntries(tsResult.changed)).toEqual(expected.changed);
-    expect(tsResult.commit).toBe(expected.commit);
+    expect(tsResult.stats).toEqual(reference.stats);
+    expect(Object.fromEntries(tsResult.changed)).toEqual(reference.changed);
+    expect(tsResult.commit).toBe(reference.commit);
 
-    // Both implementations must also agree byte-for-byte on the manifest content
-    // (ignoring gzip framing): same files, modes, mtimes and hashes.
-    const tsManifest = JSON.parse(manifestText(path.join(work, 'next.gz'))) as {
-      files: Record<string, [string, number, number, string]>;
-      changed: string[];
-    };
-    const pyManifest = JSON.parse(manifestText(path.join(pyWork, 'next.gz'))) as {
-      files: Record<string, [string, number, number, string]>;
-      changed: string[];
-    };
-    expect(tsManifest.files).toEqual(pyManifest.files);
-    expect(tsManifest.changed.sort()).toEqual(pyManifest.changed.sort());
-    // Both manifests must store the exact integer literal; JSON.parse above
-    // rounds it, so check the raw text instead.
-    for (const file of [path.join(work, 'next.gz'), path.join(pyWork, 'next.gz')]) {
-      expect(manifestText(file)).toContain('1750000000123456789');
-    }
+    // The file system assigns mtimes. Compare every one at nanosecond precision.
+    const files = Object.fromEntries(
+      Object.entries(reference.manifest.files).map(([name, [kind, mode, content]]) => {
+        const mtime = lstatSync(path.join(root, name), { bigint: true }).mtimeNs;
+        return [name, [kind, mode, mtime, content]];
+      }),
+    );
+    const text = manifestText(path.join(work, 'next.gz'));
+    expect(text).toContain('1750000000123456789');
+    const manifest = parseJsonLossless(text) as { changed: string[] };
+    // Traversal order can vary across filesystems.
+    expect({ ...manifest, changed: [...manifest.changed].sort() }).toEqual({
+      ...reference.manifest,
+      changed: [...reference.manifest.changed].sort(),
+      files,
+    });
   }, 60_000);
 });
 

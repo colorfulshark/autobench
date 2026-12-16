@@ -31,30 +31,19 @@
 - **SQLite**：`state.sqlite3` 与 `performance/tasks.sqlite3` 的表结构、索引、PRAGMA、
   权限、事务顺序逐字一致；跨进程锁与 Python `fcntl.flock` 互斥（真 Python 差分测试）。
 - **事件顺序与合并指纹**：`run_merges.sources` 编码、事件排序键、`group_fingerprints`
-  与 Python 逐字节一致（差分测试）。
+  逐字节对照历史样本。
 - **无损 JSON**：`st_mtime_ns` 等超过 2^53 的整数用 BigInt 保真，含 Python 读回验证。
 - **rsync**：通过 unix socket 桥接本地 rsync 与已认证的 ssh2 通道，不新增 SSH 连接，
   保留增量与删除语义；git 与 scp 方式同样复用已认证连接。
 - **Excel**：值、批注、语义样式、行列坐标、列宽、冻结窗格、自动筛选与 Python
-  openpyxl 输出逐项相等（6 组输入差分）。
+  openpyxl 生成的 6 组基准样本逐项比较。
 
-## 4. 测试结果
+## 4. 回归测试
 
-| 套件 | 命令 | 结果 |
-| --- | --- | --- |
-| 单元 + 集成（Vitest） | `npm test` | 25 文件 / **620 passed, 1 skipped** |
-| 浏览器验收（Playwright） | `npm run test:e2e` | **11 passed** |
-| 远端执行器（pytest） | `python3 -m pytest tests/python -q` | umask 002、022 下各 **227 passed** |
-| 类型检查 | `npm run typecheck` | 通过（含 e2e DOM tsconfig） |
-| Lint | `npm run lint` | 通过 |
-| 格式 | `npm run format:check` | 通过 |
-| 构建 | `npm run build` | 通过 |
-| 打包安装 | `npm pack` + 干净目录 `npm install` | `autobench version`/`--help` 正常 |
-
-本次复测使用 Node.js 26.13.1、Python 3.13、原 Python 仓库和本地 DSH 运行时。
-唯一跳过的用例仅在缺少参考仓库时运行。报告差分测试已实际执行。
-差分测试覆盖配置指纹、SQLite 共享读写、
-`scrub`/`sensitive_env`/`base_url`、报告 JSON、Excel 单元格、Python 读回无损 JSON。
+按 README「测试与开发」安装依赖并执行各套件。Vitest 使用 `tests/fixtures/` 中的
+固定样本检查配置指纹、报表、工作簿、同步清单、敏感信息过滤、Harness 和 MCP 协议。
+SQLite 测试通过独立连接直接核对表结构与数据。Playwright 使用本地 SSH 测试服务，
+pytest 直接加载 `remote/` 中的脚本。以上检查都可在独立检出中运行。
 
 ### 2026-12-16 审查后复测
 

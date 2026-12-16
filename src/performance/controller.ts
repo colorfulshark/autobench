@@ -2,10 +2,8 @@
  * Performance task controller: one Agent session that judges official results
  * against the user goal.
  *
- * Port of `src/autobench/performance/controller.py`. The controller owns the
- * task state machine, the durable operation journal, the MCP tool dispatch and
- * the harness handoff. Every reliability rule from the Python implementation is
- * preserved:
+ * The controller coordinates the task state machine, operation journal, MCP
+ * dispatch and harness handoff. It enforces the following recovery rules.
  *
  * - `request_id` idempotency: a repeated job submission returns the recorded
  *   receipt instead of starting a second job (`operation.origin IS NULL`);
@@ -205,7 +203,7 @@ export interface ControllerActions {
 
 /** Injected services; the production wiring lives in the HTTP route layer. */
 export interface ControllerDeps {
-  /** `harness.session(...)`: launch one Agent session for the task. */
+  /** Launch one Agent session for the task. */
   openSession(
     settings: ModelSettings | null,
     root: string,

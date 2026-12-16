@@ -5,7 +5,7 @@
  * the column layout, frozen panes, filters, page setup and every fill/font the
  * report is expected to keep. This module only resizes the two 13-group example
  * blocks, copies the two detail templates into one sheet per profile, and writes
- * the report values, mirroring `report_workbook` in `autobench/reports.py`.
+ * the report values.
  */
 
 import path from 'node:path';

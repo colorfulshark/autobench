@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://github.com/colorfulshark/autobench/actions/workflows/tests.yml"><img src="https://github.com/colorfulshark/autobench/actions/workflows/tests.yml/badge.svg" alt="CI Tests"></a>
-  <img src="https://img.shields.io/badge/node-%E2%89%A524.22.3-brightgreen" alt="Node.js >= 24.22.3">
+  <img src="https://img.shields.io/badge/node-%5E24.22.3%20%7C%7C%20%3E%3D26.13.1-brightgreen" alt="Node.js ^24.22.3 || >=26.13.1">
   <img src="https://img.shields.io/badge/benchmark-UnixBench-informational" alt="Benchmark: UnixBench">
   <img src="https://img.shields.io/badge/UI-Fastify%20%2B%20ES%20Modules-0b6bcb" alt="Web UI: Fastify + ES Modules">
 </p>
@@ -70,12 +70,12 @@ flowchart LR
 
 ## 环境要求
 
-| 角色                   | 必需环境                                                    | 说明                                                                                                                                          |
-| ---------------------- | ----------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| **控制端（本地）**     | Linux、Node.js **≥ 24.22.3**、npm                           | 运行 `autobench` CLI 或 Web 服务（npm 包）；控制端不再依赖本地 Python                                                                         |
-| **被测端（远端系统）** | Python **≥ 3.8**、systemd **≥ 240**、SSH/SFTP、`efibootmgr` | 每个待测操作系统均需满足                                                                                                                      |
-| **UnixBench 构建依赖** | `make`、GCC（或通过 `make_args` 指定的编译器）、Perl        | 以及所选 UnixBench 源码版本要求的其他工具                                                                                                     |
-| **远端权限**           | `root` 登录，或具备**非交互免密 `sudo`** 权限的测试用户     | 管理命令包括 `systemd-run`、`systemctl`、`efibootmgr` 及 GRUB 工具（`grub-probe`/`grub-editenv`/`grubby`）；测试进程仍以 SSH 登录用户身份执行 |
+| 角色                   | 必需环境                                                     | 说明                                                                                                                                          |
+| ---------------------- | ------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| **控制端（本地）**     | Linux、Node.js **24.22.3 至 24.x 最新版，或 ≥ 26.13.1**、npm | 运行 `autobench` CLI 或 Web 服务（npm 包）；控制端不再依赖本地 Python                                                                         |
+| **被测端（远端系统）** | Python **≥ 3.8**、systemd **≥ 240**、SSH/SFTP、`efibootmgr`  | 每个待测操作系统均需满足                                                                                                                      |
+| **UnixBench 构建依赖** | `make`、GCC（或通过 `make_args` 指定的编译器）、Perl         | 以及所选 UnixBench 源码版本要求的其他工具                                                                                                     |
+| **远端权限**           | `root` 登录，或具备**非交互免密 `sudo`** 权限的测试用户      | 管理命令包括 `systemd-run`、`systemctl`、`efibootmgr` 及 GRUB 工具（`grub-probe`/`grub-editenv`/`grubby`）；测试进程仍以 SSH 登录用户身份执行 |
 
 > **说明**：多系统可各自拥有独立的 UEFI 启动项，也可以共享同一 UEFI 启动项下的 GRUB 菜单；各系统之间的本地测试目录无需共享。
 
@@ -353,16 +353,15 @@ AutoBench 不会把配置中的密码或私钥注入部署脚本。服务器和�
 
 ## 性能工程
 
-性能工程需要 Node.js（24.x 至少 24.22.3，或 26.x）与一个支持 [`sdk-preset` Profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/sdk-preset/README.md) 的官方 `dsh` 运行时。使用 Git 同步源码时还需安装 Git。推荐的运行时版本为 `@deepseek-ai/dsh@0.3.0-rc.2`：
+AutoBench 将官方 `@deepseek-ai/dsh` 锁定在 `0.3.0-rc.2`。执行 `npm ci` 或全局安装 AutoBench 时，npm 会一并安装该运行时。使用 Git 同步源码时还需安装 Git。
 
 ```bash
-npm install --no-save @deepseek-ai/dsh@0.3.0-rc.2
 autobench web --config my-bench.yaml --open-browser
 ```
 
-AutoBench 直接以 stdio JSON-RPC 驱动官方 `dsh` CLI（`--profile sdk-preset --patch <profile.yml>`），不再经过 Python SDK。运行时查找顺序为：`AUTOBENCH_DSH_BIN` 环境变量 → 本地 `node_modules/.bin/dsh` → `PATH` 中的 `dsh`。缺少可用的 `sdk-preset` 时不会回退到其他 Profile。
+AutoBench 通过 stdio JSON-RPC 启动 `dsh`，使用 [`sdk-preset` Profile](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.2/packages/bundle/sdk-preset/README.md)。默认从 AutoBench 的安装位置解析依赖，与启动目录无关。仅在依赖不可用时尝试 `PATH` 中的 `dsh`。如需指定其他支持 `sdk-preset` 的可执行文件，可设置 `AUTOBENCH_DSH_BIN`，该设置优先级最高。
 
-保存项目后，在「构建部署」右侧打开「性能工程」。进入「模型设置」，填写 API Key，测试连接并保存。当前集成 [DeepSeek Harness SDK](https://pypi.org/project/deepseek-harness-sdk/0.2.3a3/)，默认模型为 `deepseek-v4-flash`，服务地址使用 [Anthropic Messages 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) `https://api.deepseek.com/anthropic`。更换服务地址时需要重新输入密钥。
+保存项目后，在「构建部署」右侧打开「性能工程」。进入「模型设置」，填写 API Key，测试连接并保存。默认模型为 `deepseek-v4-flash`，服务地址使用 [Anthropic Messages 兼容接口](https://api-docs.deepseek.com/guides/anthropic_api/) `https://api.deepseek.com/anthropic`。更换服务地址时需要重新输入密钥。
 
 「推理等级」可选「模型默认」、关闭（`off`）、低（`low`）、高（`high`）或最高（`max`）。已有配置沿用模型默认值。测试连接使用当前选择，不会保存修改。保存后，任务在下次启动或恢复时使用新设置，正在运行的任务保持原有等级。
 
@@ -507,7 +506,7 @@ Agent 用 `write_memory` 区分「剖析证据」「待验证假设」和「实�
 
 API Key 明文保存在 Web 服务状态目录的 `performance/tasks.sqlite3` 中，文件权限为 `0600`。任务数据库、会话、旧版源码副本和任务产物位于项目 `policy.state_dir/performance/` 下。请保护这些目录和备份。补充资料、源码片段和命令输出可能发送给模型服务，请勿输入敏感信息。下载的补丁和 SVG 等文件应先审查再使用。
 
-本地回归可运行 `npx vitest run tests/unit/performance-*.test.ts tests/integration/performance-*.test.ts`。测试使用本地回环假模型端点、脚本化假 dsh 与真实 `dsh` 启动（只在 `initialize`/关闭路径上验证，不会调用付费模型），无需真实 API Key 或测试机。
+本地回归可运行 `npx vitest run tests/unit/performance-*.test.ts tests/integration/performance-*.test.ts`。测试使用本地回环假模型端点、脚本化假 dsh 与真实 `dsh` 启动（使用本地模拟端点，不会调用付费模型），无需真实 API Key 或测试机。
 
 ---
 
@@ -555,17 +554,21 @@ results/2026-11-03_14-30-25/
 项目测试套件默认基于本地临时 SSH/SFTP 与模拟远端运行，**不会重启机器或连接真实硬件**。
 
 ```bash
-# 安装开发与测试依赖
+# 开发与测试依赖
 npm ci
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r tests/python/requirements.txt
 
 # 运行代码规范检查与常规测试套件
 npm run typecheck
 npm run lint
 npm run format:check
 npm test
+npm run test:python-remote
 ```
 
-单元、集成和浏览器测试会启动本地 SSH/SFTP 服务器（`tests/python/ssh_test_server.py`）。请用 `AUTOBENCH_TEST_PYTHON` 指定已安装 `asyncssh` 的 Python 解释器。未设置时依次尝试 `../autobench/.venv/bin/python`、`.venv/bin/python` 和 `python3`。
+运行 CLI 和 Web 服务无需本地 Python。开发时，`pytest` 用于验证远端执行器，`asyncssh` 用于启动本地 SSH/SFTP 测试服务器。测试服务器依次使用 `AUTOBENCH_TEST_PYTHON` 指定的解释器、项目内的 `.venv/bin/python` 或 `python3`。兼容性测试直接读取 `tests/fixtures/` 中的基准数据，无需其他仓库。
 
 ### 浏览器端到端验收（Playwright）
 

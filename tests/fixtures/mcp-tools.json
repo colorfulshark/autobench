@@ -1,0 +1,569 @@
+[
+  {
+    "name": "get_task_context",
+    "description": "Read phase, phase_tools, phase_guidance, goal, constraints and human guidance. Call after compaction.",
+    "schema": {
+      "properties": {},
+      "title": "get_task_contextArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_performance_data",
+    "description": "Read up to 30 scores from offset for a machine/system listed in task context.\n\nUse current=false (default) for every baseline, including user-selected history\nand comparison systems. Before the first retest only baselines are available.\nUse current=true only for the target's latest completed official retest.\n",
+    "schema": {
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "offset": {
+          "default": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "current": {
+          "default": false,
+          "title": "Current",
+          "type": "boolean"
+        }
+      },
+      "required": ["system"],
+      "title": "get_performance_dataArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "start_benchmark",
+    "description": "Wait for missing baselines or one official retest. AutoBench switches systems automatically.\nNo diagnostic preparation or manual OS switch is required, even after a diagnostic mismatch.\nUse a new unique request_id per run. On timeout or disconnect retry with the SAME request_id.\n",
+    "schema": {
+      "properties": {
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": ["request_id"],
+      "title": "start_benchmarkArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "submit_assessment",
+    "description": "Judge the pending official retest against the user's goal. Cite scores and explain the decision.",
+    "schema": {
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "achieved": {
+          "title": "Achieved",
+          "type": "boolean"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": ["run_id", "achieved", "reason"],
+      "title": "submit_assessmentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_operation_status",
+    "description": "Read the status, result and logs of an operation by ID without starting it.",
+    "schema": {
+      "properties": {
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        }
+      },
+      "required": ["operation_id"],
+      "title": "get_operation_statusArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "switch_system",
+    "description": "Boot an authorized system via AutoBench. Optional verified deployed kernel GRUB ID on the target.",
+    "schema": {
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "candidate_grub": {
+          "default": "",
+          "title": "Candidate Grub",
+          "type": "string"
+        }
+      },
+      "required": ["system"],
+      "title": "switch_systemArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "ssh_exec",
+    "description": "Profile, trace or install tools. Briefly explain the purpose in Chinese in description.\nRuns in a fresh non-interactive Bash in the remote home directory. The shell exit status\ndetermines success. Use && for dependent commands or set -eo pipefail for strict execution.\nCheck intermediate errors. Use run_configuration_experiment for temporary tuning trials.\nFor a corrected rerun of a pending diagnostic on the same system, set retry_of to its latest\noperation_id. Omit it for separate probes. Check the data before calling resolve_diagnostic.\nNo boot switching or formal tests. Optionally retain text output (up to 8 MiB) as an artifact.",
+    "schema": {
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "save_as": {
+          "anyOf": [
+            {
+              "enum": ["text", "svg", "folded"],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Save As"
+        },
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "retry_of": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Retry Of"
+        }
+      },
+      "required": ["system", "command"],
+      "title": "ssh_execArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "resolve_diagnostic",
+    "description": "Review the latest pending diagnostic attempt. Cite checks and evidence for verified\nafter a successful linked retry. Explain why work must wait (deferred) or is unnecessary\n(abandoned). Deferral retains the item across system switches. No commands are executed.",
+    "schema": {
+      "properties": {
+        "operation_id": {
+          "title": "Operation Id",
+          "type": "string"
+        },
+        "outcome": {
+          "enum": ["verified", "deferred", "abandoned"],
+          "title": "Outcome",
+          "type": "string"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": ["operation_id", "outcome", "reason"],
+      "title": "resolve_diagnosticArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "get_benchmark_method",
+    "description": "Read the configured method, environment and result format offline. Defaults to the\noptimization target. No SSH, system switch, build or test. Use prepare_benchmark for live paths.\n",
+    "schema": {
+      "properties": {
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        }
+      },
+      "title": "get_benchmark_methodArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "prepare_benchmark",
+    "description": "Prepare diagnostic tools on the specified machine/system without running a test.\nUpload sources, build or reuse binaries and return cwd, executable, binary_dir and result_dir.\nOptional for manual profiling. Official tests and quick checks prepare their own environments.\n",
+    "schema": {
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        }
+      },
+      "required": ["system"],
+      "title": "prepare_benchmarkArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "run_quick_check",
+    "description": "Run an unofficial sample. Optional profiling argv, e.g. [\"perf\",\"stat\",\"--\"], wraps the exact configured method.",
+    "schema": {
+      "properties": {
+        "system": {
+          "title": "System",
+          "type": "string"
+        },
+        "profile_prefix": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Profile Prefix"
+        }
+      },
+      "required": ["system"],
+      "title": "run_quick_checkArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "build_deploy",
+    "description": "Build linked software from source_dir and deploy it. AutoBench switches to the\ntarget EFI automatically before deployment. Use a new unique request_id per build.\nOn timeout or disconnect retry with the SAME request_id. Commit changes before remote Git sync.\nSet kernel=true for a kernel image, then use switch_system to boot the intended GRUB entry.\n",
+    "schema": {
+      "properties": {
+        "software": {
+          "title": "Software",
+          "type": "string"
+        },
+        "kernel": {
+          "title": "Kernel",
+          "type": "boolean"
+        },
+        "request_id": {
+          "title": "Request Id",
+          "type": "string"
+        }
+      },
+      "required": ["software", "kernel", "request_id"],
+      "title": "build_deployArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "run_configuration_experiment",
+    "description": "Run one unofficial A/B pair on the optimization target under one lock.\n\nIn comparison, report both systems' effective settings or why comparison is unavailable.\nDistinguish a measured difference from a deliberate perturbation to test a hypothesis.\nPass the hypothesis memory_id as hypothesis_id to link this trial to its evidence.\nCite measured evidence and operation IDs, the causal hypothesis, the predicted metric\nchange and what would refute it. Use only reversible, non-secret, single settings.\ninspect_command must print exactly one normalized value. Supply the observed original_value\nand a distinct trial_value. write_command must set that setting from \"$AUTOBENCH_VALUE\"\nfor BOTH application and restoration. For sched/features write one feature token at a time.\nmeasure_command runs unchanged on each side. Leave settings untouched, print concise metrics\nand fail on errors.\nAutoBench checks values before and after each sample and restores after attempting the change.\nverified only confirms execution and readback. Repeat to check variance before concluding.\n",
+    "schema": {
+      "properties": {
+        "comparison": {
+          "title": "Comparison",
+          "type": "string"
+        },
+        "evidence": {
+          "title": "Evidence",
+          "type": "string"
+        },
+        "hypothesis": {
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "expected_effect": {
+          "title": "Expected Effect",
+          "type": "string"
+        },
+        "inspect_command": {
+          "title": "Inspect Command",
+          "type": "string"
+        },
+        "original_value": {
+          "title": "Original Value",
+          "type": "string"
+        },
+        "trial_value": {
+          "title": "Trial Value",
+          "type": "string"
+        },
+        "write_command": {
+          "title": "Write Command",
+          "type": "string"
+        },
+        "measure_command": {
+          "title": "Measure Command",
+          "type": "string"
+        },
+        "hypothesis_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis Id"
+        }
+      },
+      "required": [
+        "comparison",
+        "evidence",
+        "hypothesis",
+        "expected_effect",
+        "inspect_command",
+        "original_value",
+        "trial_value",
+        "write_command",
+        "measure_command"
+      ],
+      "title": "run_configuration_experimentArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "apply_configuration",
+    "description": "Retain a change for retesting. Use run_configuration_experiment for temporary trials.\nRun read-only inspect_command, then command, then read-only verify_command (defaults\nto inspect_command). Stop at any nonzero exit. For new files, report expected absence\nbefore applying and explicitly verify the new state afterwards. Only record restore.",
+    "schema": {
+      "properties": {
+        "command": {
+          "title": "Command",
+          "type": "string"
+        },
+        "inspect_command": {
+          "title": "Inspect Command",
+          "type": "string"
+        },
+        "restore": {
+          "title": "Restore",
+          "type": "string"
+        },
+        "verify_command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verify Command"
+        }
+      },
+      "required": ["command", "inspect_command", "restore"],
+      "title": "apply_configurationArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "read_memory",
+    "description": "Read up to 12 matching notes in sequence order. Use the last seq as after.\nDefaults to current revisions. Filter by category, case-insensitive literal keyword,\nsystem, hypothesis status or a hypothesis memory_id (includes linked notes and trials).\nSet include_history to inspect earlier revisions.",
+    "schema": {
+      "properties": {
+        "after": {
+          "default": 0,
+          "title": "After",
+          "type": "integer"
+        },
+        "category": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Category"
+        },
+        "keyword": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keyword"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": ["pending", "confirmed", "refuted"],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        },
+        "hypothesis_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis Id"
+        },
+        "include_history": {
+          "default": false,
+          "title": "Include History",
+          "type": "boolean"
+        }
+      },
+      "title": "read_memoryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "write_memory",
+    "description": "Save a factual note, optionally scoped to a system. Returns stable memory_id and revision seq.\nTo revise, supply the latest seq as supersedes and the complete replacement text.\n待验证假设 starts pending. Revise it with status confirmed or refuted and cite the evidence.\nOn related notes, pass the hypothesis memory_id as hypothesis_id.",
+    "schema": {
+      "properties": {
+        "category": {
+          "enum": [
+            "环境事实",
+            "分析发现",
+            "失败经验",
+            "当前进度",
+            "剖析证据",
+            "待验证假设",
+            "实验结论"
+          ],
+          "title": "Category",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
+        "supersedes": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Supersedes"
+        },
+        "status": {
+          "anyOf": [
+            {
+              "enum": ["pending", "confirmed", "refuted"],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Status"
+        },
+        "hypothesis_id": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Hypothesis Id"
+        }
+      },
+      "required": ["category", "text"],
+      "title": "write_memoryArguments",
+      "type": "object"
+    }
+  },
+  {
+    "name": "submit_proposal",
+    "description": "Optionally record a proposal and the evidence supporting it.",
+    "schema": {
+      "properties": {
+        "evidence": {
+          "title": "Evidence",
+          "type": "string"
+        },
+        "hypothesis": {
+          "title": "Hypothesis",
+          "type": "string"
+        },
+        "changes": {
+          "title": "Changes",
+          "type": "string"
+        },
+        "benefit": {
+          "title": "Benefit",
+          "type": "string"
+        },
+        "risks": {
+          "title": "Risks",
+          "type": "string"
+        },
+        "verification": {
+          "title": "Verification",
+          "type": "string"
+        }
+      },
+      "required": ["evidence", "hypothesis", "changes", "benefit", "risks", "verification"],
+      "title": "submit_proposalArguments",
+      "type": "object"
+    }
+  }
+]

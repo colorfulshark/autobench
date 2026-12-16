@@ -1,8 +1,7 @@
 /**
  * Local build checkpoints and bounded live views of the private command logs.
  *
- * This is a line-by-line port of `src/autobench/web/build_log.py`. Two
- * properties are load-bearing:
+ * Recovery depends on two properties.
  *
  *  - The record (`record.json`/`latest.json`) is the only durable state of a
  *    build operation. It is rewritten at every checkpoint (phase change, exit

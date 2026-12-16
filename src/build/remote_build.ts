@@ -1,5 +1,5 @@
 /**
- * Remote builds on a dedicated builder host, mirroring `remote_build.py`.
+ * Remote builds on a dedicated builder host.
  *
  * The build helper (`remote/build_worker.py`) is executed through `python3 -c`
  * so nothing has to be installed beyond Python 3.8+. Every helper invocation is

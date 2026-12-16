@@ -4,8 +4,7 @@
  * The server is launched exactly as the runtime launches it — `node <entry>
  * <socket>` — and driven through the official MCP client over stdio, so this
  * covers the real transport, tool listing and call path. A fake controller
- * listens on the unix socket and records the `[tool, params]` frames, which is
- * what `mcp.py` produced before the migration.
+ * records the [tool, params] frames sent over the Unix socket.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -19,8 +18,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { LineReader } from '../../src/performance/harness/line.js';
 import { DISCONNECT_ERROR } from '../../src/performance/mcp/main.js';
 import { TOOL_DECLARATIONS, TOOL_NAMES } from '../../src/performance/mcp/tools.js';
-import { referencePython, referenceSource } from '../helpers/performance-fixtures.js';
-import { spawnSync } from 'node:child_process';
+import reference from '../fixtures/mcp-tools.json' with { type: 'json' };
 
 /** Drop the JSON-Schema dialect marker the SDK adds. */
 function withoutSchema(schema: Record<string, unknown>): Record<string, unknown> {
@@ -129,7 +127,7 @@ describe('AutoBench MCP server', () => {
     await rm(work, { recursive: true, force: true });
   });
 
-  it('lists exactly the 17 Python tools with identical descriptions', async () => {
+  it('lists exactly the 17 MCP tools with identical descriptions', async () => {
     const { client, transport } = await connect(controller.socketPath);
     try {
       const listing = await client.listTools();
@@ -158,8 +156,7 @@ describe('AutoBench MCP server', () => {
       expect(result.structuredContent).toEqual({
         result: `${JSON.stringify({ ok: true, echo: 'get_performance_data' })}\n`,
       });
-      // The controller's line terminator is retained, matching `readline()`
-      // in the Python server.
+      // Keep the controller's line terminator in the MCP response.
       expect(result.content).toEqual([
         {
           type: 'text',
@@ -197,7 +194,7 @@ describe('AutoBench MCP server', () => {
     }
   });
 
-  it('reports the Python disconnect text when the controller hangs up', async () => {
+  it('reports the expected disconnect message when the controller hangs up', async () => {
     const previous = controller.reply;
     controller.reply = null;
     const { client, transport } = await connect(controller.socketPath);
@@ -233,33 +230,8 @@ describe('AutoBench MCP server', () => {
     }
   });
 
-  it('matches the Python server tool surface exactly', async () => {
-    const python = referencePython();
-    const source = referenceSource();
-    if (!python || !source) {
-      expect(TOOL_DECLARATIONS).toHaveLength(17);
-      return;
-    }
-    const script = [
-      'import asyncio, json, sys',
-      'sys.path.insert(0, sys.argv[1])',
-      'import autobench.performance.mcp as mcp',
-      'async def main():',
-      '    tools = await mcp.server.list_tools()',
-      "    print(json.dumps([{'name': t.name, 'description': t.description,",
-      "                      'schema': t.inputSchema} for t in tools], ensure_ascii=False))",
-      'asyncio.run(main())',
-    ].join('\n');
-    const result = spawnSync(python, ['-c', script, source], {
-      encoding: 'utf8',
-      timeout: 120_000,
-    });
-    expect(result.status).toBe(0);
-    const reference = JSON.parse(result.stdout) as Array<{
-      name: string;
-      description: string;
-      schema: Record<string, unknown>;
-    }>;
+  it('preserves every published tool name, description and schema', async () => {
+    expect(reference).toHaveLength(17);
     const { client, transport } = await connect(controller.socketPath);
     try {
       const listing = await client.listTools();

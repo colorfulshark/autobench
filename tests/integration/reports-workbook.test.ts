@@ -1,27 +1,11 @@
-/**
- * Excel export of the UnixBench report.
- *
- * The workbook is compared against the reference implementation in two ways:
- * structural assertions on the generated sheets, and a cell-by-cell diff
- * against `autobench.reports.report_workbook` run through Python + openpyxl.
- * The differential test normalises the known representational differences
- * (column ranges merged by exceljs, comment authors, style indices) so only
- * observable content, layout and formatting are compared.
- */
-
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { reportWorkbook, TEST_ORDER } from '../../src/reports/index.js';
 import type { Report } from '../../src/reports/types.js';
 import { FIXTURE_DATA_DIRECTORY, reportFixture } from '../helpers/reports-fixtures.js';
-
-const PYTHON = '/home/rwang/upstream/autobench/.venv/bin/python';
-const PYTHON_SOURCE = '/home/rwang/upstream/autobench/src';
-const referenceAvailable = existsSync(PYTHON) && existsSync(PYTHON_SOURCE);
 
 /** Cell text, normalised the way openpyxl reports it. */
 function cellValue(sheet: ExcelJS.Worksheet, address: string): string | number | null {
@@ -323,131 +307,58 @@ describe('reportWorkbook', () => {
     ]);
     expect(sheet(book, '64 parallel copies').autoFilter).toBe('A3:P3');
   });
-});
+  // An explicit black font and the default theme colour render identically.
+  function rgb(color?: Partial<ExcelJS.Color>): string | undefined {
+    const value = color?.argb;
+    return value === 'FF000000' || value === '00000000' ? undefined : value;
+  }
 
-/** One worksheet as normalised by openpyxl, for the Python differential test. */
-interface NormalizedSheet {
-  dimension: string;
-  freeze: string | null;
-  filter: string | null;
-  widths: Record<string, number>;
-  cells: Record<string, { value: string | number | null; comment: string | null; style: string[] }>;
-}
-
-const PYTHON_SCRIPT = `
-import json, sys
-from openpyxl import load_workbook
-from openpyxl.utils import column_index_from_string
-
-sys.path.insert(0, ${JSON.stringify(PYTHON_SOURCE)})
-from autobench.reports import report_workbook
-
-payload = json.load(sys.stdin)
-report = payload["report"]
-
-with open(payload["python_path"], "wb") as handle:
-    handle.write(report_workbook(report))
-
-def normalise(path):
-    book = load_workbook(path)
-    sheets = {}
-    for sheet in book:
-        cells = {}
-        for row in sheet.iter_rows():
-            for cell in row:
-                if cell.value is None and not cell.has_style and cell.comment is None:
-                    continue
-                font = cell.font
-                fill = cell.fill
-                border = cell.border
-                alignment = cell.alignment
-
-                def color_rgb(color):
-                    """Explicit non-black RGB only.
-
-                    openpyxl writes the default font with an explicit
-                    FF000000, exceljs inherits the theme colour instead; both
-                    render as black, so they normalise to the same value.
-                    """
-                    if color is None:
-                        return None
-                    try:
-                        rgb = color.rgb
-                    except (TypeError, ValueError):
-                        return None
-                    if not isinstance(rgb, str) or rgb in ("FF000000", "00000000"):
-                        return None
-                    return rgb
-
-                style = [
-                    font.name, font.size, bool(font.bold), bool(font.italic),
-                    color_rgb(font.color),
-                    fill.patternType,
-                    color_rgb(fill.fgColor),
-                    alignment.horizontal, alignment.vertical, bool(alignment.wrapText),
-                    cell.number_format,
-                    border.left.style, border.right.style, border.top.style, border.bottom.style,
-                ]
-                cells[cell.coordinate] = {
-                    "value": cell.value,
-                    "comment": cell.comment.text if cell.comment is not None else None,
-                    # Stringified so None / bool / colour values compare stably.
-                    "style": [None if item is None else str(item) for item in style],
-                }
-        widths = {}
-        for key, dimension in sheet.column_dimensions.items():
-            first = dimension.min or column_index_from_string(key)
-            last = dimension.max or first
-            for index in range(first, last + 1):
-                if dimension.width is not None:
-                    widths[str(index)] = dimension.width
-        sheets[sheet.title] = {
-            "dimension": sheet.calculate_dimension(),
-            "freeze": sheet.freeze_panes,
-            "filter": sheet.auto_filter.ref if sheet.auto_filter.ref else None,
-            "widths": widths,
-            "cells": cells,
-        }
-    return {"names": book.sheetnames, "sheets": sheets}
-
-json.dump(
-    {"python": normalise(payload["python_path"]), "typescript": normalise(payload["typescript_path"])},
-    sys.stdout,
-    ensure_ascii=False,
-)
-`;
-
-interface NormalizedWorkbook {
-  names: string[];
-  sheets: Record<string, NormalizedSheet>;
-}
-
-describe.skipIf(!referenceAvailable)('reportWorkbook parity with Python', () => {
-  let directory = '';
-
-  beforeAll(() => {
-    directory = mkdtempSync(path.join(tmpdir(), 'ab-report-workbook-diff-'));
-  });
-
-  afterAll(() => {
-    rmSync(directory, { recursive: true, force: true });
-  });
-
-  /** Render with both implementations and compare every observable cell. */
-  async function compare(report: Report, name: string): Promise<void> {
-    const pythonPath = path.join(directory, `${name}-python.xlsx`);
-    const typescriptPath = path.join(directory, `${name}-typescript.xlsx`);
-    writeFileSync(typescriptPath, await reportWorkbook(report));
-    const output = execFileSync(PYTHON, ['-c', PYTHON_SCRIPT], {
-      input: JSON.stringify({ report, python_path: pythonPath, typescript_path: typescriptPath }),
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
+  function snapshot(book: ExcelJS.Workbook) {
+    return book.worksheets.map((sheet) => {
+      const cells: Record<string, unknown> = {};
+      sheet.eachRow({ includeEmpty: true }, (row) =>
+        row.eachCell({ includeEmpty: true }, (cell) => {
+          if (cell.value === null && !cell.note && !Object.keys(cell.style).length) return;
+          const { font, fill, alignment, border } = cell;
+          cells[cell.address] = {
+            value: cell.value,
+            comment: commentText(sheet, cell.address),
+            font: [font?.name, font?.size, !!font?.bold, !!font?.italic, rgb(font?.color)],
+            fill:
+              fill?.type === 'pattern' && fill.pattern !== 'none'
+                ? [fill.pattern, rgb(fill.fgColor)]
+                : undefined,
+            alignment: [alignment?.horizontal, alignment?.vertical, !!alignment?.wrapText],
+            format: cell.numFmt || 'General',
+            borders: [
+              border?.left?.style,
+              border?.right?.style,
+              border?.top?.style,
+              border?.bottom?.style,
+            ],
+          };
+        }),
+      );
+      return {
+        name: sheet.name,
+        dimension: [sheet.rowCount, sheet.columnCount],
+        freeze: sheet.views.flatMap((view) =>
+          view.state === 'frozen' ? [[view.xSplit ?? 0, view.ySplit ?? 0, view.topLeftCell]] : [],
+        ),
+        filter: sheet.autoFilter,
+        widths: sheet.columns.map((column) => column.width),
+        cells,
+      };
     });
-    const parsed = JSON.parse(output) as {
-      python: NormalizedWorkbook;
-      typescript: NormalizedWorkbook;
-    };
-    expect(parsed.typescript).toEqual(parsed.python);
+  }
+
+  async function compare(report: Report, name: string): Promise<void> {
+    const expected = new ExcelJS.Workbook();
+    await expected.xlsx.readFile(
+      path.join(import.meta.dirname, '../fixtures/workbooks', name + '.xlsx'),
+    );
+    const { book } = await render(report, name);
+    expect(snapshot(book)).toEqual(snapshot(expected));
   }
 
   it('matches the reference workbook for 13 groups', async () => {

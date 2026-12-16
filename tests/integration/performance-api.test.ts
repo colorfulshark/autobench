@@ -1,6 +1,5 @@
 /**
- * HTTP API acceptance tests for `/api/performance`, ported from the FastAPI
- * suite in `tests/test_performance.py`.
+ * HTTP API acceptance tests for `/api/performance`.
  *
  * A real `buildApp` instance is driven through `inject`, but the performance
  * runtime is replaced with fakes: no model call, SSH connection or build ever

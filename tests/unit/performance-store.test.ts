@@ -1,6 +1,5 @@
 /**
- * Journal and settings behaviour, ported from `tests/test_performance.py`
- * (settings / scrub / sensitive_env / records / operation / delete cases).
+ * Journal persistence, settings, redaction and record deletion.
  *
  * Every test uses a temporary state directory; the real `~/.local/state`
  * database is never opened.
@@ -20,8 +19,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import reference from '../fixtures/settings.json' with { type: 'json' };
 import { describe, expect, it } from 'vitest';
 import {
   ACTIVE,
@@ -141,7 +139,6 @@ describe('settings', () => {
 
 describe('scrub', () => {
   it('redacts secrets, bearer tokens and private key blocks', () => {
-    // Assertion copied from tests/test_performance.py::test_goal_privacy_and_authorization.
     expect(
       scrub('password=secret\nBearer abc\nprivate', ['private']).match(/已隐藏/g),
     ).toHaveLength(3);
@@ -707,7 +704,7 @@ describe('journal internals used by the controller', () => {
   });
 
   it('reads a database written by the Python layout', async () => {
-    // Build the Python schema literally (same SQL as store.py) and write one row.
+    // Write a row using the original schema independently of Journal.
     const fixture = await performanceFixture();
     const root = path.join(fixture.stateDir, 'performance');
     mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -780,28 +777,8 @@ describe('journal internals used by the controller', () => {
   });
 });
 
-describe('Python parity', () => {
-  const python = '/home/rwang/upstream/autobench/.venv/bin/python';
-  const sourceRoot = '/home/rwang/upstream/autobench/src';
-  const available = existsSync(python);
-
-  /** Run one expression against the checked-out Python implementation. */
-  async function pythonJson(script: string): Promise<unknown> {
-    const { stdout } = await promisify(execFile)(
-      python,
-      [
-        '-c',
-        'import sys, json\n' +
-          `sys.path.insert(0, ${JSON.stringify(sourceRoot)})\n` +
-          'from autobench.performance.store import Journal, Settings, scrub, sensitive_env\n' +
-          script,
-      ],
-      { maxBuffer: 4 * 1024 * 1024 },
-    );
-    return JSON.parse(stdout);
-  }
-
-  it.skipIf(!available)('scrubs exactly like the Python implementation', async () => {
+describe('settings and journal compatibility', () => {
+  it('scrubs known secret formats', () => {
     const cases = [
       'password=secret\nBearer abc\nprivate',
       'PASSWORD: x\nnext',
@@ -820,13 +797,11 @@ describe('Python parity', () => {
       'a=1&token=abc',
       'plain text 中文',
     ];
-    const expected = (await pythonJson(
-      `cases = ${JSON.stringify(cases)}\nprint(json.dumps([scrub(c, ["private"]) for c in cases]))`,
-    )) as string[];
+    const expected = reference.scrub;
     expect(cases.map((value) => scrub(value, ['private']))).toEqual(expected);
   });
 
-  it.skipIf(!available)('accepts and normalises the same base URLs', async () => {
+  it('accepts and normalises base URLs consistently', () => {
     const cases = [
       'https://api.deepseek.com/anthropic',
       'http://127.0.0.1:8080',
@@ -845,16 +820,7 @@ describe('Python parity', () => {
       '//example.invalid',
       'https://example.invalid/path/',
     ];
-    const expected = (await pythonJson(
-      `cases = ${JSON.stringify(cases)}\n` +
-        'out = []\n' +
-        'for value in cases:\n' +
-        '    try:\n' +
-        '        out.append(Settings(base_url=value).base_url)\n' +
-        '    except Exception:\n' +
-        '        out.append(None)\n' +
-        'print(json.dumps(out))',
-    )) as Array<string | null>;
+    const expected = reference.urls;
     const actual = cases.map((value) => {
       try {
         return new Settings({ base_url: value }).base_url;
@@ -865,7 +831,7 @@ describe('Python parity', () => {
     expect(actual).toEqual(expected);
   });
 
-  it.skipIf(!available)('classifies sensitive environment entries identically', async () => {
+  it('classifies sensitive environment entries consistently', () => {
     const pairs: Array<[string, string]> = [
       ['DB_PASSWORD', 'x'],
       ['API_TOKEN', 'x'],
@@ -879,14 +845,11 @@ describe('Python parity', () => {
       ['HTTP_PROXY', 'socks5://proxy:1080'],
       ['SSH_KEY', 'x'],
     ];
-    const expected = (await pythonJson(
-      `pairs = ${JSON.stringify(pairs)}\n` +
-        'print(json.dumps([bool(sensitive_env(n, v)) for n, v in pairs]))',
-    )) as boolean[];
+    const expected = reference.sensitive;
     expect(pairs.map(([name, value]) => sensitiveEnv(name, value))).toEqual(expected);
   });
 
-  it.skipIf(!available)('shares the journal database with the Python controller', async () => {
+  it('persists the journal schema and removes all records on deletion', async () => {
     const journal = performanceFixtureJournal();
     journal.settings(new Settings({ api_key: 'fixture-key', reasoning_effort: 'max' }), {
       save: true,
@@ -902,68 +865,60 @@ describe('Python parity', () => {
       status: 'completed',
       params: { system: 'host1/os2', command: 'true' },
     });
-    const script = [
-      'from pathlib import Path',
-      `j = Journal(Path(${JSON.stringify(journal.state)}))`,
-      'print(json.dumps({',
-      '  "settings": j.settings().model_dump(),',
-      `  "task": j.load(${JSON.stringify(task.id)}),`,
-      `  "records": j.records(${JSON.stringify(task.id)}),`,
-      `  "operation": j.operation(${JSON.stringify(task.id)}, operation_id="op-1"),`,
-      `  "memory": [n["text"] for n in j.memory(${JSON.stringify(task.id)}).recovery()["memory"]],`,
-      '}))',
-    ].join('\n');
-    const output = (await pythonJson(script)) as {
-      settings: Record<string, unknown>;
-      task: Record<string, unknown>;
-      records: Array<Record<string, unknown>>;
-      operation: Record<string, unknown>;
-      memory: string[];
-    };
-    expect(output.settings).toEqual({
-      base_url: 'https://api.deepseek.com/anthropic',
-      model: 'deepseek-v4-flash',
-      reasoning_effort: 'max',
-      api_key: 'fixture-key',
-    });
-    expect(output.task).toMatchObject({
-      id: task.id,
-      status: 'paused',
-      iteration: 2,
-      digest: 'digest',
-      harness_profile: 'sdk-preset',
-    });
-    expect(output.task.spec).toEqual(taskSpec());
-    // No context in the spec, so only the goal note is written by `new()`.
-    expect(output.records.map((row) => row.kind)).toEqual([
-      'state',
-      'memory',
-      'state',
-      'memory',
-      'tool',
-    ]);
-    expect(output.operation).toEqual({
-      id: 'op-1',
-      tool: 'ssh_exec',
-      status: 'completed',
-      params: { system: 'host1/os2', command: 'true' },
-    });
-    expect(output.memory).toEqual(['瓶颈在文件复制']);
+    const db = new DatabaseSync(journal.path, { readOnly: true });
+    try {
+      const settings = db.prepare('SELECT data FROM settings WHERE id=1').get() as { data: string };
+      const saved = db.prepare('SELECT data FROM tasks WHERE id=?').get(task.id) as {
+        data: string;
+      };
+      const records = db
+        .prepare('SELECT kind,body FROM records WHERE task=? ORDER BY seq')
+        .all(task.id) as Array<{ kind: string; body: string }>;
+      const output = {
+        settings: JSON.parse(settings.data) as unknown,
+        task: JSON.parse(saved.data) as Record<string, unknown>,
+        records,
+        operation: JSON.parse(records.at(-1)!.body) as unknown,
+        memory: new Journal(journal.state, { create: false })
+          .recentMemory(task.id)
+          .map((note) => note.text),
+      };
+      expect(output.settings).toEqual({
+        base_url: 'https://api.deepseek.com/anthropic',
+        model: 'deepseek-v4-flash',
+        reasoning_effort: 'max',
+        api_key: 'fixture-key',
+      });
+      expect(output.task).toMatchObject({
+        id: task.id,
+        status: 'paused',
+        iteration: 2,
+        digest: 'digest',
+        harness_profile: 'sdk-preset',
+      });
+      expect(output.task.spec).toEqual(taskSpec());
+      // No context in the spec, so only the goal note is written by `new()`.
+      expect(output.records.map((row) => row.kind)).toEqual([
+        'state',
+        'memory',
+        'state',
+        'memory',
+        'tool',
+      ]);
+      expect(output.operation).toEqual({
+        id: 'op-1',
+        tool: 'ssh_exec',
+        status: 'completed',
+        params: { system: 'host1/os2', command: 'true' },
+      });
+      expect(output.memory).toEqual(['瓶颈在文件复制']);
 
-    // A task deleted from Node is gone for Python too, with no orphan records.
-    await journal.delete(task.id, '/project/project.yaml', journal.load(task.id).updated!);
-    const remainingScript = [
-      'from pathlib import Path',
-      `j = Journal(Path(${JSON.stringify(journal.state)}))`,
-      `print(json.dumps({"records": j.records(${JSON.stringify(task.id)}),`,
-      '  "tasks": j.tasks("/project/project.yaml")}))',
-    ].join('\n');
-    const remaining = (await pythonJson(remainingScript)) as {
-      records: unknown[];
-      tasks: unknown[];
-    };
-    expect(remaining.records).toEqual([]);
-    expect(remaining.tasks).toEqual([]);
+      await journal.delete(task.id, '/project/project.yaml', journal.load(task.id).updated!);
+      expect(db.prepare('SELECT seq FROM records WHERE task=?').all(task.id)).toEqual([]);
+      expect(db.prepare('SELECT id FROM tasks WHERE id=?').all(task.id)).toEqual([]);
+    } finally {
+      db.close();
+    }
   });
 });
 

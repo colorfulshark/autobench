@@ -1,7 +1,7 @@
 /**
  * Data model for UnixBench reports.
  *
- * The shapes mirror the dictionaries returned by `autobench/reports.py` because
+ * Keep the API field names stable because
  * `public/reports.js` and the Excel exporter consume them directly.
  */
 
