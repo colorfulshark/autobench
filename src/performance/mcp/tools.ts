@@ -99,7 +99,9 @@ function nullableEnum<T extends readonly [string, ...string[]]>(
 export const TOOL_DECLARATIONS: readonly ToolDeclaration[] = [
   tool(
     'get_task_context',
-    'Read phase, phase_tools, phase_guidance, goal, constraints and human guidance. Call after compaction.',
+    'Read phase, phase_tools, phase_guidance, goal, constraints and human guidance. ' +
+      'Skip this call on startup when the full context is provided. ' +
+      'Call after compaction if the context has not been restored.',
     {},
   ),
   tool(

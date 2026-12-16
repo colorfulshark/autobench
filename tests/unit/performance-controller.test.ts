@@ -182,12 +182,43 @@ describe('task context and prompts', () => {
     const fixture = await controllerFixture();
     const controller = fixture.controller;
     const first = controller.prompt([]);
-    expect(first.startsWith('请开始执行优化任务。\n')).toBe(true);
+    const opening = first.split('\n')[0]!;
+    expect(opening).toContain('新任务的首次启动');
+    expect(opening).toContain('不要为初始化调用 get_task_context 或 read_memory');
+    expect(opening).toContain('start_benchmark');
+    expect(opening).not.toContain('get_performance_data');
     const payload = JSON.parse(first.split('\n').slice(1).join('\n')) as Record<string, unknown>;
     expect(payload.rules).toBe(RULES);
     expect(payload.goal).toBe('比对照提升 5%');
     controller.received();
     expect(controller.prompt([])).toBe('继续执行。');
+  });
+
+  it('starts analysis directly when a new task imports complete historical baselines', async () => {
+    const initial = '2026-12-15_10-23-29';
+    const { controller } = await controllerFixture({ spec: { initial } });
+    await controller.initialize();
+    const [opening, payload] = controller.prompt([]).split('\n');
+    expect(opening).toContain('新任务的首次启动');
+    expect(opening).toContain('简述优化目标和分析计划');
+    expect(opening).toContain('不要为初始化调用 get_task_context 或 read_memory');
+    expect(opening).toContain('get_performance_data（current=false）');
+    expect(opening).not.toContain('start_benchmark');
+    expect(JSON.parse(payload!)).toMatchObject({
+      phase: 'analysis',
+      missing: [],
+      baseline: Object.fromEntries(SYSTEMS.map((system) => [system, initial])),
+    });
+    const query = { system: TARGET, current: false, offset: 0 };
+    await expect(controller.tool('get_performance_data', query)).resolves.toMatchObject({
+      run_id: initial,
+    });
+    controller.compacted();
+    await expect(controller.tool('get_performance_data', query)).rejects.toThrow('上下文已压缩');
+    await controller.tool('get_task_context', {});
+    await expect(controller.tool('get_performance_data', query)).resolves.toMatchObject({
+      run_id: initial,
+    });
   });
 
   it('refreshes MCP and progress rules after an upgrade, then stays quiet', async () => {
@@ -235,9 +266,22 @@ describe('task context and prompts', () => {
     expect(fixture.journal.load(fixture.task.id).session).toBe(true);
     const restored = fixture.reopen();
     const prompt = restored.prompt([]);
-    expect(prompt.startsWith('已从任务记忆恢复，请继续执行。')).toBe(true);
+    expect(prompt.startsWith('已从任务记忆恢复')).toBe(true);
+    expect(prompt).not.toContain('新任务的首次启动');
     expect(prompt).toContain('瓶颈在文件复制');
     expect(prompt).toContain('比对照提升 5%');
+  });
+
+  it('treats a paused task without a saved session as a restore', async () => {
+    const fixture = await controllerFixture();
+    fixture.controller.finish('paused');
+    const controller = fixture.reopen();
+    controller.t.status = 'running';
+    const prompt = await controller.sendPrompt(async (text) => text, []);
+    expect(prompt.startsWith('已从任务记忆恢复')).toBe(true);
+    expect(fixture.journal.records(fixture.task.id, { kind: 'prompt' })[0]?.body).toMatchObject({
+      reasons: ['restore', 'resume'],
+    });
   });
 
   it('scrubs secrets from prompts and records', async () => {
@@ -833,7 +877,7 @@ describe('prompt loop and harness lifecycle', () => {
     const fixture = await controllerFixture();
     fixture.deps.sessionFactory = fakeSession([
       async (prompt: string) => {
-        expect(prompt.startsWith('请开始执行优化任务。')).toBe(true);
+        expect(prompt.startsWith('这是新任务的首次启动')).toBe(true);
         return 'BLOCKED: 等待人工判断';
       },
     ]);

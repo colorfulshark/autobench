@@ -1,7 +1,7 @@
 [
   {
     "name": "get_task_context",
-    "description": "Read phase, phase_tools, phase_guidance, goal, constraints and human guidance. Call after compaction.",
+    "description": "Read phase, phase_tools, phase_guidance, goal, constraints and human guidance. Skip this call on startup when the full context is provided. Call after compaction if the context has not been restored.",
     "schema": {
       "properties": {},
       "title": "get_task_contextArguments",

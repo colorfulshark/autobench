@@ -78,7 +78,8 @@ tracing 和快速测试。结合内核及用户态、
 仅依据正式数据判断达标情况。有 pending_assessment 时，读取本轮目标复测数据（current=true）
 和所需基线（current=false），按用户指定的范围和误差要求对照，用 submit_assessment 提交结论和依据。
 将重要发现、修改、产物和经验写入记忆。后续只发送状态变化和新增人工指导。
-上下文压缩后若尚未收到恢复信息，先调用 get_task_context 恢复任务记忆，更早的证据用 read_memory 查询。
+只有在会话上下文已压缩且尚未收到完整上下文时，才需要先调用 get_task_context 恢复任务记忆。
+运行中可用 get_task_context 读取新增人工指导或核对状态，需要更早的证据时再用 read_memory 查询。
 ${MCP_RULES}
 ${PROGRESS_RULES}
 需要用户回答时可提问，无法继续时以 BLOCKED: 开头。`;

@@ -720,6 +720,11 @@ export class Controller {
     return result;
   }
 
+  private fullPromptReason(): 'initial' | 'restore' {
+    // A paused task may need a fresh Harness session after migration.
+    return this.t.session || this.resuming ? 'restore' : 'initial';
+  }
+
   /** Compose the next prompt text (state delta + guidance) and remember it. */
   prompt(pending: RecordRow[]): string {
     const t = this.t;
@@ -729,8 +734,18 @@ export class Controller {
     let text: string;
     let data: Record<string, unknown>;
     if (previous === null) {
-      text = t.session ? '已从任务记忆恢复，请继续执行。' : '请开始执行优化任务。';
       data = this.context();
+      if (this.fullPromptReason() === 'restore') {
+        text = '已从任务记忆恢复，请根据以下完整上下文继续执行，无需重复读取任务上下文。';
+      } else {
+        text =
+          '这是新任务的首次启动，以下已提供完整任务上下文。历史基线和初始记忆均为本次任务的输入。' +
+          '不要把开场描述为恢复任务，也不要为初始化调用 get_task_context 或 read_memory。' +
+          '先向用户简述优化目标和分析计划，' +
+          (this.missing().length > 0
+            ? '再调用 start_benchmark 补齐 missing 中的基线。'
+            : '再直接调用 get_performance_data（current=false）读取各系统的基线数据。');
+      }
     } else {
       text = '继续执行。';
       data = {};
@@ -818,7 +833,7 @@ export class Controller {
     const text = this.prompt(pending);
     const reasons: string[] = [];
     if (previous === null) {
-      reasons.push(t.session ? 'restore' : 'initial');
+      reasons.push(this.fullPromptReason());
     } else {
       const sent = this.sentState ?? {};
       if (Object.entries(sent).some(([key, value]) => !jsonEqual(value, previous[key]))) {
